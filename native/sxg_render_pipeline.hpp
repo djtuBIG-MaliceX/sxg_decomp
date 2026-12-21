@@ -1,0 +1,102 @@
+// Native render-block pipeline: voice states -> four-slice ring -> stereo PCM.
+// This composes the ported voice renderers (sub_28484/sub_28F14) with the
+// ported mix/output kernels (sub_18D6E/sub_18DBA). The original scheduler
+// sets voice+12 (frame offset) and voice+16 (frame count) before invoking the
+// voice callback.
+#pragma once
+
+#include "sxg_dsp.hpp"
+#include "sxg_tables.hpp"
+#include "sxg_voice_param.hpp"
+#include "sxg_voice_render.hpp"
+
+#include <cstddef>
+#include <cstdint>
+
+namespace sxg {
+
+struct NativeVoiceSlot {
+    // Shared voice state; the parameter writer, voice lifecycle, and
+    // renderer all mutate the same 364-byte voice object.
+    VoiceParamState* state = nullptr;
+    // Mirror of the engine's per-voice unk_6C034 start/remaining count
+    // (sub_17A14): delay frames still to be skipped before this voice renders.
+    int32_t pending_start = 0;
+};
+
+// Effects configuration used by sub_20927. The effects-off configuration
+// observed in the driver has dword_CBBA4 = 0x3e7 (bits 0/1/2 set) and
+// dry gains flt_CBEB0 = flt_CBBBC = -1.0. The dry/slice scaling and wrapper
+// state/mix stages are ported; the actual reverb/chorus/variation kernels
+// remain caller-supplied hooks (`kernel_slice*`).
+struct EffectConfig {
+    uint32_t disable_mask = 0x3E7;  // dword_CBBA4
+    float dry_l = -1.0f;            // flt_CBEB0
+    float dry_r = -1.0f;            // flt_CBBBC
+    float slice1_gain = -2.0f;      // flt_CBBFC (sub_2561D)
+    float slice2_l = -3.21875f;     // flt_CBBC0 (sub_255C1)
+    float slice2_r = -3.21875f;     // flt_CBBCC
+    float slice3_l = -1.0f;         // flt_CBBC8 (sub_25565)
+    float slice3_r = -1.0f;         // flt_CBBD4
+
+    // sub_251F5 slice2 -> slice1 / slice0 gains.
+    float slice2_to1_l = 0.0f;      // flt_CBC00
+    float slice2_to1_r = 0.0f;      // flt_CBC04
+    float slice2_to0_l = 0.35546875f; // flt_CBC14
+    float slice2_to0_r = 0.35546875f; // flt_CBBF0
+
+    // sub_25374 slice3 -> slice2 / slice1 / slice0 gains.
+    float slice3_to2_l = 0.0f;      // flt_CBBC4
+    float slice3_to2_r = 0.0f;      // flt_CBBD0
+    float slice3_to1_l = 0.0f;      // flt_CBC08
+    float slice3_to1_r = 0.0f;      // flt_CBC0C
+    float slice3_to0_l = 0.70703125f; // flt_CBC18
+    float slice3_to0_r = 0.70703125f; // flt_CBBF4
+
+    // Effect kernel hooks (off_57318/1C/20). Null means no kernel.
+    dsp::EffectKernel kernel_slice1 = nullptr;
+    dsp::EffectKernel kernel_slice2 = nullptr;
+    dsp::EffectKernel kernel_slice3 = nullptr;
+    void* kernel_context = nullptr;
+};
+
+// sub_20587: derive dword_CBBA4 from effect configuration state. `available`
+// is the six sub_28366(0..5) results.
+uint32_t compute_effect_disable_mask(uint32_t cbba8, uint32_t cbbae,
+                                     uint8_t cbbac, uint8_t cbbad,
+                                     const bool available[6]);
+
+// Render one voice into a shared float ring. `voice.state` must contain
+// byte-offset sample pointers (+32/+36/+44/+48) and a valid output offset
+// (+12); this sets +16 = frames and invokes the mode-1 voice renderer.
+int render_voice_to_ring(NativeVoiceSlot& voice, const VoiceRenderEnv& env,
+                         int frames);
+
+// Apply the sub_20927 effect chain to a rendered ring buffer.
+void process_effect_ring(float* ring, int frames, const EffectConfig& effects,
+                         dsp::EffectState& state);
+
+// Render a block of already-scheduled active voices into `ring` (32 KiB,
+// four 0x2000-byte slices), then run the portable mix/output kernels.
+// ring_states is [4][2] floats; out_state is [2] floats; temp has at least
+// frames*2 floats. ratio is 1..4 (4 is bypass). Returns whether the output
+// kernel reported a silent block.
+bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
+                      const VoiceRenderEnv& voice_env, int frames,
+                      float* ring, float ring_states[4][2],
+                      float out_state[2], float* temp,
+                      int16_t* pcm_out, int ratio,
+                      int master_l, int master_r,
+                      const EffectConfig* effects = nullptr,
+                      dsp::EffectState* effect_state = nullptr);
+
+// Render all active primary voices in a VoiceParamEngine, syncing the
+// engine's pending_frames scheduler fields to/from NativeVoiceSlot.
+bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_env,
+                         int frames, float* ring, float ring_states[4][2],
+                         float out_state[2], float* temp, int16_t* pcm_out,
+                         int ratio, int master_l, int master_r,
+                         const EffectConfig* effects = nullptr,
+                         dsp::EffectState* effect_state = nullptr);
+
+}  // namespace sxg

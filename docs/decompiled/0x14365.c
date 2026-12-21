@@ -1,0 +1,13 @@
+// __fload_withFB @ 0x14365 size 0x43
+// IDA 9.5 Hex-Rays pseudocode (not valid C syntax necessarily)
+//
+double __fastcall _fload_withFB(int a1, _DWORD *a2)
+{
+  double result; // st7
+
+  if ( (a2[1] & 0x7FF00000) != 0x7FF00000 )
+    return *(double *)a2;
+  *(_QWORD *)&result = *(_QWORD *)a2 << 11;
+  return result;
+}
+

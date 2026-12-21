@@ -1,0 +1,21 @@
+# Original driver files and source banks (not redistributed)
+/sxgxgwdm.sys
+/sxgapi32.dll
+/sxgmacpl.cpl
+/sxgtkbar.exe
+/sxgbin21.tbl
+/sxgbin41.tbl
+/sxgwave2.tbl
+/sxgwave4.tbl
+/sxgmasys.tbl
+/rom/decrypted/*.plain.bin
+
+# Local build/test output
+/build*/
+/.work*/
+/tools/__pycache__/
+*.pyc
+*.obj
+*.exe
+*.pdb
+*.ilk

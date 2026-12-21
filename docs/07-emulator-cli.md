@@ -1,0 +1,281 @@
+# Emulator harness and reference CLI
+
+This is the working reference path while the portable reimplementation is being
+built. It runs the **original 32-bit synth engine code** from `sxgxgwdm.sys`
+under Unicorn x86 emulation, feeds it MIDI/SMF events, and writes the engine's
+stereo 16-bit PCM to WAV. It is not yet a recompiled/universal engine; it is an
+oracle and a usable MIDI-to-WAV/desktop CLI.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `tools/sxg_emu.py` | PE mapper, kernel API stubs, command-call wrapper, engine data/MIDI/render helpers |
+| `tools/sxg_render.py` | Offline MIDI→WAV renderer and desktop playback CLI |
+| `tools/sxg_midi_cli.py` | WinMM MIDI-out bridge for a real XP S-YXG50 driver install |
+
+## How the emulator runs the engine
+
+- `sxgxgwdm.sys` is mapped at its preferred base `0x10000` (`SizeOfImage` =
+  `0xEC080`), with a stack, 64 MB pool heap, and a stub page for kernel imports.
+- The engine state pointer produced by command 2 is **`0x57480`**
+  (`unk_57490` aligned down to 0x20). It contains the two 512-entry / 364-byte
+  voice arrays, pointer tables, ring buffers, and CPU/DSP fields found in
+  `docs/06-dsp-engine.md`.
+- `sub_1618F` is overridden to select **mode 1 (x87)** and disable the
+  timing/RDTSC helper path (`dword_57394 = 0`). The x87 mix/output kernels are
+  then executed by Unicorn.
+- Kernel imports are emulated: pool allocate/free, performance/system time,
+  64-bit integer helpers, `memmove`, spinlocks/interlocked ops, and FPU-state
+  save/restore stubs.
+- Engine commands are invoked through the real dispatcher `sub_15EE8`
+  (`command, arg1, arg2`) rather than reimplementing them:
+  - `2` — engine init.
+  - `30` — first-stage wave ROM transform (`arg1=encrypted wave ptr`,
+    `arg2=length`).
+  - `17/0x14` — parse the 100-byte metadata header and 17 section pointers.
+  - `17/0x20, 0x40, 0x50, 0x05` — reset synth/part state, clear counters.
+  - `5` — sample rate (`11025`, `22050`, `44100`).
+  - `14/0x1A, 0x1B, 0x1C` — reverb / chorus / variation enables, after
+    `4/0x398` selects the effect configuration path.
+  - `4/5` — CPU-load limit; `17/0x30` — polyphony.
+  - `17/0x60` / `17/0x61` — enqueue short MIDI / long SysEx messages.
+  - `17/0x00` — drain the MIDI ring and dispatch to part/voice handlers.
+  - `7` — render `arg2` stereo frames into `arg1` (`frames * 4` bytes).
+- Each render includes up to **2048 frames** before the engine's 0x8000-byte
+  four-channel ring buffer (4 × 2048 float frames) would overflow. The CLI
+  defaults to 256-frame blocks.
+
+## CLI
+
+Offline WAV:
+
+```bash
+python tools/sxg_render.py render \
+  --midi "D:/MY SHIT/My Music/Sequences/Complete/Grounseed_Ending_XG.mid" \
+  --out Grounseed.wav \
+  --rate 44100 --set 4 --poly 32 --cpuload 90
+```
+
+Short/fast validation render:
+
+```bash
+python tools/sxg_render.py render --midi song.mid --out test.wav \
+  --rate 22050 --set 2 --duration 5 --quiet
+```
+
+Desktop playback (renders to a temporary WAV, then plays it with Windows
+`winsound`; pass `--out FILE.wav` to also keep the WAV):
+
+```bash
+python tools/sxg_render.py play --midi song.mid \
+  --rate 22050 --set 2 --out playback.wav
+```
+
+Flags map to the control-panel settings:
+
+| Flag | Default | Engine effect |
+|---|---:|---|
+| `--rate` | `44100` | `11025` / `22050` / `44100` (command 5) |
+| `--set` | `4` | `4` = `sxgbin41`/`sxgwave4`; `2` = `sxgbin21`/`sxgwave2` |
+| `--poly` | `512` | command `17/0x30`, clamped 24–512 |
+| `--cpuload` | `90` | command `4/5`, clamped 40–90 |
+| `--reverb/--no-reverb` | on | command `14/0x1A` |
+| `--chorus/--no-chorus` | on | command `14/0x1B` |
+| `--variation/--no-variation` | on | command `14/0x1C` |
+| `--tail` | `2.0` | seconds rendered after the last event |
+| `--duration` | none | cap total rendered seconds |
+| `--block` | `256` | render/dispatch block size (max 2048) |
+| `--reset` | `none` | optional XG/GM reset SysEx before playback |
+
+The defaults are 4 MB, 44.1 kHz, maximum polyphony 512, CPU load 90, and all
+three effects enabled. The taskbar setting is UI-only.
+
+`--config FILE.ini` loads settings before CLI overrides. If no `--config` is
+given, `./config.ini` and then the repository `config.ini` are checked. The
+checked-in `config.ini` contains the screenshot defaults and uses `[syxg50]`
+with keys `sample_rate` (or `fs` 0/1/2), `waveset` (`2MB`/`4MB`, or 0/1),
+`polyphony`, `cpu_limit`, `reverb`, `chorus`, `variation`, `tail`,
+`block_frames`, and `reset`. Explicit CLI flags always win.
+
+## Verified behavior
+
+- Engine init returns `0`; engine pointer is `0x57480`.
+- Loading the 2 MB set sets engine wave pointer/length to the allocated
+  stage-1 buffer and `2092994` bytes; command 30 and metadata load both return
+  `0`.
+- A single note-on (`0x90 60 100`) rendered at 11025/22050/44100 Hz produces a
+  spectral peak at **~261.67 Hz** (`C4`) at 11025/22050 and **~260.97 Hz** at
+  44100 (resampler), i.e. the emulated engine is tracking note pitch.
+- SysEx dispatch accepts XG reset/parameter streams and GM reset without
+  errors.
+- Full offline renders at 22050 Hz / 2 MB / block 256 with the CLI defaults for
+  other settings:
+  - `Grounseed_Ending_XG.mid`: 13,884 events, 128.075 s output, 2,824,061
+    frames, peak 32,768, RMS 10,704.7 (79,635 clipped samples; loud sequence),
+    render time ~89 s.
+  - `AB_Legacy.MID`: 18,042 events, 145.287 s output, 3,203,581 frames,
+    peak 32,768, RMS 6,257.3 (303 clipped samples), render time ~186 s.
+- Both full renders exited 0 and produced nonzero audio throughout the body.
+- `play` was smoke-tested on a generated 0.4 s single-note SMF; the Windows
+  `winsound` playback call returned successfully.
+- A short 22050 Hz/2 MB render repeated twice produced identical WAV SHA-256
+  (`112c049f...`), confirming deterministic offline output. A 44100 Hz/4 MB
+  render with `--poly 512 --cpuload 40` also completed (exit 0, nonzero audio).
+- The checked-in `config.ini` defaults (44100 Hz/4 MB) and an alternate INI
+  (`fs=1`, `waveset=2MB`, etc.) were both exercised; CLI `--rate`/`--set`
+  overrides took precedence.
+
+## Limitations
+
+- This executes the original x86 image via Unicorn; it needs
+  `unicorn`/`pefile` and `sxgxgwdm.sys`. It is **not** the final portable
+  source reimplementation.
+- Desktop playback uses `winsound` and the default Windows audio device; it
+  renders the complete file before playback starts. There is no live MIDI
+  input or real-time device selection yet.
+- Events are dispatched at render-block boundaries (default 256 frames;
+  ~11.6 ms at 22050 Hz or ~5.8 ms at 44100 Hz), not sample-accurate event
+  splitting.
+- The emulator path was not tested against an installed XP S-YXG50 driver in
+  this environment. The separate `tools/sxg_midi_cli.py` bridge was tested for
+  device enumeration, SMF/SysEx parsing, and actual WinMM send on `loopMIDI`.
+- Large/loud sequences can hit the engine's own 16-bit output clipping; this is
+  the engine's output kernel behavior, not an emulator overflow (individual
+  render blocks are kept below the ring-buffer capacity).
+
+## Related public work
+
+- **VEG.BY S-YXG50 Portable VSTi** — https://veg.by/en/projects/syxg50/ (patched
+  VSTi distribution and 4 MB wave-table resources; useful reference for
+  install-free behavior).
+- **Madaha** — https://github.com/madaha-dev/madaha — an independent Rust
+  reimplementation of S-YXG50/S-YXG2006LE (GPLv3), including `.tbl` parsing and
+  XG effects. Not imported here; reviewed only as an external cross-check and
+  possible future portability reference.
+- **"Yamaha S-YXG 50 逆向记录"** — https://tat.midishow.com/t/topic/44439 —
+  community notes on `SXGBIN41.TBL` segments and the wave transform.
+
+These are secondary references; the addresses, field offsets, and behavior in
+this repository are checked against the supplied `sxgxgwdm.sys` and emulator.
+
+## Native C++ port progress
+
+`native/` is the portable source tree; it currently builds under C++17 (MSVC
+verified locally; CMakeLists provided):
+
+- `sxg_rom`: metadata/section parsing, stage-1 decrypt/inverse, stage-2 union
+  XOR, input-format detection/auto-smoothing, `sxgmasys` decode. Both supplied
+  encrypted wave ROMs decode byte-identically to `rom/decrypted/*.plain.bin`.
+- `sxg_smf`: format 0/1 parser, running status, SysEx normalization, tempo map.
+  Event counts/durations match the Python parser on both supplied MIDI files.
+- `sxg_dsp`: mode-1 (x87) ratio-1/2/3 resampling kernels, ratio-4 bypass,
+  `sub_18D6E` four-slice ring mixer, `sub_18DBA`/`sub_18C7D` float-to-int16
+  output stage, and `sub_17BD9` count scaling. The original's `sub_27F76(1)`
+  loads x87 control word `0x0C7F` (24-bit precision, round-toward-zero); the
+  port reproduces that behavior with the host FPU rounding mode. Random-vector
+  differential tests against the emulator are bit-exact for all ratios and
+  output/clip cases.
+- `sxg_voice`: pre-voice lookup (`sub_3F468`), 78-byte element selection
+  (`sub_3AFF8`/`sub_3AFDB`), sample-record lookup (`sub_3F56F`), and
+  `sub_16B05` start/loop-start/anchor/end bounds. Differential tests matched the
+  emulator on 4,224 pre-voice queries across modes/banks/programs and 38,016
+  sample-record queries; for XG bank 0 / program 0 / note 60, the emulator voice
+  fields are `start=0x15e604`, `loop_start=0x15e605`, `anchor=0x163874`,
+  `end=0x167817`, exactly matching the native bounds for sample record 184.
+
+The large mode-1 voice renderers are now ported in
+`native/sxg_voice_render.{hpp,cpp}`:
+- `render_voice_8bit` is `sub_28484`; `render_voice_16bit` is `sub_28F14`.
+- The port preserves the stage-1 sample XOR conversions, pitch/LFO phase
+  stepping, AEG/PEG/filter coefficient ramps, the four filter stages, and the
+  x87 24-bit/truncate floating-point behavior.
+- Differential tests against the emulator are bit-exact for output buffers and
+  voice-state fields across 12 cases: 8-bit and 16-bit instruments, notes
+  48/60/72/84, frames 128/256/512, and 22050/44100 Hz configurations. The
+  16-bit path confirms the `word ^ 0x5CDC` / `- 0x8000` conversion.
+- Static tables `dword_41BB0` (2048 u32), `dword_43BB0` (2050 u32), and
+  `dword_45BB8` (2048 float) are supplied through `VoiceRenderTables`; the
+  `voice+304/308` 4-entry tables are supplied in `VoiceRenderEnv`.
+
+The native render-block pipeline is in `native/sxg_render_pipeline.{hpp,cpp}`.
+It models the per-voice `unk_6C034` pending-frame offset used by `sub_17A14`,
+renders each active voice into the four-slice float ring, runs the ported
+four-slice mix and stereo output kernels, and supports ratio-4 bypass.
+`NativeVoiceSlot` now points at the shared `VoiceParamState` used by the
+parameter/lifecycle layer, and `render_engine_block` gathers active primary
+voices and synchronizes `pending_frames` across a block. `NativeEngine` wraps
+the voice pools, tables, reverb buffer, effect state, and block renderer for
+the coming native CLI/MIDI integration. A
+256-frame single-voice block compared against the emulator's command 7 path
+(with the optional effects kernel bypassed) matched byte-for-byte in PCM;
+post-block voice state matched after normalizing wave offsets (aside from the
+emulator output pointer at voice+8). The test
+also confirmed the scheduler's 128-frame initial pending offset for the
+program-0/note-60 voice. `EffectConfig` now models the effects-off
+configuration (`CBBA4 = 0x3e7`, `sub_25679` dry gains `-1.0`) and applies the
+`sub_2561D`/`sub_255C1`/`sub_25565` slice scalers when their mask bits are
+clear. `compute_effect_disable_mask` ports the `sub_20587` mask logic and
+matched the emulator on 250 random/edge-case configurations. The
+`sub_250E0`/`sub_251F5`/`sub_25374` wrapper state/mix logic is ported with
+`EffectKernel` callbacks, and `process_effect_ring` runs the complete
+`sub_20927` chain. The chain matched 180 emulator mask/state/source/frame cases
+using null kernel hooks. The default `sub_216F4` reverb kernel
+(`off_57318`) is ported in `native/sxg_reverb.{hpp,cpp}` and matched the
+emulator on ring, delay-buffer, and state data; the complete chain with that
+kernel matched 24 additional emulator cases. Alternate
+reverb/chorus/variation kernels selected by `sub_1632B` remain unported.
+
+Native SysEx/CC classification is in `native/sxg_sysex.{hpp,cpp}`:
+`classify_sysex()` identifies GM/GM2/XG/GS resets, XG parameter writes, and XG
+bulk dumps; `cc_role()` maps all 128 controller numbers using the recovered
+handler table. `sxg_native_tool sysex-info` reports:
+- `AB_Legacy.MID`: 25 SysEx (1 XG reset, 1 XG bulk dump, 23 XG parameter),
+  1,198 CC events including 698 expression, 132 modulation, 52 NRPN MSB/LSB,
+  26 reverb/chorus sends, and 19 variation sends.
+- `Grounseed_Ending_XG.mid`: 0 SysEx, 2,477 CC events including 1,614
+  modulation, 671 expression, and 14 bank-select MSB/LSB pairs.
+
+The native MIDI control-state layer is in `native/sxg_midi_state.{hpp,cpp}`.
+It tracks 16 part states (bank/program, volume/expression/pan/modulation,
+envelopes, sends, pedals, pressure, bend, RPN/NRPN) and processes SMF/CC/SysEx
+events. `sxg_native_tool midi-state` reports:
+- `AB_Legacy.MID`: 4,282 note-on/off pairs, 1,198 CC, 25 SysEx, 1 XG reset,
+  0 GM/GS resets, 24 XG parameter/bulk events.
+- `Grounseed_Ending_XG.mid`: 3,438 note-on/off pairs, 2,477 CC, 0 SysEx,
+  0 resets, 0 XG parameter events.
+Both files end with active note count 0.
+
+The native `sub_16DE4` parameter writer is in `native/sxg_voice_param.{hpp,cpp}`
+with `sxg_param_tables.bin`. It covers single-parameter writes, the bulk-list
+API, `sub_16CDE` pitch recomputation, filter enable/update helpers, and
+`sub_16858` diagnostics; 59 emulator differential cases matched voice bytes,
+diagnostic bytes, and engine side arrays across multiple groups/voices and
+zero/nonzero baselines. The same module now ports the voice lifecycle:
+`sub_16B05` start/restart, `sub_16D60` stealing, `sub_16A20` deactivation,
+`sub_16A5C` spare-pool removal, `sub_16C15` steal selection, `sub_16AA2`
+release, and `sub_169C2` pool reset. Lifecycle state matched the emulator for
+start/restart, stealing, removal, release, and parameter-1280 stealing; 40
+randomized `sub_16C15` cases also matched. Mode-1 render callback addresses
+are stored in voice+360 for later renderer integration.
+
+Still to port before the native engine is complete: the remaining alternate
+reverb/chorus/variation effect kernels selected by `sub_1632B` (`sub_23944`,
+`sub_220F8`, `sub_2225C`, `sub_24798`, and `sub_2499C` are ported in
+`native/sxg_variation.{hpp,cpp}`), the voice callback renderer binding, and
+the final CLI integration/differential audio harness.
+
+## Next portable-engine work
+
+Use this CLI as the differential oracle:
+
+1. Native ROM/SMF layers are already in `native/` and are byte/event compatible
+   with the Python tools. Wire the ported `sub_16B05`/`sub_16D60` voice
+   lifecycle and `sub_16DE4` writer to the native voice renderer and
+   envelope/filter/LFO state.
+2. Port the four-channel mix and resampling kernels (`sub_18D6E`, `sub_18D3F`,
+   `sub_18DBA`, `sub_18C7D`) with deterministic fixed-point/float semantics.
+3. Port the effects and SysEx/CC front end, validating every parameter against
+   emulator captures.
+4. Replace the Unicorn host with the native engine and keep `sxg_render.py`'s
+   CLI contract (MIDI file in, WAV or desktop audio out).

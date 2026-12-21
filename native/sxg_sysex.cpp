@@ -1,0 +1,195 @@
+#include "sxg_sysex.hpp"
+
+namespace sxg {
+
+SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
+    SysExInfo info;
+    if (bytes.size() < 3 || bytes.front() != 0xF0) {
+        return info;
+    }
+    size_t end = bytes.size();
+    if (bytes.back() == 0xF7) {
+        --end;
+    }
+    if (end <= 1) {
+        return info;
+    }
+    info.manufacturer = bytes[1];
+
+    if (info.manufacturer == 0x7E) {
+        // Universal Non-Real-Time: F0 7E <dev> 09 01/03 F7.
+        if (bytes.size() >= 5 && bytes[2] == 0x7F && bytes[3] == 0x09) {
+            info.device = bytes[2];
+            if (bytes[4] == 0x01) {
+                info.kind = SysExKind::GmReset;
+            } else if (bytes[4] == 0x03) {
+                info.kind = SysExKind::Gm2Reset;
+            } else {
+                info.kind = SysExKind::Other;
+            }
+            return info;
+        }
+        info.kind = SysExKind::Other;
+        return info;
+    }
+
+    if (info.manufacturer == 0x43) {
+        // Yamaha: F0 43 1n 4C <addrH addrM addrL> <data...> F7 (or 49/48).
+        if (bytes.size() >= 7 && (bytes[2] & 0xF0) == 0x10) {
+            info.device = bytes[2];
+            if (bytes[3] == 0x4C || bytes[3] == 0x49 || bytes[3] == 0x48) {
+                info.address = (static_cast<uint32_t>(bytes[4]) << 16) |
+                               (static_cast<uint32_t>(bytes[5]) << 8) |
+                               static_cast<uint32_t>(bytes[6]);
+                info.has_address = true;
+                const size_t data_start = 7;
+                if (data_start < end) {
+                    info.payload.assign(bytes.begin() + data_start, bytes.begin() + end);
+                }
+                if (bytes[3] == 0x4C && info.address == 0x00007E) {
+                    info.kind = SysExKind::XgReset;
+                } else if (bytes[3] == 0x49) {
+                    info.kind = SysExKind::XgBulkDump;
+                } else {
+                    info.kind = SysExKind::XgParameter;
+                }
+                return info;
+            }
+        }
+        info.kind = SysExKind::Other;
+        return info;
+    }
+
+    if (info.manufacturer == 0x41) {
+        // Roland GS: F0 41 <dev> 42 12 <addr...> <data...> F7.
+        if (bytes.size() >= 9 && bytes[2] == 0x10 && bytes[3] == 0x42 &&
+            bytes[4] == 0x12) {
+            info.device = bytes[2];
+            info.address = (static_cast<uint32_t>(bytes[5]) << 16) |
+                           (static_cast<uint32_t>(bytes[6]) << 8) |
+                           static_cast<uint32_t>(bytes[7]);
+            info.has_address = true;
+            if (8 < end) {
+                info.payload.assign(bytes.begin() + 8, bytes.begin() + end);
+            }
+            info.kind = (info.address == 0x40007F && !info.payload.empty() &&
+                         info.payload[0] == 0x00)
+                            ? SysExKind::GsReset
+                            : SysExKind::GsParameter;
+            return info;
+        }
+        info.kind = SysExKind::Other;
+        return info;
+    }
+
+    info.kind = SysExKind::Other;
+    return info;
+}
+
+const char* sysex_kind_name(SysExKind kind) {
+    switch (kind) {
+        case SysExKind::Unknown: return "unknown";
+        case SysExKind::GmReset: return "gm-reset";
+        case SysExKind::Gm2Reset: return "gm2-reset";
+        case SysExKind::XgReset: return "xg-reset";
+        case SysExKind::GsReset: return "gs-reset";
+        case SysExKind::XgParameter: return "xg-parameter";
+        case SysExKind::XgBulkDump: return "xg-bulk-dump";
+        case SysExKind::GsParameter: return "gs-parameter";
+        case SysExKind::Other: return "other";
+    }
+    return "unknown";
+}
+
+CcRole cc_role(uint8_t cc) {
+    switch (cc) {
+        case 0: return CcRole::BankSelectMSB;
+        case 1: return CcRole::Modulation;
+        case 5: return CcRole::PortamentoTime;
+        case 6: return CcRole::DataEntryMSB;
+        case 7: return CcRole::Volume;
+        case 10: return CcRole::Pan;
+        case 11: return CcRole::Expression;
+        case 32: return CcRole::BankSelectLSB;
+        case 38: return CcRole::DataEntryLSB;
+        case 64: return CcRole::Sustain;
+        case 65: return CcRole::Portamento;
+        case 66: return CcRole::Sostenuto;
+        case 67: return CcRole::SoftPedal;
+        case 71: return CcRole::Resonance;
+        case 72: return CcRole::ReleaseTime;
+        case 73: return CcRole::AttackTime;
+        case 74: return CcRole::Brightness;
+        case 75: return CcRole::DecayTime;
+        case 76: return CcRole::VibratoRate;
+        case 77: return CcRole::VibratoDepth;
+        case 78: return CcRole::VibratoDelay;
+        case 84: return CcRole::PortamentoControl;
+        case 91: return CcRole::ReverbSend;
+        case 93: return CcRole::ChorusSend;
+        case 94: return CcRole::VariationSend;
+        case 96: return CcRole::DataIncrement;
+        case 97: return CcRole::DataDecrement;
+        case 98: return CcRole::NrpnLsb;
+        case 99: return CcRole::NrpnMsb;
+        case 100: return CcRole::RpnLsb;
+        case 101: return CcRole::RpnMsb;
+        case 120: return CcRole::AllSoundOff;
+        case 121: return CcRole::ResetAllControllers;
+        case 122: return CcRole::LocalControl;
+        case 123: return CcRole::AllNotesOff;
+        case 124: return CcRole::OmniOff;
+        case 125: return CcRole::OmniOn;
+        case 126: return CcRole::MonoMode;
+        case 127: return CcRole::PolyMode;
+        default: return CcRole::Other;
+    }
+}
+
+const char* cc_role_name(CcRole role) {
+    switch (role) {
+        case CcRole::BankSelectMSB: return "bank-select-msb";
+        case CcRole::Modulation: return "modulation";
+        case CcRole::PortamentoTime: return "portamento-time";
+        case CcRole::DataEntryMSB: return "data-entry-msb";
+        case CcRole::Volume: return "volume";
+        case CcRole::Pan: return "pan";
+        case CcRole::Expression: return "expression";
+        case CcRole::BankSelectLSB: return "bank-select-lsb";
+        case CcRole::DataEntryLSB: return "data-entry-lsb";
+        case CcRole::Sustain: return "sustain";
+        case CcRole::Portamento: return "portamento";
+        case CcRole::Sostenuto: return "sostenuto";
+        case CcRole::SoftPedal: return "soft-pedal";
+        case CcRole::Resonance: return "resonance";
+        case CcRole::ReleaseTime: return "release-time";
+        case CcRole::AttackTime: return "attack-time";
+        case CcRole::Brightness: return "brightness";
+        case CcRole::DecayTime: return "decay-time";
+        case CcRole::VibratoRate: return "vibrato-rate";
+        case CcRole::VibratoDepth: return "vibrato-depth";
+        case CcRole::VibratoDelay: return "vibrato-delay";
+        case CcRole::PortamentoControl: return "portamento-control";
+        case CcRole::ReverbSend: return "reverb-send";
+        case CcRole::ChorusSend: return "chorus-send";
+        case CcRole::VariationSend: return "variation-send";
+        case CcRole::DataIncrement: return "data-increment";
+        case CcRole::DataDecrement: return "data-decrement";
+        case CcRole::NrpnLsb: return "nrpn-lsb";
+        case CcRole::NrpnMsb: return "nrpn-msb";
+        case CcRole::RpnLsb: return "rpn-lsb";
+        case CcRole::RpnMsb: return "rpn-msb";
+        case CcRole::AllSoundOff: return "all-sound-off";
+        case CcRole::ResetAllControllers: return "reset-all-controllers";
+        case CcRole::LocalControl: return "local-control";
+        case CcRole::AllNotesOff: return "all-notes-off";
+        case CcRole::OmniOff: return "omni-off";
+        case CcRole::OmniOn: return "omni-on";
+        case CcRole::MonoMode: return "mono-mode";
+        case CcRole::PolyMode: return "poly-mode";
+        case CcRole::Other: return "other";
+    }
+    return "other";
+}
+
+}  // namespace sxg

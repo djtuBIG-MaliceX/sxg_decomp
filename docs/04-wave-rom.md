@@ -1,0 +1,380 @@
+# Wave ROM loading, metadata, and encryption
+
+This is the current map of the S-YXG50 sample-ROM path. The important result is
+that `sxgwave2.tbl` and `sxgwave4.tbl` are **not plain PCM**:
+
+1. `sub_15E2A` (command 30) applies a whole-file transform to the encrypted
+   file and stores the result at `engine+0x10028` (`engine+0x1002C` = length).
+2. The metadata describes 16-byte **sample records**. Each record selects a
+   region `[anchor - scale*A, anchor + scale*B)` in that stage-1 wave buffer.
+3. The mode-1 voice renderers (`sub_28484` for 8-bit, `sub_28F14` for 16-bit)
+   convert stage-1 sample bytes to signed PCM during playback:
+   - 8-bit: `((byte ^ 0x5C) << 8) - 0x8000`, equivalent to signed
+     `byte ^ 0xDC`;
+   - 16-bit: `((word ^ 0x5CDC) - 0x8000)`, equivalent to signed 16-bit
+     `word ^ 0xDCDC` (both bytes XORed with `0xDC`).
+
+   Thus **all** sample regions (8-bit and 16-bit) use the same byte-wise
+   second-stage XOR `0xDC`; the command-26 path applies that XOR directly
+   through `sub_15E97`/`sub_16733`.
+
+After applying these rules the data is plausible signed 8-bit / signed 16-bit
+PCM. Pre-decoded wave files and a reproducible decoder are checked into
+`rom/decrypted/` and `tools/sxg_rom.py`.
+
+## Set selection and load path
+
+```mermaid
+flowchart TD
+    A["config waveset"] --> B{"waveset == 1?"}
+    B -->|no| C["sxgbin21.tbl"]
+    B -->|yes| D["sxgbin41.tbl"]
+    C --> E["sub_27BF7: load metadata file"]
+    D --> E
+    E --> F["sub_27B54: copy 100-byte header"]
+    F --> G["wave filename at header+0x10: SXGWAVE2.TBL / SXGWAVE4.TBL"]
+    G --> H["sub_28093: ZwCreateFile/ZwReadFile whole wave file"]
+    H --> I["command 30: sub_15E2A stage-1 whole-file transform"]
+    I --> J["engine+0x10028 = stage-1 buffer; +0x1002C = length"]
+    J --> K["metadata records select sample region + bit depth"]
+    K --> L["stage-2: XOR 0xDC per sample byte (8-bit and 16-bit)"]
+```
+
+- `sub_15939` (0x15939): if `sub_15447("waveset") == 1`, select
+  `sxgbin41.tbl`; otherwise `sxgbin21.tbl`.
+- `sub_27BF7` (0x27BF7): convert ANSI path to UNICODE, load the entire metadata
+  file with `sub_28093` (`ZwCreateFile` / `ZwQueryInformationFile` /
+  `ZwReadFile`; page-rounded pool allocation), unload a previous set if the
+  path changed (`sub_27BBE`), load the referenced wave ROM through
+  `sub_27B54`, then send the metadata header to command 17 subcommand `0x14`
+  (`sub_31AD9`).
+- `sub_27B54` (0x27B54): copies the 100-byte metadata header, uses bytes
+  `+0x10` as the wave filename, loads the whole wave file with `sub_28093`,
+  calls command 30 (`sub_15E2A`) with the buffer and length, then frees the
+  temporary file buffer.
+
+## Metadata format (`sxgbin21.tbl` / `sxgbin41.tbl`)
+
+Header (100 bytes, `0x64`):
+
+| Offset | Size | Meaning |
+|---:|---:|---|
+| `0x00` | 16 | Product magic: `MU50 2MB V2.0` or `MU50 4MB V2.0` |
+| `0x10` | 16 | Wave filename ASCII: `SXGWAVE2.TBL` or `SXGWAVE4.TBL` |
+| `0x20` | 68 | 17 little-endian `DWORD` section sizes |
+| `0x64` | variable | Section data |
+
+Section pointers are formed cumulatively:
+
+```c
+uint32_t off = 0x64;
+for (int i = 0; i < 17; ++i) {
+    dword_F348C[i] = (sizes[i] == 0) ? NULL : metadata_base + off;
+    off += sizes[i];
+}
+```
+
+The 17 pointer globals are `0xF348C` through `0xF34CC`. The first 100 bytes are
+copied to a stack buffer by `sub_31AD9`; the 17 pointers are stored by
+`sub_31A23`.
+
+### Metadata section consumers
+
+| Sec | Size (2MB/4MB) | Main consumers | Observed role |
+|---:|---:|---|---|
+| 0 | `0x80` | `sub_3AF5F` | 128-entry program/voice map for default mode |
+| 1 | `0x80` | `sub_3AF5F`, `sub_3B101` | 128-entry map for one bank/mode |
+| 2 | `0x80` | `sub_3AF5F` | 128-entry map for `~`/XG-ish case |
+| 3 | `0x80` | `sub_3AF5F`, `sub_3B101` | 128-entry map for `x`/case |
+| 4 | `0x1f00` | `sub_39E97` | 256-byte voice/parameter blocks |
+| 5 | `0x2490` | `sub_39EBB` | indexed byte pool (`< 0x6000` offsets) |
+| 6 | `0xae` | `sub_3A916` | 87-entry `uint16` offset table into section 13 |
+| 7 | `0x80` | `sub_3F468` | program-to-zone-map selector |
+| 8 | `0x80` | `sub_3F468` | program-to-zone selector |
+| 9 | `0x80` | `sub_3F468`, `sub_3B101` | program-to-zone selector |
+| 10 | `0x80` | `sub_3F468` | program-to-zone selector |
+| 11 | `0x1800` | `sub_3F468`, `sub_3B101` | 16-bit zone/offset index table |
+| 12 | `0x3800` | `sub_3F468` | 16-bit zone/offset index table |
+| 13 | `0xfb2a` | `sub_3A916`, `sub_3F468` | large zone/voice descriptor table |
+| 14 | `0x5cae` | `sub_3F468` | secondary zone/descriptor table |
+| 15 | `0x1ec` | `sub_3F56F` | 246 `uint16` offsets into section 16 (`>>4` = record index) |
+| 16 | `0x44a0`/`0x4410` | `sub_3F56F` | 1,098 / 1,089 16-byte sample records |
+
+`sub_3F56F` scans the 16-byte records in section 16 from an index derived from
+section 15 until the record's high byte covers the requested key/velocity.
+Each record's bytes 14 and 15 contain the low/high range (`byte15 & 0x7F`,
+with `0xFF` used by record 0 as a special/all-range value).
+
+### Pre-voice element tables (sections 13/14)
+
+`sub_3F468` resolves a pre-voice definition from the index tables
+(sections 7–12) into section 13 (`dword_F34C0`) or section 14
+(`dword_F34C4`). A 16-bit selector `> 0x8000` uses section 14; otherwise it
+indexes section 13 at `2 * value`.
+
+Each pre-voice definition has a 2-byte header followed by 1 or 2 78-byte
+elements:
+
+```text
+[0]      pre-voice id
+[1]      flags: bit 1 selects two elements; bit 0 selects element 0
+[2+i*78] element i (i = 0 or 1), 78 bytes
+```
+
+Evidence: `sub_3AFDB` returns `1 + ((header[1] & 2) != 0)`, and `sub_3AFF8`
+returns `base + 2 + 78*i` only when `(header[1] >> i) & 1` is set.
+
+The first five bytes of each element are verified by `sub_3B01D` (key/velocity
+zone matching) and `sub_3A916`/`sub_3F468` (selection):
+
+| Element offset | Field | Evidence |
+|---:|---|---|
+| `0` | section-15/16 sample selector index | passed to `sub_3F56F` path |
+| `1` | key range low | `sub_3B01D` compares against note key |
+| `2` | key range high | `sub_3B01D` compares against note key |
+| `3` | velocity range low | `sub_3B01D` compares against velocity |
+| `4` | velocity range high | `sub_3B01D` compares against velocity |
+
+The remaining 73 bytes carry the oscillator/envelope/filter/LFO element
+parameters. `sub_3F468` selects the definition; `sub_3B06F`, `sub_3A916`,
+`sub_3A263`, and `sub_3A4F8` walk the elements and link the selected sample
+record (`elem+0` → `sub_3F56F` → section 16) into voice state.
+
+## 16-byte sample record layout
+
+Record `i` is at `section16 + i*16`. Parsing from `sub_352F6` and
+`sub_16B05`:
+
+| Offset | Size | Field | Notes |
+|---:|---:|---|---|
+| `0x00` | 1 | flags0 | 0 for normal samples; record 0 has `1` |
+| `0x01` | 1 | byte1 | likely base pitch/key-related |
+| `0x02` | 1 | byte2 | unknown |
+| `0x03..0x05` | 3 | `A` (24-bit BE) | bytes before anchor; multiplied by `scale` |
+| `0x06..0x08` | 3 | `B` (24-bit BE) | bytes after anchor; multiplied by `scale` |
+| `0x09..0x0b` | 3 | `C` (24-bit BE) | anchor offset in stage-1 wave buffer |
+| `0x0c` | 1 | flags12 | bit 7 set = 8-bit sample; clear = 16-bit sample; low bits also used as voice parameter |
+| `0x0d` | 1 | byte13 | observed 0 |
+| `0x0e` | 1 | key/range low | |
+| `0x0f` | 1 | key/range high | low 7 bits; high bit/special value used by record 0 |
+
+The sample region is:
+
+```
+scale = (byte12 & 0x80) ? 1 : 2     // 8-bit vs 16-bit element step
+start = C - scale * A
+end   = C + scale * B
+```
+
+All 1,098 (2 MB) and 1,089 (4 MB) records satisfy
+`0 <= start <= end <= wave_size`. The records can share samples (overlapping
+ranges), so decryption must XOR the **union** of 8-bit intervals, not each
+record naively.
+
+Why `scale` is 1 or 2 is visible in `sub_16B05`: when `(byte12 & 0x80) == 0`,
+command 12 parameter `1536` sets a voice flag `0x200`; `sub_16B05` then uses
+`scale = (flag_0x200 ? 2 : 1)` and computes:
+
+```
+voice+48 = C
+voice+32 = C - scale * A
+voice+44 = C + scale * B
+```
+
+That is the start/anchor/end state used by sample playback.
+
+## First-stage whole-file transform — `sub_15E2A` (0x15E2A)
+
+Inputs from command 30:
+
+- `arg1` = length in bytes,
+- `arg2` = engine global `dword_57390`,
+- `arg3` = pointer to the encrypted wave file buffer.
+
+The function allocates a page-rounded output buffer with `sub_27EF4(length)`
+and stores `engine+0x10028 = output`, `engine+0x1002C = length`. The exact loop
+(verified from assembly at `0x15E5E`):
+
+```c
+uint8_t key = 0x5D;
+uint8_t counter = 0;
+for (size_t i = 0; i < length; ++i) {
+    uint8_t t = ciphertext[i] ^ key ^ counter;
+    key = (uint8_t)~key;                  // 0x5D, 0xA2, 0x5D, ...
+    uint8_t r = (uint8_t)((t << 4) | (t >> 4));  // ROL8(t, 4)
+    output[i] = r ^ 0x5C;
+    ++counter;                            // 8-bit wrap
+}
+```
+
+Python:
+
+```python
+def decrypt_wave_stage1(data: bytes) -> bytes:
+    out = bytearray(len(data))
+    key, ctr = 0x5D, 0
+    for i, b in enumerate(data):
+        t = b ^ key ^ (ctr & 0xFF)
+        key = (~key) & 0xFF
+        out[i] = (((t << 4) | (t >> 4)) & 0xFF) ^ 0x5C
+        ctr = (ctr + 1) & 0xFF
+    return bytes(out)
+```
+
+The inverse can be written as:
+
+```python
+def encrypt_wave_stage1(data: bytes) -> bytes:
+    out = bytearray(len(data))
+    key, ctr = 0x5D, 0
+    for i, plain in enumerate(data):
+        v = plain ^ 0x5C
+        t = ((v << 4) | (v >> 4)) & 0xFF
+        out[i] = t ^ key ^ (ctr & 0xFF)
+        key = (~key) & 0xFF
+        ctr = (ctr + 1) & 0xFF
+    return bytes(out)
+```
+
+### Command 11 alternative path
+
+`sub_15EE8` case 11 (inline at `0x160A3`) stores `arg1`/`arg2` at
+`engine+0x10028/+0x1002C`, then XORs the `arg1` buffer in place with `0x5C`:
+
+```c
+engine->wave_ptr = (void *)arg1;
+engine->wave_len = arg2;
+for (i = 0; i < arg2; ++i)
+    ((uint8_t *)arg1)[i] ^= 0x5C;
+```
+
+This is distinct from command 30 and does not allocate a new buffer.
+
+## Second-stage per-sample decode
+
+`sub_359E7` (0x359E7, called from `sub_3CFD0`) resets sample/render state
+(`unk_F45E0`, etc.) and captures the current wave base pointer:
+
+```c
+dword_F45D8 = sub_15E8B();   // returns *(engine + 0x10028)
+```
+
+`sub_352F6` reads a sample record into the global sample setup variables:
+
+```c
+dword_F45D4 = record.B;                  // post-anchor length
+dword_F45D0 = record.C;                  // anchor
+byte_F45CB  = record.flags12;            // bit 7 = 8-bit/16-bit flag
+dword_F45CC = max(0, record.A - pitch);  // pre-anchor length adjusted by pitch/key term
+```
+
+`sub_357FB` then sends these values through the command-12 bulk parameter writer
+(`sub_318BA`/`sub_31962` build a packed `{param, value}` array in
+`dword_EB780` and call command 12 with `arg1 = 0x80000000`). The voice fields
+include:
+
+- parameter 1600 → voice `+328` (`C`),
+- parameter 1728 → voice `+324` (`B`),
+- parameter 320 → voice `+320` (`A - pitch term`),
+- parameter 1536 → voice flag / format byte (`flags12`).
+
+For the **command 26 / sample-construction path**, `sub_30BD6` calls
+`sub_15E97(src, len)` which allocates a page-rounded copy and calls
+`sub_16733(src, dst, len, 0xDC)`. `sub_16733` is a simple broadcast XOR:
+
+```c
+for (i = 0; i < len; ++i)
+    dst[i] = src[i] ^ fill_byte;   // fill_byte = 0xDC
+```
+
+The observed wave data matches that XOR for 8-bit sample regions:
+
+- For all 923 8-bit records in `sxgbin21.tbl`, XOR 0xDC lowers the mean absolute
+  sample-to-sample delta for 922/923 records.
+- For all 838 8-bit records in `sxgbin41.tbl`, it lowers the delta for 837/838.
+- Example (2 MB record 1, `start = 884034`, `A=4047`, `B=3204`): stage-1 bytes
+  begin `dd d8 db d6 ...`; after `^ 0xDC` they begin a smooth signed waveform
+  `01 04 07 0a 0d 0f 12 15 ...`.
+- 16-bit records (`byte12 & 0x80 == 0`) are also XORed per byte by `0xDC`.
+  `sub_28F14` computes `((word ^ 0x5CDC) - 0x8000)`, which is the signed
+  16-bit value of `word ^ 0xDCDC`; e.g. 4 MB record 1 at `C - 2*A = 2,589,892`
+  begins with stage-1 bytes `23 23 af 23 ...`, giving signed samples
+  `-1, -141, -553, -1655, ...` after the second-stage XOR. Raw stage-1 16-bit
+  values are an offset-binary/encoded representation, not direct PCM; the
+  earlier direct-PCM interpretation was incorrect.
+
+The playback conversion is isolated in `sub_28484` (8-bit) and `sub_28F14`
+(16-bit) in `docs/decompiled/`; both subtract `0x8000` after the XOR, yielding
+signed PCM. The portable decoder therefore applies the XOR to the union of
+**all** sample regions (8-bit and 16-bit).
+
+### Empirical coverage
+
+| Set | Records | 8-bit records | 16-bit records | 8-bit union bytes | 16-bit union bytes | Uncovered wave bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| 2 MB (`sxgbin21`) | 1,098 | 923 | 175 | 2,034,963 | 882 | 57,149 |
+| 4 MB (`sxgbin41`) | 1,089 | 838 | 251 | 3,370,063 | 837,330 | 92,083 |
+
+No 8-bit and 16-bit intervals overlap. Overlaps within the same format are
+common (multiple key zones share a sample); use the union of intervals when
+decrypting in place.
+
+## Permanent decrypted artifacts
+
+Checked into this repository:
+
+| File | Size | SHA-256 | Contents |
+|---|---:|---|---|
+| `rom/decrypted/sxgwave2.plain.bin` | 2,092,994 | `04076db3edc193824ab72514bb3c17a53ef3c1bac6534d102715cd1be523d70f` | 2 MB stage-1 transform with all sample regions XOR 0xDC; mixed signed 8-bit / signed 16-bit LE sample regions |
+| `rom/decrypted/sxgwave4.plain.bin` | 4,299,476 | `44f90705a030b167c7a38e9b53e1a9267f8025fd74bad76b5d62d825c1061f90` | 4 MB equivalent |
+| `rom/decrypted/sxgwave2.manifest.json` | — | — | Metadata and complete record table for 2 MB |
+| `rom/decrypted/sxgwave4.manifest.json` | — | — | Metadata and complete record table for 4 MB |
+
+The original encrypted `sxgwave2.tbl` / `sxgwave4.tbl` remain untouched. The
+plain files are for a portable engine or analysis; they are **not** drop-in
+files for the original XP driver (which expects to perform command 30 itself).
+
+## Decoder tool
+
+`tools/sxg_rom.py` supports:
+
+- `info` — inspect metadata record counts and section sizes;
+- `decrypt` — decode a wave ROM; `--format auto|encrypted|stage1|plain`;
+- `roundtrip` — verify the stage-1 inverse and sample-region XOR round-trip.
+
+Auto-detection compares sample smoothness of the plain, stage-1, and encrypted
+candidates, so it accepts:
+
+- original encrypted `sxgwave*.tbl`,
+- the driver's stage-1 buffer (`sub_15E2A` output, before the second-stage XOR),
+- already-plain mixed sample data.
+
+Examples:
+
+```bash
+python tools/sxg_rom.py info --meta sxgbin21.tbl
+python tools/sxg_rom.py decrypt --set 2MB --out rom/decrypted/sxgwave2.plain.bin \
+    --manifest rom/decrypted/sxgwave2.manifest.json
+python tools/sxg_rom.py decrypt --set 4MB --out rom/decrypted/sxgwave4.plain.bin \
+    --manifest rom/decrypted/sxgwave4.manifest.json
+python tools/sxg_rom.py roundtrip --meta sxgbin21.tbl --wave sxgwave2.tbl
+```
+
+Verified during creation:
+
+- encrypted, stage-1, and plain inputs all decode to the same plain bytes;
+- auto-detection reports `encrypted`, `stage1`, and `plain` correctly for the
+  three input forms;
+- `roundtrip` passed for both 2 MB and 4 MB sets;
+- re-running `decrypt` on `sxgwave2.plain.bin` is idempotent.
+
+## Remaining work
+
+- Name the remaining fields in the 16-byte record (bytes 0–2, 13, and the
+  low bits of byte 12) and the role of record 0's special `0xFF` range.
+- Determine what the uncovered wave bytes (57 KB in 2 MB, 92 KB in 4 MB)
+  belong to (unreferenced samples, padding, or special/percussion data).
+- Isolate the DSP playback read of 8-bit data to confirm where the `0xDC` XOR
+  is applied relative to interpolation and envelope scaling.
+- Fully decode the larger section 13/14 zone descriptors and how they select
+  section 16 sample records and pitch/time parameters.

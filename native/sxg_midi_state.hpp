@@ -1,0 +1,73 @@
+// Native XG/GM control-state model driven by SMF, CC, and SysEx events.
+#pragma once
+
+#include "sxg_smf.hpp"
+#include "sxg_sysex.hpp"
+
+#include <array>
+#include <cstdint>
+
+namespace sxg {
+
+struct PartState {
+    uint8_t bank_msb = 0;
+    uint8_t bank_lsb = 0;
+    uint8_t program = 0;
+    uint8_t volume = 100;
+    uint8_t expression = 127;
+    uint8_t pan = 64;
+    uint8_t modulation = 0;
+    uint8_t resonance = 64;
+    uint8_t release_time = 64;
+    uint8_t attack_time = 64;
+    uint8_t brightness = 64;
+    uint8_t decay_time = 64;
+    uint8_t vibrato_rate = 64;
+    uint8_t vibrato_depth = 64;
+    uint8_t vibrato_delay = 64;
+    uint8_t reverb_send = 40;
+    uint8_t chorus_send = 0;
+    uint8_t variation_send = 0;
+    uint8_t sustain = 0;
+    uint8_t portamento = 0;
+    uint8_t sostenuto = 0;
+    uint8_t soft_pedal = 0;
+    uint8_t channel_pressure = 0;
+    uint16_t pitch_bend = 8192;
+    uint8_t rpn_msb = 127;
+    uint8_t rpn_lsb = 127;
+    uint8_t nrpn_msb = 127;
+    uint8_t nrpn_lsb = 127;
+    uint16_t data_entry = 0;
+
+    void reset_midi();
+    void reset_xg();
+    void reset_gm();
+    void reset_gs();
+    void apply_cc(uint8_t cc, uint8_t value);
+    void apply_program(uint8_t value);
+    void apply_pitch_bend(uint8_t lsb, uint8_t msb);
+};
+
+struct MidiState {
+    std::array<PartState, 16> parts;
+    uint64_t note_on = 0;
+    uint64_t note_off = 0;
+    uint64_t cc_events = 0;
+    uint64_t sysex_events = 0;
+    uint64_t xg_parameter_events = 0;
+    uint64_t xg_resets = 0;
+    uint64_t gm_resets = 0;
+    uint64_t gs_resets = 0;
+    uint8_t active_notes[16][128]{};
+
+    MidiState();
+    void reset_xg();
+    void reset_gm();
+    void reset_gs();
+    void handle_smf_event(const SmfEvent& ev);
+    void handle_sysex(const std::vector<uint8_t>& bytes);
+    void handle_midi(const std::vector<uint8_t>& bytes);
+};
+
+}  // namespace sxg
