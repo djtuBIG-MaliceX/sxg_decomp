@@ -5,8 +5,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_executable(sxg_native_tool
-    sxg_native_tool.cpp
+set(SXG_CORE_SOURCES
     sxg_rom.cpp
     sxg_smf.cpp
     sxg_sysex.cpp
@@ -23,7 +22,31 @@ add_executable(sxg_native_tool
     sxg_effect_kernels.cpp
     sxg_voice_param.cpp
 )
+
+add_library(sxg_native_core STATIC ${SXG_CORE_SOURCES})
+target_include_directories(sxg_native_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_executable(sxg_native_tool sxg_native_tool.cpp)
+target_link_libraries(sxg_native_tool PRIVATE sxg_native_core)
 target_compile_options(sxg_native_tool PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/W3>
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -O2>
 )
+
+option(SXG_BUILD_CLAP "Build the CLAP synthesizer plugin" ON)
+if(SXG_BUILD_CLAP AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../extern/clap/include/clap/clap.h")
+    add_library(syxg50_clap SHARED clap/sxg_clap_plugin.cpp)
+    target_include_directories(syxg50_clap PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/../extern/clap/include
+    )
+    target_link_libraries(syxg50_clap PRIVATE sxg_native_core)
+    set_target_properties(syxg50_clap PROPERTIES
+        PREFIX ""
+        SUFFIX ".clap"
+    )
+    target_compile_options(syxg50_clap PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/W3>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -O2>
+    )
+endif()

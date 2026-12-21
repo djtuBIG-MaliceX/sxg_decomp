@@ -54,15 +54,34 @@ cmake -S native -B build
 cmake --build build --config Release
 ```
 
-`tools/sxg_render.py` is the current working playback path.
+The build produces `build/syxg50_clap.clap`, a CLAP synthesizer instrument with
+MIDI input and stereo audio output. It uses the `extern/clap` submodule for the
+CLAP headers. Supply the original `sxgbin41.tbl` and `sxgwave4.tbl` through
+`SYXG50_DATA_DIR`, the current directory, or an ancestor of the plugin path:
+
+```bash
+SYXG50_DATA_DIR=/path/to/original/files savihost syxg50_clap.clap
+```
+
+`sxg_native_tool native-render` also drives the portable `NativeEngine` from an
+SMF file:
+
+```bash
+sxg_native_tool native-render sxgbin41.tbl sxgwave4.tbl song.mid out.wav 44100
+```
+
+`tools/sxg_render.py` remains the reference playback path for full parity.
 
 ## Parity testing
 
-The reference emulator was exercised against the 54 MIDI files in the Yamaha
-`[Group1]Song Files_100 50 AWM` demo set with 30-second renders, plus the
-additional XG test sequences (Mario Party 3, Xgroove, area_y techno/trance,
-and djtBMX Hakai Shiri no Densetsu). Rendering is deterministic for identical
-inputs and settings.
+The reference emulator was exercised against all 54 MIDI files in the Yamaha
+`[Group1]Song Files_100 50 AWM` demo set with 30-second renders (all completed
+successfully), plus 30-second renders of the additional XG test sequences
+(Mario Party 3, Xgroove, area_y techno/trance, and djtBMX Hakai Shiri no
+Densetsu). Rendering is deterministic for identical inputs and settings.
+The native voice renderer and `NativeEngine` single-voice path were also
+differential-tested byte-for-byte against the emulator for the program-0/note-60
+block.
 
 No original binaries, wave-table source banks, or decrypted wave ROMs are
 included in this repository.

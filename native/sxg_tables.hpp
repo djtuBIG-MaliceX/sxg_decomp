@@ -15,6 +15,7 @@ struct StaticTables {
 };
 
 StaticTables load_static_tables(const std::string& path);
+StaticTables parse_static_tables(const uint8_t* data, size_t size);
 
 struct ParamTables {
     std::vector<uint32_t> table47cc0;  // 128 entries
@@ -24,5 +25,6 @@ struct ParamTables {
 };
 
 ParamTables load_param_tables(const std::string& path);
+ParamTables parse_param_tables(const uint8_t* data, size_t size);
 
 }  // namespace sxg

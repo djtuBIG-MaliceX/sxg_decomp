@@ -205,8 +205,10 @@ four-slice mix and stereo output kernels, and supports ratio-4 bypass.
 `NativeVoiceSlot` now points at the shared `VoiceParamState` used by the
 parameter/lifecycle layer, and `render_engine_block` gathers active primary
 voices and synchronizes `pending_frames` across a block. `NativeEngine` wraps
-the voice pools, tables, reverb buffer, effect state, and block renderer for
-the coming native CLI/MIDI integration. A
+the voice pools, tables, reverb buffer, effect state, and block renderer. It
+now has a MIDI note path (`note_on`/`note_off`/`all_notes_off`) using the
+pre-voice/element selector and sample-record bounds, and
+`sxg_native_tool native-render` renders SMF files through it. A
 256-frame single-voice block compared against the emulator's command 7 path
 (with the optional effects kernel bypassed) matched byte-for-byte in PCM;
 post-block voice state matched after normalizing wave offsets (aside from the
@@ -223,8 +225,12 @@ matched the emulator on 250 random/edge-case configurations. The
 using null kernel hooks. The default `sub_216F4` reverb kernel
 (`off_57318`) is ported in `native/sxg_reverb.{hpp,cpp}` and matched the
 emulator on ring, delay-buffer, and state data; the complete chain with that
-kernel matched 24 additional emulator cases. Alternate
-reverb/chorus/variation kernels selected by `sub_1632B` remain unported.
+kernel matched 24 additional emulator cases. All alternate
+reverb/chorus/variation kernels selected by `sub_1632B` are now ported in
+`sxg_variation.cpp` and `sxg_effect_kernels.cpp` and differential-tested
+against the emulator. The native engine also builds a CLAP synthesizer plugin
+(`native/clap/sxg_clap_plugin.cpp`) with MIDI input and stereo audio output;
+the `extern/clap` submodule supplies the CLAP headers.
 
 Native SysEx/CC classification is in `native/sxg_sysex.{hpp,cpp}`:
 `classify_sysex()` identifies GM/GM2/XG/GS resets, XG parameter writes, and XG
