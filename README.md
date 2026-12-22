@@ -94,10 +94,14 @@ build-win32/sxg_original_play.exe --offline --wav out.wav song.mid
 `Grounseed_Ending_XG.mid` render). The 32-bit player keeps the realtime WAV
 toggle (`W`) and live-MIDI/keyboard controls.
 
-The native engine's note-on pitch path now ports the original sample-record
-base-key/tone fields, `sub_345DA` pitch-fraction table, and `sub_16CDE` rate
-calculation; remaining voice-template fields still need matching against the
-original driver for full native-engine parity.
+The native engine's note-on pitch path ports the original sample-record
+base-key/tone fields, `sub_345DA` pitch-fraction table, `sub_16CDE` rate
+calculation, dynamic drum-kit lookup, default reverb state, and the original
+`dword_47CC0`/`byte_511E0` envelope-rate release path. Remaining per-part
+voice-template fields and the full XG SysEx parameter frontend still need
+matching against the original driver for full native-engine parity. The native
+players currently dispatch XG/GM/GS reset SysEx only; XG parameter SysEx writes
+are classified but not applied.
 
 `sxg_native_tool native-render` also drives the portable `NativeEngine` from an
 SMF file:
@@ -110,14 +114,15 @@ sxg_native_tool native-render sxgbin41.tbl sxgwave4.tbl song.mid out.wav 44100
 
 ## Parity testing
 
-The reference emulator was exercised against all 54 MIDI files in the Yamaha
-`[Group1]Song Files_100 50 AWM` demo set with 30-second renders (all completed
-successfully), plus 30-second renders of the additional XG test sequences
-(Mario Party 3, Xgroove, area_y techno/trance, and djtBMX Hakai Shiri no
-Densetsu). Rendering is deterministic for identical inputs and settings.
-The native voice renderer and `NativeEngine` single-voice path were also
-differential-tested byte-for-byte against the emulator for the program-0/note-60
-block.
+The **reference driver path** was exercised against all 54 MIDI files in the
+Yamaha `[Group1]Song Files_100 50 AWM` demo set with 30-second renders (all
+completed successfully), plus 30-second renders of the additional XG test
+sequences (Mario Party 3, Xgroove, area_y techno/trance, and djtBMX Hakai Shiri
+no Densetsu). Rendering is deterministic for identical inputs and settings.
+Those runs validate the reference emulator and original-driver renderer; they
+are not a claim of full native-engine output parity. The native voice renderer
+and `NativeEngine` have only been differential-tested on the scoped kernels and
+single-voice/note paths listed in `docs/07-emulator-cli.md`.
 
 No original binaries, wave-table source banks, or decrypted wave ROMs are
 included in this repository.

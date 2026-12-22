@@ -129,10 +129,13 @@ void handle_midi(PluginState& p, const MidiMessage& msg) {
             p.program[msg.channel] = msg.a & 0x7F;
             break;
         case MidiKind::Control:
+            p.engine.control_change(msg.channel, msg.a, msg.b);
             if (msg.a == 0) {
                 p.bank_msb[msg.channel] = msg.b & 0x7F;
             } else if (msg.a == 32) {
                 p.bank_lsb[msg.channel] = msg.b & 0x7F;
+            } else if (msg.a == 121) {
+                p.engine.reset_controllers();
             } else if (msg.a == 123 || msg.a == 120) {
                 p.engine.all_notes_off();
             }

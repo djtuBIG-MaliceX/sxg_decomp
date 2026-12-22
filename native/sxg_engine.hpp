@@ -28,6 +28,10 @@ public:
                  int bank_msb = 0, int bank_lsb = 0, int program = 0);
     void note_off(int channel, int note);
     void all_notes_off();
+    void control_change(int channel, int cc, int value);
+    void reset_controllers();
+    int release_time(int channel) const;
+    int reverb_send(int channel) const;
 
     VoiceParamEngine& params() { return params_; }
     dsp::EffectState& effect_state() { return effect_state_; }
@@ -54,6 +58,13 @@ private:
     const Metadata* metadata_ = nullptr;
     std::array<int16_t, 512> voice_note_{};
     std::array<int8_t, 512> voice_channel_{};
+    std::array<uint8_t, 16> release_time_{};
+    std::array<uint8_t, 16> reverb_send_{};
+    std::array<uint8_t, 16> volume_{};
+    std::array<uint8_t, 16> pan_{};
+    std::array<uint8_t, 512> voice_release_base_{};
+    std::array<int8_t, 512> voice_sound106_{};
+    std::array<uint8_t, 512> voice_drum_{};
 };
 
 }  // namespace sxg

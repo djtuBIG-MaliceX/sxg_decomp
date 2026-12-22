@@ -21,6 +21,85 @@ inline float sum4(const float* buffer, int32_t cursor, int32_t a, int32_t b,
 
 }  // namespace
 
+// Initial values captured from the original driver's live reverb globals
+// after the normal 4 MB / 44.1 kHz setup (command 30 wave load +
+// command 14/0x1A reverb enable, before the first rendered block):
+//   flt_CBBE4/CBBE8 and flt_CBC5C..CBDA4 -> the coefficients below;
+//   dword_CBED8..CBED4 -> the tap offsets/cursor parameters below.
+// These are the driver's startup defaults, not hand-tuned values.
+void init_default_reverb_state(ReverbState& s) {
+    s = ReverbState{};
+    s.cbbe4 = 0.03125f;
+    s.cbbe8 = 0.96875f;
+    s.cbc6c = -1.25f;
+    s.cbc70 = 1.25f;
+    s.cbc74 = 0.982421875f;
+    s.cbc78 = 0.3671875f;
+    s.cbc7c = 0.375f;
+    s.cbc80 = 0.259765625f;
+    s.cbc84 = 0.0f;
+    s.cbc5c = 0.658203125f;
+    s.cbc60 = 0.341796875f;
+    s.cbc64 = 1.6640625f;
+    s.cbc68 = -0.6640625f;
+    s.cbc98 = 0.69921875f;
+    s.cbc9c = 0.30078125f;
+    s.cbca0 = 1.703125f;
+    s.cbca4 = -0.703125f;
+    s.cbd1c = 0.3359375f;
+    s.cbd20 = 0.3359375f;
+    s.cbd24 = 0.150390625f;
+    s.cbd28 = 0.357421875f;
+    s.cbd2c = 0.357421875f;
+    s.cbd30 = 0.142578125f;
+    s.cbd40 = 0.375f;
+    s.cbd44 = 0.375f;
+    s.cbd48 = 0.134765625f;
+    s.cbd4c = 0.388671875f;
+    s.cbd50 = 0.388671875f;
+    s.cbd54 = 0.12890625f;
+    s.cbc24 = 0.296875f;
+    s.cbc28 = 0.60546875f;
+    s.cbc38 = 0.296875f;
+    s.cbc3c = 0.60546875f;
+    s.cbccc = 0.708984375f;
+    s.cbcd0 = 0.291015625f;
+    s.cbcd4 = 1.2109375f;
+    s.cbcd8 = -0.5f;
+    s.cbcfc = 0.703125f;
+    s.cbd00 = 0.296875f;
+    s.cbd04 = 1.2109375f;
+    s.cbd08 = -0.5f;
+
+    s.cbed8 = 18850;
+    s.cbefc = 18427;
+    s.cbee4 = 941;
+    s.cbeec = 1988;
+    s.cbef8 = 0;
+    s.cbf0c = 1256;
+    s.cbee8 = 7171;
+    s.cbf28 = 11255;
+    s.cbf3c = 8315;
+    s.cbf34 = 3744;
+    s.cbf30 = 14707;
+    s.cbf38 = 17703;
+    s.cbf44 = 15532;
+    s.cbf40 = 12236;
+    s.cbfb4 = 18847;
+    s.cbeb8 = 6476;
+    s.cbebc = 10887;
+    s.cbec0 = 14013;
+    s.cbec4 = 16693;
+    s.cbf00 = 2743;
+    s.cbf18 = 2233;
+    s.cbec8 = 6744;
+    s.cbecc = 10556;
+    s.cbed0 = 14100;
+    s.cbed4 = 16573;
+    s.cbf14 = 3434;
+    s.cbf2c = 2914;
+}
+
 void render_reverb_kernel(float* ring, int frames, void* context) {
     if (context != nullptr) {
         render_reverb_216f4(ring, frames, *static_cast<ReverbState*>(context));

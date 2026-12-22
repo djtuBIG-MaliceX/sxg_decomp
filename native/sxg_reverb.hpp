@@ -41,6 +41,8 @@ struct ReverbState {
     int32_t cbed4 = 0, cbf14 = 0, cbf2c = 0;
 };
 
+// Loads the original driver's default reverb tap/gain coefficients.
+void init_default_reverb_state(ReverbState& state);
 void render_reverb_216f4(float* ring, int frames, ReverbState& state);
 
 // EffectKernel-compatible callback; context points to ReverbState.

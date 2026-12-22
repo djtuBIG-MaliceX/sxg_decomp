@@ -291,10 +291,13 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
             } else if (status == 0xC0 && ev.data.size() >= 2) {
                 program[ch] = ev.data[1];
             } else if (status == 0xB0 && ev.data.size() >= 3) {
+                engine.control_change(ch, ev.data[1], ev.data[2]);
                 if (ev.data[1] == 0) {
                     bank_msb[ch] = ev.data[2];
                 } else if (ev.data[1] == 32) {
                     bank_lsb[ch] = ev.data[2];
+                } else if (ev.data[1] == 121) {
+                    engine.reset_controllers();
                 } else if (ev.data[1] == 123 || ev.data[1] == 120) {
                     engine.all_notes_off();
                 }
@@ -305,6 +308,7 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
                 info.kind == sxg::SysExKind::GmReset ||
                 info.kind == sxg::SysExKind::GsReset) {
                 engine.all_notes_off();
+                engine.reset_controllers();
             }
         }
     }
