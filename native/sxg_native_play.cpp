@@ -189,13 +189,17 @@ void dispatch_midi_message(sxg::NativeEngine& engine, PlaybackState& st,
     if (data.empty()) {
         return;
     }
+    if (data[0] == 0xFE) {
+        engine.active_sensing();
+        return;
+    }
     if (data[0] == 0xF0 || data[0] == 0xF7) {
         const auto info = sxg::classify_sysex(data);
+        engine.sysex(data);
         if (info.kind == sxg::SysExKind::XgReset ||
             info.kind == sxg::SysExKind::GmReset ||
+            info.kind == sxg::SysExKind::Gm2Reset ||
             info.kind == sxg::SysExKind::GsReset) {
-            engine.all_notes_off();
-            engine.reset_all_parts();
             reset_state(st);
         }
         return;

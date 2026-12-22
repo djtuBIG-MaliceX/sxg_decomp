@@ -13,6 +13,42 @@ void PartState::reset_midi() {
     bank_msb = 0;
     bank_lsb = 0;
     program = 0;
+    sysex_program_locked = false;
+    element_reserve = 2;
+    rcv_channel = 0;
+    mono_poly = 1;
+    key_assign = 1;
+    part_mode = 0;
+    note_shift = 0;
+    detune = 0;
+    velocity_sense_depth = 64;
+    velocity_sense_offset = 64;
+    note_limit_low = 0;
+    note_limit_high = 127;
+    velocity_limit_low = 1;
+    velocity_limit_high = 127;
+    dry_level = 127;
+    scale_tuning.fill(0);
+    xg_raw.fill(0);
+    // XG Multi Part defaults used by receive switches and controller matrices.
+    for (int i = 0x15; i <= 0x1C; ++i) xg_raw[static_cast<size_t>(i)] = 64;
+    xg_raw[0x1D] = 64; xg_raw[0x1E] = 64; xg_raw[0x1F] = 64;
+    xg_raw[0x20] = 0x0A; xg_raw[0x21] = 0; xg_raw[0x22] = 0;
+    xg_raw[0x23] = 0x42; xg_raw[0x24] = 64; xg_raw[0x25] = 64;
+    xg_raw[0x26] = 64; xg_raw[0x27] = 64; xg_raw[0x28] = 64;
+    for (int i = 0x30; i <= 0x40; ++i) xg_raw[static_cast<size_t>(i)] = 1;
+    for (int i = 0x41; i <= 0x4C; ++i) xg_raw[static_cast<size_t>(i)] = 64;
+    xg_raw[0x4D] = 64; xg_raw[0x4E] = 64; xg_raw[0x4F] = 64;
+    xg_raw[0x50] = 0; xg_raw[0x51] = 0; xg_raw[0x52] = 0;
+    xg_raw[0x53] = 64; xg_raw[0x54] = 64; xg_raw[0x55] = 64;
+    xg_raw[0x56] = 0; xg_raw[0x57] = 0; xg_raw[0x58] = 0;
+    xg_raw[0x59] = 0x10; xg_raw[0x5A] = 64; xg_raw[0x5B] = 64;
+    xg_raw[0x5C] = 64; xg_raw[0x5D] = 0; xg_raw[0x5E] = 0; xg_raw[0x5F] = 0;
+    xg_raw[0x60] = 0x11; xg_raw[0x61] = 64; xg_raw[0x62] = 64;
+    xg_raw[0x63] = 64; xg_raw[0x64] = 0; xg_raw[0x65] = 0; xg_raw[0x66] = 0;
+    xg_raw[0x67] = 0; xg_raw[0x68] = 0;
+    xg_raw[0x69] = 64; xg_raw[0x6A] = 64; xg_raw[0x6B] = 64; xg_raw[0x6C] = 64;
+    xg_raw[0x6D] = 1; xg_raw[0x6E] = 127;
     volume = kDefaultVolume;
     expression = 127;
     pan = 64;
@@ -61,14 +97,14 @@ void PartState::reset_gs() {
 
 void PartState::apply_cc(uint8_t cc, uint8_t value) {
     switch (cc) {
-        case 0: bank_msb = value; break;
+        case 0: bank_msb = value; sysex_program_locked = false; break;
         case 1: modulation = value; break;
         case 5: portamento_time = value; break;
         case 6: data_entry = static_cast<uint16_t>((data_entry & 0x7Fu) | (value << 7)); break;
         case 7: volume = value; break;
         case 10: pan = value; break;
         case 11: expression = value; break;
-        case 32: bank_lsb = value; break;
+        case 32: bank_lsb = value; sysex_program_locked = false; break;
         case 38: data_entry = static_cast<uint16_t>((data_entry & 0x3F80u) | (value & 0x7Fu)); break;
         case 64: sustain = value >= 64; break;
         case 65: portamento = value >= 64; break;
@@ -159,6 +195,7 @@ void PartState::apply_registered_parameter() {
 
 void PartState::apply_program(uint8_t value) {
     program = value & 0x7F;
+    sysex_program_locked = false;
 }
 
 void PartState::apply_pitch_bend(uint8_t lsb, uint8_t msb) {
@@ -218,6 +255,13 @@ void MidiState::handle_midi(const std::vector<uint8_t>& bytes) {
         return;
     }
     const uint8_t status = bytes[0];
+    if (status == 0xFE) {
+        ++active_sensing_events;
+        return;
+    }
+    if (status >= 0xF0) {
+        return;
+    }
     const uint8_t hi = status & 0xF0u;
     const uint8_t channel = status & 0x0Fu;
     const uint8_t d1 = bytes.size() > 1 ? bytes[1] : 0;

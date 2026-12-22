@@ -16,6 +16,8 @@ enum class SysExKind {
     XgParameter,
     XgBulkDump,
     GsParameter,
+    MasterVolume,
+    MasterTuning,
     Other,
 };
 

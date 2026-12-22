@@ -16,13 +16,26 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
     }
     info.manufacturer = bytes[1];
 
+    if (info.manufacturer == 0x7F) {
+        // Universal Real-Time: F0 7F <dev> 04 01 ll mm F7.
+        info.device = bytes[2];
+        if (bytes.size() >= 7 && bytes[2] == 0x7F && bytes[3] == 0x04 &&
+            bytes[4] == 0x01) {
+            info.kind = SysExKind::MasterVolume;
+            info.payload = {bytes[5], bytes[6]};
+        } else {
+            info.kind = SysExKind::Other;
+        }
+        return info;
+    }
+
     if (info.manufacturer == 0x7E) {
-        // Universal Non-Real-Time: F0 7E <dev> 09 01/03 F7.
-        if (bytes.size() >= 5 && bytes[2] == 0x7F && bytes[3] == 0x09) {
+        // Universal Non-Real-Time: F0 7E <dev> 09 01/02/03 F7.
+        if (bytes.size() >= 5 && bytes[3] == 0x09) {
             info.device = bytes[2];
             if (bytes[4] == 0x01) {
                 info.kind = SysExKind::GmReset;
-            } else if (bytes[4] == 0x03) {
+            } else if (bytes[4] == 0x02 || bytes[4] == 0x03) {
                 info.kind = SysExKind::Gm2Reset;
             } else {
                 info.kind = SysExKind::Other;
@@ -34,7 +47,32 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
     }
 
     if (info.manufacturer == 0x43) {
-        // Yamaha: F0 43 1n 4C <addrH addrM addrL> <data...> F7 (or 49/48).
+        // XG native bulk dump: F0 43 0n 4C <countH countL>
+        // <addrH addrM addrL> <data...> <checksum> F7.
+        if (bytes.size() >= 10 && (bytes[2] & 0xF0) == 0x00 &&
+            bytes[3] == 0x4C) {
+            info.device = bytes[2];
+            const size_t count = (static_cast<size_t>(bytes[4] & 0x7F) << 7) |
+                                 static_cast<size_t>(bytes[5] & 0x7F);
+            info.address = (static_cast<uint32_t>(bytes[6] & 0x7F) << 16) |
+                           (static_cast<uint32_t>(bytes[7] & 0x7F) << 8) |
+                           static_cast<uint32_t>(bytes[8] & 0x7F);
+            info.has_address = true;
+            const size_t data_start = 9;
+            const size_t available = end > data_start ? end - data_start : 0;
+            // A trailing checksum byte follows the payload; tolerate dumps
+            // that omit it only when the count is zero.
+            const size_t payload_len = count == 0 ? 0
+                : (available > count ? count : available);
+            if (payload_len > 0) {
+                info.payload.assign(bytes.begin() + data_start,
+                                    bytes.begin() + data_start + payload_len);
+            }
+            info.kind = SysExKind::XgBulkDump;
+            return info;
+        }
+        // Yamaha native parameter change: F0 43 1n 4C <addr> <data...> F7
+        // (0x49/0x48 are legacy query/format variants).
         if (bytes.size() >= 7 && (bytes[2] & 0xF0) == 0x10) {
             info.device = bytes[2];
             if (bytes[3] == 0x4C || bytes[3] == 0x49 || bytes[3] == 0x48) {
@@ -56,13 +94,22 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
                 return info;
             }
         }
+        if (bytes[3] == 0x27 && bytes[4] == 0x30) {
+            info.kind = SysExKind::MasterTuning;
+            info.device = bytes[2];
+            info.payload.clear();
+            for (size_t i = 7; i < end; ++i) {
+                info.payload.push_back(bytes[i]);
+            }
+            return info;
+        }
         info.kind = SysExKind::Other;
         return info;
     }
 
     if (info.manufacturer == 0x41) {
         // Roland GS: F0 41 <dev> 42 12 <addr...> <data...> F7.
-        if (bytes.size() >= 9 && bytes[2] == 0x10 && bytes[3] == 0x42 &&
+        if (bytes.size() >= 9 && (bytes[2] & 0xF0) == 0x10 && bytes[3] == 0x42 &&
             bytes[4] == 0x12) {
             info.device = bytes[2];
             info.address = (static_cast<uint32_t>(bytes[5]) << 16) |
@@ -96,6 +143,8 @@ const char* sysex_kind_name(SysExKind kind) {
         case SysExKind::XgParameter: return "xg-parameter";
         case SysExKind::XgBulkDump: return "xg-bulk-dump";
         case SysExKind::GsParameter: return "gs-parameter";
+        case SysExKind::MasterVolume: return "master-volume";
+        case SysExKind::MasterTuning: return "master-tuning";
         case SysExKind::Other: return "other";
     }
     return "unknown";

@@ -277,6 +277,10 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
         const int64_t target = static_cast<int64_t>(std::llround(times[i].seconds * rate));
         render_to(target);
         if (ev.kind == sxg::SmfEventKind::Midi && !ev.data.empty()) {
+            if (ev.data[0] == 0xFE) {
+                engine.active_sensing();
+                continue;
+            }
             const uint8_t status = ev.data[0] & 0xF0u;
             const int ch = ev.data[0] & 0x0F;
             if (status == 0x90 && ev.data.size() >= 3) {
@@ -307,11 +311,11 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
             }
         } else if (ev.kind == sxg::SmfEventKind::SysEx && !ev.data.empty()) {
             const auto info = sxg::classify_sysex(ev.data);
+            engine.sysex(ev.data);
             if (info.kind == sxg::SysExKind::XgReset ||
                 info.kind == sxg::SysExKind::GmReset ||
+                info.kind == sxg::SysExKind::Gm2Reset ||
                 info.kind == sxg::SysExKind::GsReset) {
-                engine.all_notes_off();
-                engine.reset_all_parts();
                 for (int i = 0; i < 16; ++i) {
                     bank_msb[i] = 0;
                     bank_lsb[i] = 0;

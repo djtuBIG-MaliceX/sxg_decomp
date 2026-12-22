@@ -271,7 +271,7 @@ inline void mix_stereo(float* dst, const float* src, int frames,
 
 void effect_wrap_slice1(float* ring, int frames, uint32_t disable_mask,
                         EffectState& state, EffectKernel kernel,
-                        void* kernel_context) {
+                        void* kernel_context, float to0_l, float to0_r) {
     if (frames == 0 || (disable_mask & 1u) != 0) {
         return;
     }
@@ -289,10 +289,10 @@ void effect_wrap_slice1(float* ring, int frames, uint32_t disable_mask,
         for (int i = 0; i < frames >> 1; ++i) {
             float* d = s0 + 4 * i;
             const float* s = s1 + 4 * i;
-            d[0] = s[0] + d[0];
-            d[1] = s[1] + d[1];
-            d[2] = s[2] + d[2];
-            d[3] = s[3] + d[3];
+            d[0] = s[0] * to0_l + d[0];
+            d[1] = s[1] * to0_r + d[1];
+            d[2] = s[2] * to0_l + d[2];
+            d[3] = s[3] * to0_r + d[3];
         }
     }
 }

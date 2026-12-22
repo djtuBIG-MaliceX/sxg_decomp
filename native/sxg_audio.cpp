@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <deque>
 #include <chrono>
 #include <cstring>
 #include <mutex>
@@ -75,99 +76,87 @@ public:
         fmt.wBitsPerSample = 16;
         fmt.nBlockAlign = static_cast<WORD>(fmt.nChannels * fmt.wBitsPerSample / 8);
         fmt.nAvgBytesPerSec = fmt.nSamplesPerSec * fmt.nBlockAlign;
-        const MMRESULT rc = waveOutOpen(&handle_, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL);
+        event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        const DWORD_PTR callback = event_ != nullptr
+            ? reinterpret_cast<DWORD_PTR>(event_) : 0;
+        const DWORD flags = event_ != nullptr ? CALLBACK_EVENT : CALLBACK_NULL;
+        const MMRESULT rc = waveOutOpen(&handle_, WAVE_MAPPER, &fmt, callback, 0, flags);
         if (rc != MMSYSERR_NOERROR) {
             error = "waveOutOpen failed (code " + std::to_string(rc) + ")";
             handle_ = nullptr;
+            if (event_ != nullptr) { CloseHandle(event_); event_ = nullptr; }
             return false;
         }
         timeBeginPeriod(1);
-        // Keep the device paused while the queue is filled. Otherwise the
-        // first buffer starts immediately and playback underruns before the
-        // remaining buffers have been generated and queued.
         waveOutPause(handle_);
-        started_ = false;
         for (auto& b : buffers_) {
             b.samples.assign(static_cast<size_t>(kChunkFrames) * 2, 0);
             b.hdr = WAVEHDR{};
             b.hdr.lpData = reinterpret_cast<LPSTR>(b.samples.data());
-            b.hdr.dwBufferLength = 0;
+            b.hdr.dwBufferLength =
+                static_cast<DWORD>(static_cast<size_t>(kChunkFrames) * 2 *
+                                   sizeof(int16_t));
             const MMRESULT prep = waveOutPrepareHeader(handle_, &b.hdr, sizeof(WAVEHDR));
             if (prep != MMSYSERR_NOERROR) {
                 error = "waveOutPrepareHeader failed (code " + std::to_string(prep) + ")";
-                close();
+                waveOutClose(handle_);
+                handle_ = nullptr;
+                if (event_ != nullptr) { CloseHandle(event_); event_ = nullptr; }
+                timeEndPeriod(1);
                 return false;
             }
             b.prepared = true;
             b.queued = false;
         }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ring_.clear();
+            started_ = false;
+            draining_ = false;
+            running_ = true;
+        }
+        worker_ = std::thread([this] { worker_loop(); });
         return true;
     }
 
-    bool ready() override { return free_buffer() >= 0; }
+    bool ready() override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return buffered_frames_locked() < target_frames();
+    }
 
     bool submit(const int16_t* pcm, int frames) override {
-        if (frames <= 0) {
-            return true;
-        }
-        if (frames > kChunkFrames) {
+        if (frames <= 0) return true;
+        std::lock_guard<std::mutex> lock(mutex_);
+        const size_t incoming = static_cast<size_t>(frames) * 2;
+        const size_t base_limit =
+            (target_frames() + static_cast<size_t>(kChunkFrames)) * 2;
+        const size_t limit = base_limit > incoming ? base_limit : incoming;
+        if (ring_.size() + incoming > limit) {
             return false;
         }
-        const int index = free_buffer();
-        if (index < 0) {
-            return false;
-        }
-        Buffer& b = buffers_[static_cast<size_t>(index)];
-        std::memcpy(b.samples.data(), pcm,
-                    static_cast<size_t>(frames) * 2 * sizeof(int16_t));
-        b.hdr.lpData = reinterpret_cast<LPSTR>(b.samples.data());
-        b.hdr.dwBufferLength = static_cast<DWORD>(frames * 4);
-        b.hdr.dwFlags &= ~WHDR_DONE;
-        const MMRESULT rc = waveOutWrite(handle_, &b.hdr, sizeof(WAVEHDR));
-        if (rc != MMSYSERR_NOERROR) {
-            return false;
-        }
-        b.queued = true;
-        if (!started_) {
-            bool prefilled = true;
-            for (const auto& candidate : buffers_) {
-                prefilled = prefilled && candidate.queued;
-            }
-            if (prefilled) {
-                if (waveOutRestart(handle_) != MMSYSERR_NOERROR) {
-                    return false;
-                }
-                started_ = true;
-            }
-        }
+        ring_.insert(ring_.end(), pcm, pcm + incoming);
         return true;
     }
 
     void drain() override {
-        if (!started_) {
-            bool any = false;
-            for (const auto& b : buffers_) {
-                any = any || b.queued;
-            }
-            if (any) {
-                waveOutRestart(handle_);
-                started_ = true;
-            }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            draining_ = true;
         }
         for (;;) {
-            bool any = false;
-            for (auto& b : buffers_) {
-                if (!b.queued) {
-                    continue;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                worker_step_locked();
+                bool any = !ring_.empty();
+                for (const auto& b : buffers_) {
+                    if (b.queued && (b.hdr.dwFlags & WHDR_DONE) == 0) {
+                        any = true;
+                    }
                 }
-                if ((b.hdr.dwFlags & WHDR_DONE) != 0) {
-                    b.queued = false;
-                } else {
-                    any = true;
+                if (!any) {
+                    draining_ = false;
+                    break;
                 }
-            }
-            if (!any) {
-                break;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
@@ -183,30 +172,111 @@ private:
         bool queued = false;
     };
 
-    static constexpr int kChunkFrames = 1024;
+    static constexpr int kChunkFrames = 256;
+    static constexpr int kBufferCount = 12;
+    static constexpr int kPrefillBuffers = 2;
 
-    int free_buffer() {
-        for (size_t i = 0; i < buffers_.size(); ++i) {
-            Buffer& b = buffers_[i];
-            if (!b.queued) {
-                return static_cast<int>(i);
+    int target_frames() const {
+        const int scaled = rate_ / 16;  // about 62 ms at 44.1 kHz
+        return scaled < 2048 ? 2048 : scaled;
+    }
+
+    size_t buffered_frames_locked() const {
+        size_t frames = ring_.size() / 2;
+        for (const auto& b : buffers_) {
+            if (b.queued && (b.hdr.dwFlags & WHDR_DONE) == 0) {
+                frames += kChunkFrames;
             }
+        }
+        return frames;
+    }
+
+    int free_buffer_locked() {
+        for (int i = 0; i < kBufferCount; ++i) {
+            Buffer& b = buffers_[static_cast<size_t>(i)];
+            if (!b.queued) return i;
             if ((b.hdr.dwFlags & WHDR_DONE) != 0) {
                 b.queued = false;
-                return static_cast<int>(i);
+                return i;
             }
         }
         return -1;
     }
 
+    int queued_buffers_locked() const {
+        int count = 0;
+        for (const auto& b : buffers_) {
+            if (b.queued && (b.hdr.dwFlags & WHDR_DONE) == 0) ++count;
+        }
+        return count;
+    }
+
+    void worker_step_locked() {
+        for (int pass = 0; pass < kBufferCount; ++pass) {
+            const int index = free_buffer_locked();
+            if (index < 0) break;
+            if (ring_.size() < static_cast<size_t>(kChunkFrames) * 2 && !draining_) {
+                break;
+            }
+            if (ring_.empty()) break;
+            Buffer& b = buffers_[static_cast<size_t>(index)];
+            const size_t available = ring_.size();
+            const size_t samples = (std::min)(available,
+                static_cast<size_t>(kChunkFrames) * 2);
+            for (size_t i = 0; i < samples; ++i) {
+                b.samples[i] = ring_[i];
+            }
+            if (samples < b.samples.size()) {
+                std::fill(b.samples.begin() + static_cast<std::ptrdiff_t>(samples),
+                          b.samples.end(), 0);
+            }
+            b.hdr.dwFlags &= ~(WHDR_DONE | WHDR_INQUEUE);
+            const MMRESULT rc = waveOutWrite(handle_, &b.hdr, sizeof(WAVEHDR));
+            if (rc != MMSYSERR_NOERROR) {
+                break;
+            }
+            ring_.erase(ring_.begin(),
+                        ring_.begin() + static_cast<std::ptrdiff_t>(samples));
+            b.queued = true;
+        }
+        if (!started_) {
+            const int queued = queued_buffers_locked();
+            if (queued >= kPrefillBuffers || (draining_ && queued > 0)) {
+                if (waveOutRestart(handle_) == MMSYSERR_NOERROR) {
+                    started_ = true;
+                }
+            }
+        }
+    }
+
+    void worker_loop() {
+        for (;;) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!running_) break;
+                worker_step_locked();
+            }
+            if (event_ != nullptr) {
+                WaitForSingleObject(event_, 1);
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+    }
+
     void close() {
-        if (handle_ == nullptr) {
-            return;
+        if (handle_ == nullptr) return;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            running_ = false;
+        }
+        if (worker_.joinable()) {
+            worker_.join();
         }
         waveOutReset(handle_);
         for (auto& b : buffers_) {
             if (b.prepared) {
-                while ((b.hdr.dwFlags & WHDR_DONE) == 0 && b.queued) {
+                for (int i = 0; i < 50 && (b.hdr.dwFlags & WHDR_DONE) == 0 && b.queued; ++i) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
                 waveOutUnprepareHeader(handle_, &b.hdr, sizeof(WAVEHDR));
@@ -215,14 +285,21 @@ private:
             }
         }
         waveOutClose(handle_);
-        timeEndPeriod(1);
         handle_ = nullptr;
+        if (event_ != nullptr) { CloseHandle(event_); event_ = nullptr; }
+        timeEndPeriod(1);
     }
 
     int rate_ = 44100;
     HWAVEOUT handle_ = nullptr;
+    HANDLE event_ = nullptr;
+    std::thread worker_;
+    std::mutex mutex_;
+    std::deque<int16_t> ring_;
     bool started_ = false;
-    std::array<Buffer, 8> buffers_{};
+    bool draining_ = false;
+    bool running_ = false;
+    std::array<Buffer, kBufferCount> buffers_{};
 };
 #elif defined(__APPLE__)
 class AudioQueueAudio final : public AudioOutput {

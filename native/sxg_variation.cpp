@@ -520,3 +520,407 @@ void render_variation_23944(float* ring, int frames, VariationState& s) {
 }
 
 }  // namespace sxg
+
+namespace sxg {
+namespace {
+constexpr float kSimplePi = 3.14159265358979323846f;
+
+inline float simple_clamp(float v, float lo, float hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+inline float simple_param(const VariationSimpleState& s, int index) {
+    if (index < 0 || index >= 16) return 0.0f;
+    return static_cast<float>(s.params[static_cast<size_t>(index)] & 0x7Fu);
+}
+inline float simple_lfo_hz(float v) {
+    const float x = simple_clamp(v / 127.0f, 0.0f, 1.0f);
+    return simple_clamp(0.05f * std::pow(800.0f, x), 0.03f, 40.0f);
+}
+inline float simple_db_gain(float v) {
+    const float db = simple_clamp(v - 64.0f, -12.0f, 12.0f);
+    return std::pow(10.0f, db / 20.0f);
+}
+inline float simple_cutoff_hz(float v) {
+    const float x = simple_clamp((v - 34.0f) / 26.0f, 0.0f, 1.0f);
+    return 1000.0f * std::pow(20.0f, x);
+}
+template <size_t N>
+inline float simple_read_delay(const std::array<float, N>& buf,
+                               float position) {
+    const float size = static_cast<float>(N);
+    float p = position;
+    while (p < 0.0f) p += size;
+    while (p >= size) p -= size;
+    const int i0 = static_cast<int>(p) & static_cast<int>(N - 1);
+    const int i1 = (i0 + 1) & static_cast<int>(N - 1);
+    const float frac = p - static_cast<float>(static_cast<int>(p));
+    return buf[static_cast<size_t>(i0)] * (1.0f - frac) +
+           buf[static_cast<size_t>(i1)] * frac;
+}
+}  // namespace
+
+void render_variation_simple_kernel(float* ring, int frames, void* context) {
+    if (context != nullptr) {
+        render_variation_simple(ring, frames,
+                                *static_cast<VariationSimpleState*>(context));
+    }
+}
+
+void render_variation_simple(float* ring, int frames,
+                             VariationSimpleState& s) {
+    if (frames <= 0 || ring == nullptr) {
+        return;
+    }
+    float* buf = ring + 6144;
+    const float rate = s.sample_rate > 0 ? static_cast<float>(s.sample_rate)
+                                         : 44100.0f;
+    const int type = s.type_msb;
+    const int lsb = s.type_lsb;
+    const float fx_mod = s.control[0];
+
+    // Thru (0x4E 0x40): pass the send slice unchanged.
+    if (type == 0x4E && lsb == 0x40) {
+        return;
+    }
+
+    if ((type >= 0x01 && type <= 0x0B) ||
+        (type >= 0x14 && type <= 0x16)) {
+        auto delay_ms = [&](int index, float fallback_ms) {
+            const float p = simple_param(s, index);
+            if (p <= 0.0f) return fallback_ms;
+            return 2.0f + p * 4.0f;
+        };
+        float d_l = 40.0f, d_r = 40.0f, d2_l = 0.0f, d2_r = 0.0f;
+        float fb_l = 0.0f, fb_r = 0.0f;
+        float level = 0.5f;
+        if (type == 0x05) {  // Delay L,C,R
+            d_l = delay_ms(0, 100.0f);
+            d_r = delay_ms(1, 140.0f);
+            d2_l = d2_r = delay_ms(2, 100.0f);
+            fb_l = fb_r = simple_clamp((simple_param(s, 4) - 64.0f) / 127.0f + 0.30f, -0.75f, 0.85f);
+            level = simple_param(s, 5) / 127.0f;
+        } else if (type == 0x06) {  // Delay L,R
+            d_l = delay_ms(0, 100.0f);
+            d_r = delay_ms(1, 130.0f);
+            d2_l = d2_r = delay_ms(2, 80.0f);
+            fb_l = fb_r = simple_clamp((simple_param(s, 4) - 64.0f) / 127.0f + 0.30f, -0.75f, 0.85f);
+        } else if (type == 0x07) {  // Echo
+            d_l = delay_ms(0, 120.0f);
+            d_r = delay_ms(2, 140.0f);
+            d2_l = delay_ms(5, 0.0f);
+            d2_r = delay_ms(6, 0.0f);
+            fb_l = simple_clamp((simple_param(s, 1) - 64.0f) / 127.0f + 0.35f, -0.75f, 0.85f);
+            fb_r = simple_clamp((simple_param(s, 3) - 64.0f) / 127.0f + 0.35f, -0.75f, 0.85f);
+            level = simple_param(s, 7) / 127.0f;
+            if (level == 0.0f) level = 0.35f;
+        } else if (type == 0x08) {  // Cross delay
+            d_l = delay_ms(0, 100.0f);
+            d_r = delay_ms(1, 130.0f);
+            fb_l = fb_r = simple_clamp((simple_param(s, 2) - 64.0f) / 127.0f + 0.25f, -0.75f, 0.85f);
+        } else if (type == 0x0A || type == 0x0B) {  // Gate / reverse gate
+            d_l = delay_ms(0, 80.0f);
+            d_r = delay_ms(0, 80.0f) * 1.13f;
+            fb_l = fb_r = 0.15f;
+        } else if (type >= 0x14) {  // Karaoke delay feedback
+            d_l = delay_ms(0, 90.0f);
+            d_r = delay_ms(0, 90.0f) * 1.07f;
+            fb_l = fb_r = simple_clamp((simple_param(s, 1) - 64.0f) / 127.0f + 0.35f, -0.75f, 0.85f);
+        } else {  // variation reverb-like programs 1..4 and early reflections
+            d_l = 35.0f;
+            d_r = 47.0f;
+            d2_l = 71.0f;
+            d2_r = 89.0f;
+            fb_l = fb_r = type <= 0x04 ? 0.55f : 0.25f;
+            level = 0.5f;
+        }
+        const float ms_to_samples = rate / 1000.0f;
+        const float max_delay = static_cast<float>(VariationSimpleState::kDelaySize - 2);
+        auto to_samples = [&](float ms) {
+            return simple_clamp(ms * ms_to_samples, 1.0f, max_delay);
+        };
+        const float sl = to_samples(d_l);
+        const float sr = to_samples(d_r);
+        const float s2l = to_samples(d2_l);
+        const float s2r = to_samples(d2_r);
+        const float wet = simple_clamp(simple_param(s, 8) / 127.0f, 0.0f, 1.0f);
+        const float dry = 1.0f - wet;
+        const size_t mask = static_cast<size_t>(VariationSimpleState::kDelaySize - 1);
+        for (int f = 0; f < frames; ++f) {
+            const float in_l = buf[2 * f];
+            const float in_r = buf[2 * f + 1];
+            const float dl = simple_read_delay(s.delay_l,
+                static_cast<float>(s.delay_pos) - sl);
+            const float dr = simple_read_delay(s.delay_r,
+                static_cast<float>(s.delay_pos) - sr);
+            float dl2 = 0.0f, dr2 = 0.0f;
+            if (d2_l > 0.0f || d2_r > 0.0f) {
+                dl2 = simple_read_delay(s.delay_l,
+                    static_cast<float>(s.delay_pos) - s2l);
+                dr2 = simple_read_delay(s.delay_r,
+                    static_cast<float>(s.delay_pos) - s2r);
+            }
+            const float wl = dl + level * dl2;
+            const float wr = dr + level * dr2;
+            s.delay_l[static_cast<size_t>(s.delay_pos) & mask] =
+                in_l + wl * fb_l;
+            s.delay_r[static_cast<size_t>(s.delay_pos) & mask] =
+                in_r + wr * fb_r;
+            s.delay_pos = (s.delay_pos + 1) &
+                          (VariationSimpleState::kDelaySize - 1);
+            buf[2 * f] = in_l * dry + wl * wet;
+            buf[2 * f + 1] = in_r * dry + wr * wet;
+        }
+        return;
+    }
+
+    if (type >= 0x41 && type <= 0x44) {
+        const float freq = simple_lfo_hz(simple_param(s, 0));
+        const float p_depth = simple_param(s, 1);
+        const float p_fb = simple_param(s, 2);
+        const float p_delay = simple_param(s, 3);
+        const float wet = type == 0x45 ? simple_clamp(simple_param(s, 6) / 127.0f, 0.0f, 1.0f)
+                          : simple_clamp(simple_param(s, 8) / 127.0f, 0.0f, 1.0f);
+        const float dry = type == 0x44 ? 1.0f - wet : 1.0f - wet;
+        const float depth_ms = (type == 0x43 ? 0.15f + p_depth * 0.035f
+                               : type == 0x42 ? 0.8f + p_depth * 0.11f
+                               : type == 0x44 ? 1.2f + p_depth * 0.10f
+                                               : 0.4f + p_depth * 0.07f) +
+                               fx_mod * 0.5f;
+        const float base_ms = (type == 0x43 ? 0.4f + p_delay * 0.05f
+                               : type == 0x42 ? 2.0f + p_delay * 0.10f
+                               : type == 0x44 ? 6.0f + p_delay * 0.12f
+                                               : 3.0f + p_delay * 0.18f);
+        const float feedback = simple_clamp((p_fb - 64.0f) / 64.0f, -0.9f, 0.9f) *
+                               (type == 0x43 ? 0.9f : 0.45f);
+        const float delta = 2.0f * kSimplePi * freq / rate;
+        const bool mono_input = simple_param(s, 9) < 1.0f;
+        for (int f = 0; f < frames; ++f) {
+            const float in_l = buf[2 * f];
+            const float in_r = mono_input ? in_l : buf[2 * f + 1];
+            const float lfo_l = std::sin(s.lfo_phase);
+            const float lfo_r = type == 0x44
+                ? std::sin(s.lfo_phase + 2.0f * kSimplePi / 3.0f)
+                : std::sin(s.lfo_phase2);
+            const float d_l = (base_ms + depth_ms * lfo_l) * rate / 1000.0f;
+            const float d_r = (base_ms + depth_ms * lfo_r) * rate / 1000.0f;
+            const float dl = simple_read_delay(s.delay_l,
+                                               static_cast<float>(s.delay_pos) - d_l);
+            const float dr = simple_read_delay(s.delay_r,
+                                               static_cast<float>(s.delay_pos) - d_r);
+            const float mono = (dl + dr) * 0.5f;
+            const float wet_l = type == 0x44 ? 0.55f * dl + 0.45f * mono : dl;
+            const float wet_r = type == 0x44 ? 0.55f * dr + 0.45f * mono : dr;
+            s.delay_l[static_cast<size_t>(s.delay_pos)] = in_l + wet_l * feedback;
+            s.delay_r[static_cast<size_t>(s.delay_pos)] = in_r + wet_r * feedback;
+            s.delay_pos = (s.delay_pos + 1) & (VariationSimpleState::kDelaySize - 1);
+            s.lfo_phase += delta;
+            if (s.lfo_phase > 2.0f * kSimplePi) s.lfo_phase -= 2.0f * kSimplePi;
+            s.lfo_phase2 += delta;
+            if (s.lfo_phase2 > 2.0f * kSimplePi) s.lfo_phase2 -= 2.0f * kSimplePi;
+            buf[2 * f] = in_l * dry + wet_l * wet;
+            buf[2 * f + 1] = in_r * dry + wet_r * wet;
+        }
+        return;
+    }
+
+    if (type == 0x45 || type == 0x46 || type == 0x47) {
+        const float freq = simple_lfo_hz(simple_param(s, 0));
+        const float p_depth = type == 0x45 ? simple_param(s, 1)
+                             : type == 0x46 ? simple_param(s, 1)
+                                            : simple_param(s, 1);
+        const float depth = simple_clamp(p_depth / 127.0f + fx_mod * 0.5f,
+                                         0.0f, 1.0f);
+        const float wet = type == 0x45
+            ? simple_clamp(simple_param(s, 6) / 127.0f, 0.0f, 1.0f)
+            : 1.0f;
+        const float delta = 2.0f * kSimplePi * freq / rate;
+        for (int f = 0; f < frames; ++f) {
+            const float in_l = buf[2 * f];
+            const float in_r = buf[2 * f + 1];
+            const float lfo = std::sin(s.lfo_phase);
+            const float lfo2 = std::sin(s.lfo_phase2);
+            float out_l = in_l;
+            float out_r = in_r;
+            if (type == 0x45) {
+                // Rotary speaker: rotating amplitude and stereo image.
+                const float am = 1.0f - depth * 0.45f * (0.5f + 0.5f * lfo);
+                const float pan = 0.5f + 0.5f * depth * lfo2;
+                out_l = in_l * am * (1.0f - pan * 0.8f);
+                out_r = in_r * am * (0.2f + pan * 0.8f);
+                out_l = in_l * (1.0f - wet) + out_l * wet;
+                out_r = in_r * (1.0f - wet) + out_r * wet;
+            } else if (type == 0x46) {
+                const float am = 1.0f - depth * 0.5f * (1.0f + lfo);
+                out_l = in_l * am;
+                out_r = in_r * am;
+            } else {
+                // Auto pan; parameter 4 selects direction; treat 0..5 as
+                // amplitude/pan shapes around the L/R axis.
+                const int direction = static_cast<int>(simple_param(s, 3));
+                const float pan = 0.5f + 0.5f * depth *
+                    (direction == 3 || direction == 4 ? std::fabs(lfo) : lfo);
+                out_l = in_l * (1.0f - pan);
+                out_r = in_r * pan;
+            }
+            s.lfo_phase += delta;
+            if (s.lfo_phase > 2.0f * kSimplePi) s.lfo_phase -= 2.0f * kSimplePi;
+            s.lfo_phase2 += delta;
+            if (s.lfo_phase2 > 2.0f * kSimplePi) s.lfo_phase2 -= 2.0f * kSimplePi;
+            buf[2 * f] = out_l;
+            buf[2 * f + 1] = out_r;
+        }
+        return;
+    }
+
+    if (type == 0x48) {
+        const float freq = simple_lfo_hz(simple_param(s, 0));
+        const float depth = simple_clamp(simple_param(s, 1) / 127.0f +
+                                         fx_mod * 0.5f, 0.0f, 1.0f);
+        const float wet = simple_clamp(simple_param(s, 8) / 127.0f, 0.0f, 1.0f);
+        const float fb = simple_clamp((simple_param(s, 3) - 64.0f) / 64.0f,
+                                      -0.85f, 0.85f) * 0.6f;
+        const float delta = 2.0f * kSimplePi * freq / rate;
+        const float stage = 4.0f + simple_param(s, 9) * 0.5f;
+        for (int f = 0; f < frames; ++f) {
+            const float in_l = buf[2 * f];
+            const float in_r = buf[2 * f + 1];
+            const float mod_l = 0.5f + 0.5f * std::sin(s.lfo_phase);
+            const float mod_r = 0.5f + 0.5f * std::sin(s.lfo_phase2);
+            const float fc_l = 300.0f + (200.0f + 2600.0f * mod_l) * (0.3f + depth);
+            const float fc_r = 300.0f + (200.0f + 2600.0f * mod_r) * (0.3f + depth);
+            const float wl = simple_clamp(2.0f * kSimplePi * fc_l / rate, 0.0001f, 0.99f);
+            const float wr = simple_clamp(2.0f * kSimplePi * fc_r / rate, 0.0001f, 0.99f);
+            const float al = (1.0f - wl) / (1.0f + wl);
+            const float ar = (1.0f - wr) / (1.0f + wr);
+            float xl = in_l + fb * s.ph_l3;
+            float xr = in_r + fb * s.ph_r3;
+            const float yl0 = -al * xl + s.ph_l0; s.ph_l0 = xl + al * yl0;
+            const float yl1 = -al * yl0 + s.ph_l1; s.ph_l1 = yl0 + al * yl1;
+            const float yl2 = -al * yl1 + s.ph_l2; s.ph_l2 = yl1 + al * yl2;
+            const float yl3 = -al * yl2 + s.ph_l3; s.ph_l3 = yl2 + al * yl3;
+            const float yr0 = -ar * xr + s.ph_r0; s.ph_r0 = xr + ar * yr0;
+            const float yr1 = -ar * yr0 + s.ph_r1; s.ph_r1 = yr0 + ar * yr1;
+            const float yr2 = -ar * yr1 + s.ph_r2; s.ph_r2 = yr1 + ar * yr2;
+            const float yr3 = -ar * yr2 + s.ph_r3; s.ph_r3 = yr2 + ar * yr3;
+            (void)stage;
+            s.lfo_phase += delta;
+            if (s.lfo_phase > 2.0f * kSimplePi) s.lfo_phase -= 2.0f * kSimplePi;
+            s.lfo_phase2 += delta;
+            if (s.lfo_phase2 > 2.0f * kSimplePi) s.lfo_phase2 -= 2.0f * kSimplePi;
+            buf[2 * f] = in_l * (1.0f - wet) + yl3 * wet;
+            buf[2 * f + 1] = in_r * (1.0f - wet) + yr3 * wet;
+        }
+        return;
+    }
+
+    if (type == 0x49 || type == 0x4A || type == 0x4B) {
+        const float drive_raw = simple_param(s, 0);
+        const float drive = 1.0f + (drive_raw / 127.0f) *
+                                   (type == 0x49 ? 30.0f : type == 0x4A ? 8.0f : 12.0f) +
+                            fx_mod * 3.0f;
+        const int lpf_index = type == 0x4B ? 2 : 3;
+        const int out_index = type == 0x4B ? 3 : 4;
+        const int wet_index = type == 0x4B ? 4 : 8;
+        const int edge_index = type == 0x4B ? 5 : 9;
+        const float fc = simple_cutoff_hz(simple_param(s, lpf_index));
+        const float lp_alpha = 1.0f - std::exp(-2.0f * kSimplePi * fc / rate);
+        const float out_gain = simple_clamp(simple_param(s, out_index) / 127.0f,
+                                            0.0f, 1.0f);
+        const float wet = simple_clamp(simple_param(s, wet_index) / 127.0f,
+                                       0.0f, 1.0f);
+        const float edge = simple_clamp(simple_param(s, edge_index) / 127.0f,
+                                        0.0f, 1.0f);
+        for (int f = 0; f < frames; ++f) {
+            const float in_l = buf[2 * f];
+            const float in_r = buf[2 * f + 1];
+            float l = in_l * drive;
+            float r = in_r * drive;
+            if (type == 0x4B) {
+                const int amp_type = static_cast<int>(simple_param(s, 1));
+                if (amp_type == 3) { l += 0.15f * s.lp_l; r += 0.15f * s.lp_r; }
+                if (amp_type == 1) { l *= 1.3f; r *= 1.3f; }
+            }
+            l = std::tanh(l * (0.6f + edge * 1.4f));
+            r = std::tanh(r * (0.6f + edge * 1.4f));
+            s.lp_l += lp_alpha * (l - s.lp_l);
+            s.lp_r += lp_alpha * (r - s.lp_r);
+            const float yl = s.lp_l * out_gain;
+            const float yr = s.lp_r * out_gain;
+            buf[2 * f] = in_l * (1.0f - wet) + yl * wet;
+            buf[2 * f + 1] = in_r * (1.0f - wet) + yr * wet;
+        }
+        return;
+    }
+
+    if (type == 0x4C || type == 0x4D) {
+        const bool three_band = type == 0x4C;
+        const float low_hz = three_band
+            ? 80.0f * std::pow(12.0f, simple_param(s, 5) / 127.0f)
+            : 80.0f * std::pow(12.0f, simple_param(s, 0) / 127.0f);
+        const float high_hz = three_band
+            ? 1500.0f * std::pow(10.0f, simple_param(s, 6) / 127.0f)
+            : 1500.0f * std::pow(10.0f, simple_param(s, 2) / 127.0f);
+        const float mid_hz = 500.0f * std::pow(16.0f, simple_param(s, 1) / 127.0f);
+        const float low_gain = simple_db_gain(simple_param(s, three_band ? 0 : 1));
+        const float mid_gain = simple_db_gain(simple_param(s, three_band ? 2 : 64));
+        const float high_gain = simple_db_gain(simple_param(s, three_band ? 4 : 3));
+        const float a_low = 1.0f - std::exp(-2.0f * kSimplePi *
+                                           simple_clamp(low_hz, 20.0f, 8000.0f) / rate);
+        const float a_high = 1.0f - std::exp(-2.0f * kSimplePi *
+                                            simple_clamp(high_hz, 200.0f, 18000.0f) / rate);
+        const float a_mid = 1.0f - std::exp(-2.0f * kSimplePi *
+                                           simple_clamp(mid_hz, 100.0f, 10000.0f) / rate);
+        for (int f = 0; f < frames; ++f) {
+            const float in_l = buf[2 * f];
+            const float in_r = buf[2 * f + 1];
+            s.lp_l += a_low * (in_l - s.lp_l);
+            s.lp_r += a_low * (in_r - s.lp_r);
+            s.hp_l += a_high * (in_l - s.hp_l);
+            s.hp_r += a_high * (in_r - s.hp_r);
+            s.mid_l += a_mid * (in_l - s.mid_l);
+            s.mid_r += a_mid * (in_r - s.mid_r);
+            const float low_l = s.lp_l;
+            const float low_r = s.lp_r;
+            const float high_l = in_l - s.hp_l;
+            const float high_r = in_r - s.hp_r;
+            const float mid_l = s.mid_l - low_l;
+            const float mid_r = s.mid_r - low_r;
+            buf[2 * f] = in_l + (low_gain - 1.0f) * low_l +
+                         (mid_gain - 1.0f) * mid_l +
+                         (high_gain - 1.0f) * high_l;
+            buf[2 * f + 1] = in_r + (low_gain - 1.0f) * low_r +
+                             (mid_gain - 1.0f) * mid_r +
+                             (high_gain - 1.0f) * high_r;
+        }
+        return;
+    }
+
+    if (type == 0x4E) {
+        const float freq = simple_lfo_hz(simple_param(s, 0));
+        const float depth = simple_clamp(simple_param(s, 1) / 127.0f +
+                                         fx_mod * 0.5f, 0.0f, 1.0f);
+        const float base = 150.0f * std::pow(40.0f, simple_param(s, 2) / 127.0f);
+        const float res = simple_clamp(simple_param(s, 3) / 127.0f, 0.0f, 0.98f);
+        const float wet = simple_clamp(simple_param(s, 8) / 127.0f, 0.0f, 1.0f);
+        const float delta = 2.0f * kSimplePi * freq / rate;
+        for (int f = 0; f < frames; ++f) {
+            const float in_l = buf[2 * f];
+            const float in_r = buf[2 * f + 1];
+            const float lfo = 0.5f + 0.5f * std::sin(s.lfo_phase);
+            const float fc = simple_clamp(base * (0.35f + depth * (1.0f + lfo)),
+                                          30.0f, 9000.0f);
+            const float fcoef = 2.0f * std::sin(kSimplePi * fc / rate);
+            s.svf_lp_l += fcoef * s.svf_bp_l;
+            s.svf_bp_l += fcoef * (in_l - s.svf_lp_l - res * s.svf_bp_l);
+            s.svf_lp_r += fcoef * s.svf_bp_r;
+            s.svf_bp_r += fcoef * (in_r - s.svf_lp_r - res * s.svf_bp_r);
+            s.lfo_phase += delta;
+            if (s.lfo_phase > 2.0f * kSimplePi) s.lfo_phase -= 2.0f * kSimplePi;
+            buf[2 * f] = in_l * (1.0f - wet) + s.svf_bp_l * wet;
+            buf[2 * f + 1] = in_r * (1.0f - wet) + s.svf_bp_r * wet;
+        }
+        return;
+    }
+}
+
+}  // namespace sxg

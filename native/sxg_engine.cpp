@@ -46,7 +46,30 @@ constexpr uint8_t kPanNibble[128] = {
     3, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5,
     6, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8, 8, 9, 9, 9,
     10, 10, 11, 11, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15,
+};constexpr uint8_t kPanLeftTable[128] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 1, 2, 2, 2, 2, 2, 2, 2, 2, 4, 4, 4,
+    4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 7,
+    7, 7, 7, 7, 7, 8, 8, 8, 10, 10, 10, 10, 11, 11, 11, 12,
+    12, 12, 13, 13, 13, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 15,
 };
+constexpr uint8_t kPanRightTable[128] = {
+    15, 14, 14, 14, 14, 14, 14, 14, 14, 14, 14, 13, 13, 13, 12, 12,
+    12, 11, 11, 11, 10, 10, 10, 10, 8, 8, 8, 7, 7, 7, 7, 7,
+    7, 6, 6, 6, 6, 6, 5, 5, 5, 5, 5, 5, 5, 4, 4, 4,
+    4, 4, 4, 2, 2, 2, 2, 2, 2, 2, 2, 1, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+};
+constexpr uint8_t kElementPanOffset[15] = {
+    0, 10, 19, 28, 37, 46, 55, 64, 73, 82, 91, 100, 109, 118, 127
+};
+
 
 int part_effective_level(const PartState& p) {
     int level = 0;
@@ -244,6 +267,8 @@ struct MelodicFilter {
     int filter_type = 1;
 };
 
+int part_aftertouch_filter_units(const PartState& p, int note);
+
 MelodicFilter compute_melodic_filter(const uint8_t* elem, const PartState& p,
                                      int note, int velocity,
                                      const ParamTables& tables) {
@@ -331,7 +356,7 @@ MelodicFilter compute_melodic_filter(const uint8_t* elem, const PartState& p,
     }
 
     const int part_cutoff = 16 * (static_cast<int>(p.brightness) - 64);
-    int cutoff = part_cutoff + sound26 + sound28;
+    int cutoff = part_cutoff + part_aftertouch_filter_units(p, note) + sound26 + sound28;
     if (cutoff <= 2048) cutoff = 1;
     if (cutoff > 4095) cutoff = 4095;
     const int word_cutoff = cutoff & 0x7FF;
@@ -380,21 +405,42 @@ uint32_t part_gain_index(const PartState& p, int sound117 = 86,
         v10 = scaled;
     }
     if (v10 < 0) v10 = 0;
-    if (v10 > 128) v10 = 128;
-    int v12 = sound118 + sound119 +
+    if (v10 > 127) v10 = 127;
+    int v12 = sound118 +
               static_cast<int>(kAttenTable[static_cast<size_t>(v10)]);
-    if (v12 > 127) {
-        v12 = 127;
+    if (v12 < 0) v12 = 0;
+    if (v12 > 127) v12 = 127;
+    // Voice field 76 is an attenuation index: lower values are louder.
+    uint32_t gain = static_cast<uint32_t>(16 * v12);
+    if (sound119 > 0) {
+        gain = (gain * static_cast<uint32_t>(127 - sound119)) / 127u;
+    } else if (sound119 < 0) {
+        const uint32_t headroom = gain < 2032u ? 2032u - gain : 0u;
+        gain += (headroom * static_cast<uint32_t>(-sound119)) / 127u;
     }
-    return static_cast<uint32_t>(16 * v12);
+    return gain;
 }
 
-void part_pan_levels(int pan, uint32_t& left, uint32_t& right) {
+void part_pan_levels(int pan, const uint8_t* elem,
+                     uint32_t& left, uint32_t& right) {
     pan = pan < 0 ? 0 : (pan > 127 ? 127 : pan);
-    // sub_35D37 packs two 4-bit attenuation indices; sub_16DE4 parameter
-    // 1473 scales the left nibble into +248 and the right into +252.
-    left = 32u * kPanNibble[pan];
-    right = 32u * kPanNibble[127 - pan];
+    int element_pan = 64;
+    if (elem != nullptr) {
+        const int code = elem[65] & 0x7F;
+        if (code < 15) {
+            element_pan = kElementPanOffset[code];
+        }
+    }
+    int combined = pan + element_pan - 64;
+    combined = combined < 0 ? 0 : (combined > 127 ? 127 : combined);
+    int l = static_cast<int>(kPanLeftTable[combined]) +
+            static_cast<int>(kPanNibble[pan]);
+    int r = static_cast<int>(kPanRightTable[combined]) +
+            static_cast<int>(kPanNibble[127 - pan]);
+    if (l > 15) l = 15;
+    if (r > 15) r = 15;
+    left = 32u * static_cast<uint32_t>(l);
+    right = 32u * static_cast<uint32_t>(r);
 }
 
 int part_pitch_offset_cents(const PartState& p) {
@@ -402,6 +448,49 @@ int part_pitch_offset_cents(const PartState& p) {
     const int bend = (delta * static_cast<int>(p.pitch_bend_range) * 100) / 8192;
     return bend + static_cast<int>(p.fine_tune_cents) +
            static_cast<int>(p.coarse_tune_semitones) * 100;
+}
+
+int part_aftertouch_pitch_cents(const PartState& p, int note) {
+    auto clamp_ctrl = [](int v) { return v < -24 ? -24 : (v > 24 ? 24 : v); };
+    int cents = 0;
+    if (p.channel_pressure != 0) {
+        const int ctrl = clamp_ctrl(static_cast<int>(p.xg_raw[0x4D]) - 64);
+        cents += (ctrl * static_cast<int>(p.channel_pressure) * 100) / 127;
+    }
+    if (note >= 0 && note < 128 && p.poly_pressure[static_cast<size_t>(note)] != 0) {
+        const int ctrl = clamp_ctrl(static_cast<int>(p.xg_raw[0x53]) - 64);
+        cents += (ctrl * static_cast<int>(p.poly_pressure[static_cast<size_t>(note)]) * 100) / 127;
+    }
+    return cents;
+}
+
+int part_aftertouch_amp_atten(const PartState& p, int note) {
+    int amp = 0;
+    if (p.channel_pressure != 0) {
+        amp += ((static_cast<int>(p.xg_raw[0x4F]) - 64) *
+                static_cast<int>(p.channel_pressure)) / 127;
+    }
+    if (note >= 0 && note < 128 &&
+        p.poly_pressure[static_cast<size_t>(note)] != 0) {
+        amp += ((static_cast<int>(p.xg_raw[0x55]) - 64) *
+                static_cast<int>(p.poly_pressure[static_cast<size_t>(note)])) / 127;
+    }
+    return amp < -127 ? -127 : (amp > 127 ? 127 : amp);
+}
+
+int part_aftertouch_filter_units(const PartState& p, int note) {
+    int units = 0;
+    if (p.channel_pressure != 0) {
+        const int ctrl = static_cast<int>(p.xg_raw[0x4E]) - 64;
+        units += (ctrl * static_cast<int>(p.channel_pressure) * 16) / (64 * 127);
+    }
+    if (note >= 0 && note < 128 &&
+        p.poly_pressure[static_cast<size_t>(note)] != 0) {
+        const int ctrl = static_cast<int>(p.xg_raw[0x54]) - 64;
+        units += (ctrl * static_cast<int>(p.poly_pressure[static_cast<size_t>(note)]) * 16) /
+                 (64 * 127);
+    }
+    return units;
 }
 
 // XG drum-channel program change selects a 256-byte kit block in metadata
@@ -595,11 +684,17 @@ bool in_section(const Metadata& meta, size_t section, size_t offset,
 // section 5. Descriptor bytes 19..27 hold the sample bounds/flags, while
 // bytes 1/18/29 feed the pitch calculation.
 bool drum_lookup(const Metadata& meta, int program, int note,
-                 SampleRecord& rec, int& pitch_cents, int& release_base) {
+                 SampleRecord& rec, int& pitch_cents, int& release_base,
+                 const uint8_t** descriptor_out = nullptr,
+                 uint8_t voice_mode = 1) {
     if (program < 0 || program >= 128 || note < 13 || note > 91) {
         return false;
     }
-    const size_t block_index = kDrumKitBlock[program];
+    size_t block_index = kDrumKitBlock[program];
+    if (voice_mode == 0 && in_section(meta, 0, static_cast<size_t>(program), 1)) {
+        // GS/TG300B mode: section 0 maps the program number to a drum set.
+        block_index = meta.bytes[meta.section_offsets[0] + static_cast<size_t>(program)];
+    }
     const size_t block_offset = block_index * 256;
     if (!in_section(meta, 4, block_offset, 256)) {
         return false;
@@ -617,6 +712,7 @@ bool drum_lookup(const Metadata& meta, int program, int note,
     }
     const uint8_t* d =
         meta.bytes.data() + meta.section_offsets[5] + desc_offset;
+    if (descriptor_out != nullptr) *descriptor_out = d;
 
     rec = SampleRecord{};
     rec.a_before = (static_cast<uint32_t>(d[19]) << 8) | d[20];
@@ -696,6 +792,848 @@ void apply_release(VoiceParamState& voice, uint32_t step) {
 }
 }  // namespace
 
+
+namespace {
+int clamp7(int v) { return v < 0 ? 0 : (v > 127 ? 127 : v); }
+int clamp_val(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+void kernel_2367c(float* ring, int frames, void* ctx) {
+    render_effect_2367c(ring, frames, *static_cast<Effect2367cState*>(ctx));
+}
+void kernel_23308(float* ring, int frames, void* ctx) {
+    render_effect_23308(ring, frames, *static_cast<Effect23308State*>(ctx));
+}
+void kernel_22e80(float* ring, int frames, void* ctx) {
+    render_effect_22e80(ring, frames, *static_cast<Effect22e80State*>(ctx));
+}
+void kernel_22994(float* ring, int frames, void* ctx) {
+    render_effect_22994(ring, frames, *static_cast<Effect22994State*>(ctx));
+}
+void kernel_22518(float* ring, int frames, void* ctx) {
+    render_effect_22518(ring, frames, *static_cast<Effect22518State*>(ctx));
+}
+void kernel_simple_amp(float* ring, int frames, void* ctx) {
+    auto* s = static_cast<SimpleAmpState*>(ctx);
+    if (s == nullptr) return;
+    float* data = ring + 6144;
+    for (int i = 0; i < frames; ++i, data += 2) {
+        const float in_l = data[0];
+        const float in_r = data[1];
+        float l = std::tanh(in_l * s->drive) * s->output;
+        float r = std::tanh(in_r * s->drive) * s->output;
+        s->lp_l += s->lpf * (l - s->lp_l);
+        s->lp_r += s->lpf * (r - s->lp_r);
+        data[0] = s->lp_l;
+        data[1] = s->lp_r;
+    }
+}
+}  // namespace
+
+void NativeEngine::reset_effect_dsp() {
+    init_default_reverb_state(reverb_);
+    if (!reverb_buffer_.empty()) reverb_.buffer = reverb_buffer_.data();
+    chorus_21e4c_ = Effect21e4cState{};
+    chorus_21af4_ = Effect21af4State{};
+    var_23944_ = VariationState{};
+    var_220f8_ = Variation220f8State{};
+    var_2225c_ = Variation2225cState{};
+    var_24798_ = Variation24798State{};
+    var_2499c_ = Variation2499cState{};
+    var_24de3_ = Variation24de3State{};
+    var_22518_ = Effect22518State{};
+    var_22994_ = Effect22994State{};
+    var_22e80_ = Effect22e80State{};
+    var_23308_ = Effect23308State{};
+    var_2367c_ = Effect2367cState{};
+    var_23b30_ = Effect23b30State{};
+    var_23fa6_ = Effect23fa6State{};
+    if (!chorus_delay_.empty()) {
+        chorus_21e4c_.delay = chorus_delay_.data();
+        chorus_21af4_.delay = chorus_delay_.data();
+    }
+    if (!variation_delay_.empty()) {
+        var_2225c_.buffer = variation_delay_.data();
+        var_2499c_.buffer = variation_delay_.data();
+        var_23fa6_.delay = variation_delay_.data();
+        var_2367c_.delay = variation_delay_.data();
+        var_23308_.delay = variation_delay_.data();
+        var_22994_.delay = variation_delay_.data();
+        var_22e80_.delay = variation_delay_.data();
+        var_22518_.delay = variation_delay_.data();
+    }
+
+    // Generic default coefficient sets for the ported chorus kernels. These
+    // keep the kernels stable and audible until XG edit parameters refine them.
+    auto init_chorus_common = [](auto& s) {
+        s.cbce0 = 0.7f; s.cbcdc = 0.0f; s.cbce4 = 0.0f;
+        s.cbce8 = 0.7f; s.cbcec = 0.7f; s.cbcf0 = 0.0f;
+        s.cbcac = 0.7f; s.cbca8 = 0.0f; s.cbcb0 = 0.0f;
+        s.cbcb4 = 0.7f; s.cbcb8 = 0.7f; s.cbcbc = 0.0f;
+        s.cbbdc = 0.0001f;
+        s.cbc20 = 800.0f;
+        s.cbc4c = 0.5f;
+        s.cbc58 = 800.0f;
+        s.cbcf4 = 0.5f; s.cbd38 = 0.5f;
+        s.cbcc0 = 0.3f; s.cbcf8 = 0.5f; s.cbd5c = 0.5f;
+        s.cc068 = 1.0f; s.cbd18 = 1.0f; s.cbd14 = 0.0f;
+        s.cbedc = 0; s.cbee0 = 1; s.cbef0 = 0; s.cbef4 = 1;
+        s.cbf24 = 0; s.cbf10 = 1;
+    };
+    init_chorus_common(chorus_21e4c_);
+    init_chorus_common(chorus_21af4_);
+    chorus_21af4_.cbc88 = 0.75f;
+    chorus_21af4_.cbc94 = 800.0f;
+    chorus_21af4_.cbd60 = 0.5f;
+    chorus_21af4_.cbf04 = 0;
+    chorus_21af4_.cbf08 = 1;
+    chorus_21af4_.cbf1c = 0;
+    chorus_21af4_.cbf20 = 1;
+
+    // Default delay/echo coefficient set for variation type 0x05/0x06.
+    var_23308_.cbd94 = 0.0001f;
+    var_23308_.cbd8c = 1000.0f;
+    var_23308_.cbd9c = 0.33f;
+    var_23308_.cbdcc = 1000.0f;
+    var_23308_.cbdd8 = 0.66f;
+    var_23308_.cbe0c = 1000.0f;
+    var_23308_.cbdb0 = 0.0f; var_23308_.cbdb4 = 1.0f; var_23308_.cbdb8 = 0.0f;
+    var_23308_.cbe54 = 0.0f; var_23308_.cbe58 = 1.0f; var_23308_.cbe5c = 0.0f;
+    var_23308_.cbe18 = 0.0f; var_23308_.cbe1c = 1.0f; var_23308_.cbe20 = 0.0f;
+    var_23308_.cbe24 = 0.0f; var_23308_.cbe28 = 1.0f; var_23308_.cbe2c = 0.0f;
+    var_23308_.cbf58 = 0; var_23308_.cbf5c = 1;
+    var_23308_.cbf6c = 1200; var_23308_.cbf70 = 1201;
+    var_23308_.cbf84 = 2400; var_23308_.cbf88 = 2401;
+    var_23308_.cbf98 = 3600; var_23308_.cbf9c = 3601;
+    var_23308_.cbfa0 = 0; var_23308_.cbfa4 = 1;
+    var_23308_.cbe64 = 0.5f; var_23308_.cbe88 = 0.5f; var_23308_.cbe80 = 0.5f;
+    var_23308_.cbe74 = 0.5f; var_23308_.cbe60 = 0.3f;
+    var_23308_.cbe9c = 0.5f; var_23308_.cbe98 = 0.5f; var_23308_.cbea4 = 0.3f;
+    var_23308_.cc058 = 0.0f; var_23308_.cbeac = 0.999f; var_23308_.cbea8 = 0.01f;
+    var_amp_ = SimpleAmpState{};
+    var_23944_.cc058 = 0.6f;
+    var_23944_.cbeac = 1.0f;
+    var_23944_.cbea8 = 0.0f;
+}
+
+void NativeEngine::reset_xg_effects() {
+    for (auto& e : xg_effects_) {
+        e = XgEffectState{};
+        e.return_level = 64;
+        e.pan = 64;
+        e.part = 127;
+        e.control_depth = {{0, 0, 0, 0, 0}};
+    }
+    // S-YXG50 startup state observed in sub_2069C: reverb HALL1, chorus and
+    // variation types off; the effects engine is then enabled by config.
+    xg_effects_[0].type_msb = 1;
+    xg_effects_[0].type_lsb = 0;
+    xg_effects_[0].active = true;
+    xg_effects_[1].type_msb = 0;
+    xg_effects_[1].active = false;
+    xg_effects_[2].type_msb = 0;
+    xg_effects_[2].active = false;
+    master_volume_ = 127;
+    master_tune_cents_ = 0;
+    transpose_semitones_ = 0;
+    reset_effect_dsp();
+}
+
+void NativeEngine::update_effect_config() {
+    const XgEffectState& rev = xg_effects_[0];
+    const XgEffectState& cho = xg_effects_[1];
+    const XgEffectState& var = xg_effects_[2];
+    const bool rev_on = rev.type_msb >= 1 && rev.type_msb <= 0x13;
+    bool cho_on = false;
+    effects_.kernel_slice2 = nullptr;
+    effects_.kernel_context2 = nullptr;
+    int cho_type = cho.type_msb;
+    if (cho_type == 0x41) {
+        cho_type = cho.type_lsb == 8 ? 4 : 1;  // CHORUS1-3 / CHORUS4 stereo
+    } else if (cho_type == 0x42) {
+        cho_type = 2;  // CELESTE
+    } else if (cho_type == 0x43) {
+        cho_type = cho.type_lsb == 8 ? 6 : 4;  // FLANGER
+    }
+    switch (cho_type) {
+        case 1: case 2: case 3: case 7: case 8: case 0xC: case 0xE:
+        case 0xF: case 0x10: case 0x11: case 0x12: case 0x13: case 0x14:
+            cho_on = true;
+            effects_.kernel_slice2 = [](float* r, int n, void* c) {
+                render_effect_21e4c(r, n, *static_cast<Effect21e4cState*>(c));
+            };
+            effects_.kernel_context2 = &chorus_21e4c_;
+            break;
+        case 4: case 5: case 6: case 0xD:
+            cho_on = true;
+            effects_.kernel_slice2 = [](float* r, int n, void* c) {
+                render_effect_21af4(r, n, *static_cast<Effect21af4State*>(c));
+            };
+            effects_.kernel_context2 = &chorus_21af4_;
+            break;
+        default:
+            break;
+    }
+    // Apply XG chorus edit parameters when present. Parameter 1 is LFO
+    // frequency, 2 is PM depth, 4 is delay offset, 9 is dry/wet, 10 is mono/
+    // stereo input. Values are mapped to the ported chorus kernel state.
+    bool cho_has_params = false;
+    for (uint16_t v : cho.params) {
+        if ((v & 0x7Fu) != 0) { cho_has_params = true; break; }
+    }
+    if (cho_on && cho_has_params) {
+        auto apply_cho_params = [&](auto& cs) {
+            const float rate_hz = params_.rate_hz > 0 ? static_cast<float>(params_.rate_hz) : 44100.0f;
+            const float lfo_param = static_cast<float>(cho.params[0] & 0x7Fu);
+            const float lfo_hz = 0.05f * std::pow(800.0f, lfo_param / 127.0f);
+            cs.cbbdc = std::max(0.000001f, lfo_hz * 8.0f / rate_hz);
+            const float depth_param = static_cast<float>(cho.params[1] & 0x7Fu) / 127.0f;
+            const float delay_param = static_cast<float>(cho.params[3] & 0x7Fu) / 127.0f;
+            const float base_ms = 2.0f + delay_param * 20.0f;
+            const float depth_ms = 0.2f + depth_param * 12.0f;
+            const float base_samples = base_ms * rate_hz / 1000.0f;
+            const float depth_samples = depth_ms * rate_hz / 1000.0f;
+            cs.cbc20 = depth_samples;
+            cs.cbc58 = depth_samples;
+            cs.cbedc = static_cast<int32_t>(base_samples);
+            cs.cbee0 = cs.cbedc + 1;
+            cs.cbef0 = static_cast<int32_t>(base_samples);
+            cs.cbef4 = cs.cbef0 + 1;
+        };
+        if (cho_type == 4 || cho_type == 5 || cho_type == 6 || cho_type == 0xD) {
+            apply_cho_params(chorus_21af4_);
+        } else {
+            apply_cho_params(chorus_21e4c_);
+        }
+    }
+    bool var_on = false;
+    bool var_simple_selected = false;
+    effects_.kernel_slice3 = nullptr;
+    effects_.kernel_context3 = nullptr;
+    const int var_msb = var.type_msb;
+    const bool var_simple_family =
+        (var_msb >= 0x01 && var_msb <= 0x0B) ||
+        (var_msb >= 0x14 && var_msb <= 0x16) ||
+        (var_msb >= 0x41 && var_msb <= 0x4E);
+    if (var_simple_family) {
+        if (!(var_msb == 0x4E && var.type_lsb == 0x40)) {
+            var_on = true;
+            var_simple_.type_msb = var.type_msb;
+            var_simple_.type_lsb = var.type_lsb;
+            for (size_t i = 0; i < var.params.size(); ++i) {
+                var_simple_.params[i] = static_cast<uint8_t>(var.params[i] & 0x7Fu);
+            }
+            var_simple_.sample_rate = params_.rate_hz;
+            effects_.kernel_slice3 = &render_variation_simple_kernel;
+            effects_.kernel_context3 = &var_simple_;
+            var_simple_selected = true;
+        }
+    } else {
+        switch (var_msb) {
+            case 0x0C: case 0x0D:
+                var_on = true;
+                effects_.kernel_slice3 = &kernel_22518;
+                effects_.kernel_context3 = &var_22518_;
+                break;
+            case 0x0E: case 0x0F: case 0x10: case 0x11:
+                var_on = true;
+                effects_.kernel_slice3 = &render_variation_2225c_kernel;
+                effects_.kernel_context3 = &var_2225c_;
+                break;
+            case 0x13:
+                var_on = true;
+                effects_.kernel_slice3 = &render_variation_220f8_kernel;
+                effects_.kernel_context3 = &var_220f8_;
+                break;
+            case 0x17:
+                var_on = true;
+                effects_.kernel_slice3 = &render_variation_2499c_kernel;
+                effects_.kernel_context3 = &var_2499c_;
+                break;
+            case 0x18:
+                var_on = true;
+                effects_.kernel_slice3 = &render_variation_24798_kernel;
+                effects_.kernel_context3 = &var_24798_;
+                break;
+            case 0x19:
+                var_on = true;
+                effects_.kernel_slice3 = &render_variation_24de3_kernel;
+                effects_.kernel_context3 = &var_24de3_;
+                break;
+            default:
+                break;
+        }
+    }
+    effects_.kernel_slice1 = rev_on ? &render_reverb_kernel : nullptr;
+    effects_.kernel_context = rev_on ? &reverb_ : nullptr;
+    // Reverb type families alter the decay character even with edit
+    // parameters left at their defaults. Type 0x01 (HALL1) keeps the exact
+    // ported default state.
+    if (rev_on && rev.type_msb != 0x01) {
+        float scale = 1.0f;
+        switch (rev.type_msb) {
+            case 0x02: scale = 0.70f; break;  // ROOM1-3
+            case 0x03: scale = 0.62f; break;  // STAGE1-2
+            case 0x04: scale = 0.80f; break;  // PLATE
+            case 0x10: scale = 0.55f; break;  // WHITE ROOM
+            case 0x11: scale = 1.20f; break;  // TUNNEL
+            case 0x13: scale = 1.10f; break;  // BASEMENT
+            default: scale = 1.0f; break;
+        }
+        if (scale != 1.0f) {
+            const float base = 0.982421875f;
+            reverb_.cbc74 = std::min(0.995f,
+                0.90f + (base - 0.90f) * scale);
+        }
+    }
+    // Apply reverb edit parameters when present; keep the exact ported
+    // default coefficients when the patch has not sent any reverb edit data.
+    bool rev_has_params = false;
+    for (uint16_t v : rev.params) {
+        if ((v & 0x7Fu) != 0) { rev_has_params = true; break; }
+    }
+    if (rev_on && rev_has_params) {
+        const float rt = static_cast<float>(rev.params[0] & 0x7Fu);
+        if (rt > 0.0f) {
+            const float norm = std::min(1.0f, rt / 69.0f);
+            reverb_.cbc74 = 0.90f + 0.090f * norm;
+            reverb_.cbc9c = 0.90f + 0.090f * norm;
+            reverb_.cbcd0 = 0.90f + 0.090f * norm;
+            reverb_.cbd00 = 0.90f + 0.090f * norm;
+        }
+        const float diffusion = static_cast<float>(rev.params[1] & 0x7Fu) / 10.0f;
+        if (diffusion > 0.0f) {
+            const float a = std::min(0.95f, 0.35f + 0.6f * diffusion);
+            reverb_.cbc5c = a;
+            reverb_.cbc60 = 1.0f - a;
+            reverb_.cbc98 = a;
+            reverb_.cbc9c = 1.0f - a;
+        }
+        const float init_delay = static_cast<float>(rev.params[2] & 0x7Fu);
+        if (init_delay > 0.0f) {
+            const int32_t adjust = static_cast<int32_t>(init_delay * 8.0f);
+            reverb_.cbed8 = 18850 - adjust;
+            reverb_.cbefc = 18427 - adjust;
+        }
+        const float wet_param = static_cast<float>(rev.params[9] & 0x7Fu) / 127.0f;
+        if (wet_param > 0.0f) {
+            effects_.slice1_to0_l *= wet_param;
+            effects_.slice1_to0_r *= wet_param;
+        }
+    }
+
+    // CBBA4 mask: bit0/1/2 disable slices; 0x10/0x20/0x40 mix to dry;
+    // 0x80/0x100/0x200 route each stage into the next effect slice.
+    uint32_t mask = 0x386u;
+    if (rev_on) {
+        mask &= ~1u;
+        mask &= ~0x10u;
+    } else {
+        mask |= 1u;
+    }
+    if (cho_on) {
+        mask &= ~(2u | 0x80u | 0x20u);
+    } else {
+        mask |= 2u;
+    }
+    if (var_on) {
+        mask &= ~(4u | 0x40u | 0x100u | 0x200u);
+    } else {
+        mask |= 4u;
+    }
+    effects_.disable_mask = mask;
+    xg_effects_[0].active = rev_on;
+    xg_effects_[1].active = cho_on;
+    xg_effects_[2].active = var_on;
+    // Return level 64 is unity for the default driver scaling. Scale the
+    // slice mix gains linearly around that point.
+    const float rev_scale = rev.return_level == 0 ? 0.0f
+        : static_cast<float>(rev.return_level) / 64.0f;
+    effects_.slice1_gain = -0.03125f * rev_scale * 4.0f;
+    const float cho_scale = cho.return_level == 0 ? 0.0f
+        : static_cast<float>(cho.return_level) / 64.0f;
+    effects_.slice2_l = -0.03125f * cho_scale * 4.0f;
+    effects_.slice2_r = -0.03125f * cho_scale * 4.0f;
+    const float var_scale = var.return_level == 0 ? 0.0f
+        : static_cast<float>(var.return_level) / 64.0f;
+    // The simple fallback effects use the same unit-space DSP as the
+    // ported kernels' normalized coefficients; compensate for the driver's
+    // 1/32 send scaling so their wet path remains audible at normal returns.
+    float var_makeup = 1.0f;
+    if (var_simple_selected) {
+        if (var_msb == 0x49 || var_msb == 0x4A || var_msb == 0x4B) {
+            var_makeup = 80.0f;
+        } else if (var_msb <= 0x0B || (var_msb >= 0x14 && var_msb <= 0x16)) {
+            var_makeup = 12.0f;
+        } else {
+            var_makeup = 8.0f;
+        }
+    }
+    effects_.slice3_l = -0.03125f * var_scale * var_makeup;
+    effects_.slice3_r = -0.03125f * var_scale * var_makeup;
+
+    // Return panning: 0 = hard left, 64 = center, 127 = hard right.
+    auto pan_gains = [](uint8_t pan, float& left, float& right) {
+        const float p = static_cast<float>(pan > 127 ? 127 : pan);
+        left = p <= 64.0f ? 1.0f : (127.0f - p) / 63.0f;
+        right = p >= 64.0f ? 1.0f : p / 64.0f;
+    };
+    float rev_pl = 1.0f, rev_pr = 1.0f;
+    pan_gains(rev.pan, rev_pl, rev_pr);
+    effects_.slice1_to0_l = rev_pl;
+    effects_.slice1_to0_r = rev_pr;
+    float cho_pl = 1.0f, cho_pr = 1.0f;
+    pan_gains(cho.pan, cho_pl, cho_pr);
+    effects_.slice2_to0_l = 0.35546875f * cho_pl;
+    effects_.slice2_to0_r = 0.35546875f * cho_pr;
+    float var_pl = 1.0f, var_pr = 1.0f;
+    pan_gains(var.pan, var_pl, var_pr);
+    effects_.slice3_to0_l = 0.70703125f * var_pl;
+    effects_.slice3_to0_r = 0.70703125f * var_pr;
+
+    // Effect-to-effect routing from Effect1 send levels.
+    const bool var_to_cho = var_on && cho_on && var.send_to_chorus != 0;
+    effects_.slice3_to2_l = var_to_cho
+        ? (static_cast<float>(var.send_to_chorus) / 127.0f) * 0.70703125f : 0.0f;
+    effects_.slice3_to2_r = effects_.slice3_to2_l;
+    if (!var_to_cho) mask |= 0x200u;
+    const bool var_to_rev = var_on && rev_on && var.send_to_reverb != 0;
+    effects_.slice3_to1_l = var_to_rev
+        ? (static_cast<float>(var.send_to_reverb) / 127.0f) * 0.70703125f : 0.0f;
+    effects_.slice3_to1_r = effects_.slice3_to1_l;
+    if (!var_to_rev) mask |= 0x100u;
+    const bool cho_to_rev = cho_on && rev_on && cho.send_to_reverb != 0;
+    effects_.slice2_to1_l = cho_to_rev
+        ? (static_cast<float>(cho.send_to_reverb) / 127.0f) * 0.70703125f : 0.0f;
+    effects_.slice2_to1_r = effects_.slice2_to1_l;
+    if (!cho_to_rev) mask |= 0x80u;
+    effects_.disable_mask = mask;
+}
+
+void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, size_t len) {
+    if (data == nullptr || len == 0) {
+        return;
+    }
+    const uint8_t hi = static_cast<uint8_t>((address >> 16) & 0x7Fu);
+    const uint8_t mid = static_cast<uint8_t>((address >> 8) & 0x7Fu);
+    const uint8_t lo = static_cast<uint8_t>(address & 0x7Fu);
+
+    if (hi == 0x00 && mid == 0x00) {
+        switch (lo) {
+            case 0x00: // Master Tune: 4 nibble-packed bytes, 0.1 cent units.
+                if (len >= 4) {
+                    const uint16_t raw = static_cast<uint16_t>(
+                        ((data[0] & 0x0Fu) << 12) |
+                        ((data[1] & 0x0Fu) << 8) |
+                        ((data[2] & 0x0Fu) << 4) |
+                        (data[3] & 0x0Fu));
+                    const int16_t signed_raw = static_cast<int16_t>(raw);
+                    master_tune_cents_ = clamp_val(signed_raw / 10, -102, 102);
+                    for (int ch = 0; ch < 16; ++ch) refresh_voice_pitch(ch);
+                }
+                break;
+            case 0x04: // Master Volume
+                master_volume_ = static_cast<uint8_t>(clamp7(data[0]));
+                break;
+            case 0x06: // Transpose
+                transpose_semitones_ = clamp_val(static_cast<int>(data[0]) - 64, -24, 24);
+                for (int ch = 0; ch < 16; ++ch) refresh_voice_pitch(ch);
+                break;
+            case 0x7D: // Drum Setup Reset
+                drum_setup_.fill(DrumSetupOverride{});
+                break;
+            case 0x7E: // XG System On
+                if ((data[0] & 0x7Fu) == 0) {
+                    all_notes_off();
+                    reset_all_parts();
+                    reset_xg_effects();
+                    update_effect_config();
+                }
+                break;
+            case 0x7F: // All Parameter Reset
+                all_notes_off();
+                reset_all_parts();
+                reset_xg_effects();
+                update_effect_config();
+                break;
+            default:
+                break;
+        }
+        return;
+    }
+
+    if (hi == 0x02 && mid == 0x01) {
+        bool effect_changed = false;
+        if (lo == 0x00 && len >= 2) {
+            xg_effects_[0].type_msb = data[0] & 0x7F;
+            xg_effects_[0].type_lsb = data[1] & 0x7F;
+            effect_changed = true;
+        } else if (lo >= 0x02 && lo <= 0x0B) {
+            xg_effects_[0].params[lo - 0x02] = data[0] & 0x7F;
+            effect_changed = true;
+        } else if (lo == 0x0C) {
+            xg_effects_[0].return_level = data[0] & 0x7F;
+        } else if (lo == 0x0D) {
+            xg_effects_[0].pan = data[0] & 0x7F;
+        } else if (lo >= 0x10 && lo <= 0x15) {
+            xg_effects_[0].params[10 + (lo - 0x10)] = data[0] & 0x7F;
+            effect_changed = true;
+        } else if (lo == 0x20 && len >= 2) {
+            xg_effects_[1].type_msb = data[0] & 0x7F;
+            xg_effects_[1].type_lsb = data[1] & 0x7F;
+            reset_effect_dsp();
+            effect_changed = true;
+        } else if (lo >= 0x22 && lo <= 0x2B) {
+            xg_effects_[1].params[lo - 0x22] = data[0] & 0x7F;
+            effect_changed = true;
+        } else if (lo == 0x2C) {
+            xg_effects_[1].return_level = data[0] & 0x7F;
+        } else if (lo == 0x2D) {
+            xg_effects_[1].pan = data[0] & 0x7F;
+        } else if (lo == 0x2E) {
+            xg_effects_[1].send_to_reverb = data[0] & 0x7F;
+        } else if (lo >= 0x30 && lo <= 0x35) {
+            xg_effects_[1].params[10 + (lo - 0x30)] = data[0] & 0x7F;
+            effect_changed = true;
+        } else if (lo == 0x40 && len >= 2) {
+            xg_effects_[2].type_msb = data[0] & 0x7F;
+            xg_effects_[2].type_lsb = data[1] & 0x7F;
+            // XG variation parameter defaults are type-dependent; use a
+            // neutral mid value until explicit parameters arrive.
+            xg_effects_[2].params.fill(64);
+            reset_effect_dsp();
+            effect_changed = true;
+        } else if (lo >= 0x42 && lo <= 0x55) {
+            const size_t index = (lo - 0x42) / 2;
+            if (index < 16) {
+                if (((lo - 0x42) & 1u) == 0) {
+                    const uint16_t msb = static_cast<uint16_t>(data[0] & 0x7Fu);
+                    const uint16_t lsb = len >= 2
+                        ? static_cast<uint16_t>(data[1] & 0x7Fu)
+                        : static_cast<uint16_t>(xg_effects_[2].params[index] & 0x7Fu);
+                    xg_effects_[2].params[index] =
+                        static_cast<uint16_t>((msb << 7) | lsb);
+                } else {
+                    xg_effects_[2].params[index] =
+                        static_cast<uint16_t>((xg_effects_[2].params[index] & 0x3F80u) |
+                                              (data[0] & 0x7Fu));
+                }
+                effect_changed = true;
+            }
+        } else if (lo == 0x56) {
+            xg_effects_[2].return_level = data[0] & 0x7F;
+        } else if (lo == 0x57) {
+            xg_effects_[2].pan = data[0] & 0x7F;
+        } else if (lo == 0x58) {
+            xg_effects_[2].send_to_reverb = data[0] & 0x7F;
+        } else if (lo == 0x59) {
+            xg_effects_[2].send_to_chorus = data[0] & 0x7F;
+        } else if (lo == 0x5A) {
+            xg_effects_[2].connection = data[0] & 0x7F;
+        } else if (lo == 0x5B) {
+            xg_effects_[2].part = data[0] & 0x7F;
+        } else if (lo >= 0x5C && lo <= 0x60) {
+            xg_effects_[2].control_depth[lo - 0x5C] =
+                static_cast<int8_t>(static_cast<int>(data[0] & 0x7F) - 64);
+        } else if (lo >= 0x70 && lo <= 0x75) {
+            xg_effects_[2].params[10 + (lo - 0x70)] = data[0] & 0x7F;
+            effect_changed = true;
+        }
+        if (effect_changed) {
+            update_effect_config();
+        }
+        return;
+    }
+
+    if (hi == 0x08) {
+        const size_t channel = static_cast<size_t>(mid & 0x0F);
+        PartState& p = parts_[channel];
+        size_t pos = 0;
+        while (pos < len) {
+            const int low = static_cast<int>(lo) + static_cast<int>(pos);
+            const uint8_t value = data[pos] & 0x7F;
+            if (low < static_cast<int>(p.xg_raw.size())) {
+                p.xg_raw[static_cast<size_t>(low)] = value;
+            }
+            switch (low) {
+                case 0x00: p.element_reserve = value; break;
+                case 0x01: p.bank_msb = value; break;
+                case 0x02: p.bank_lsb = value; break;
+                case 0x03:
+                    p.program = static_cast<uint8_t>(value & 0x7F);
+                    p.sysex_program_locked = true;
+                    break;
+                case 0x04: p.rcv_channel = value; break;
+                case 0x05: p.mono_poly = value; break;
+                case 0x06: p.key_assign = value; break;
+                case 0x07: p.part_mode = value; break;
+                case 0x08: p.note_shift = static_cast<int8_t>(static_cast<int>(value) - 64); break;
+                case 0x09:
+                    if (pos + 1 < len) {
+                        const uint8_t b2 = data[pos + 1] & 0x7F;
+                        const int raw = ((value & 0x0F) << 4) | (b2 & 0x0F);
+                        p.detune = static_cast<int16_t>(raw >= 128 ? raw - 256 : raw);
+                        ++pos;
+                    }
+                    break;
+                case 0x0B: p.volume = value; break;
+                case 0x0C: p.velocity_sense_depth = value; break;
+                case 0x0D: p.velocity_sense_offset = value; break;
+                case 0x0E: p.pan = value; break;
+                case 0x0F: p.note_limit_low = value; break;
+                case 0x10: p.note_limit_high = value; break;
+                case 0x11: p.dry_level = value; break;
+                case 0x12: p.chorus_send = value; break;
+                case 0x13: p.reverb_send = value; break;
+                case 0x14: p.variation_send = value; break;
+                case 0x15: p.vibrato_rate = value; break;
+                case 0x16: p.vibrato_depth = value; break;
+                case 0x17: p.vibrato_delay = value; break;
+                case 0x18: p.brightness = value; break;
+                case 0x19: p.resonance = value; break;
+                case 0x1A: p.attack_time = value; break;
+                case 0x1B: p.decay_time = value; break;
+                case 0x1C: p.release_time = value; break;
+                case 0x23:
+                    p.pitch_bend_range = static_cast<uint8_t>(
+                        clamp_val(static_cast<int>(value) - 64, 0, 24));
+                    break;
+                case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46:
+                case 0x47: case 0x48: case 0x49: case 0x4A: case 0x4B: case 0x4C:
+                    p.scale_tuning[static_cast<size_t>(low - 0x41)] =
+                        static_cast<int8_t>(clamp_val(static_cast<int>(value) - 64, -64, 63));
+                    break;
+                case 0x67: p.portamento = value >= 64 ? 1 : 0; break;
+                case 0x68: p.portamento_time = value; break;
+                case 0x6D: p.velocity_limit_low = value; break;
+                case 0x6E: p.velocity_limit_high = value; break;
+                default: break;
+            }
+            ++pos;
+        }
+        // Apply live changes to active voices where the parameter is continuous.
+        if (lo >= 0x0B && lo <= 0x14) {
+            refresh_voice_gain(static_cast<int>(channel));
+            refresh_voice_pan(static_cast<int>(channel));
+            refresh_voice_sends(static_cast<int>(channel));
+        }
+        if (lo >= 0x18 && lo <= 0x19) refresh_voice_filter(static_cast<int>(channel));
+        if (lo == 0x1C) {
+            // release time is sampled at note-off in the original engine
+        }
+        return;
+    }
+
+    if (hi == 0x30 || hi == 0x31) {
+        const int note = mid & 0x7F;
+        if (note < 0 || note > 127) return;
+        DrumSetupOverride& d = drum_setup_[static_cast<size_t>(note)];
+        const uint8_t value = data[0] & 0x7F;
+        switch (lo) {
+            case 0x00: d.pitch_coarse = value; d.mask |= 1u << 4; break;
+            case 0x01: d.pitch_fine = value; d.mask |= 1u << 5; break;
+            case 0x02: d.level = value; d.mask |= 1u << 6; break;
+            case 0x03: d.alt_group = value; d.mask |= 1u << 13; break;
+            case 0x04: d.pan = value; d.mask |= 1u << 7; break;
+            case 0x05: d.reverb_send = value; d.mask |= 1u << 8; break;
+            case 0x06: d.chorus_send = value; d.mask |= 1u << 9; break;
+            case 0x07: d.variation_send = value; d.mask |= 1u << 10; break;
+            case 0x08: d.key_assign = value & 1; d.mask |= 1u << 14; break;
+            case 0x09: d.rcv_note_off = value & 1; d.mask |= 1u << 11; break;
+            case 0x0A: d.rcv_note_on = value & 1; d.mask |= 1u << 12; break;
+            case 0x0B: d.cutoff = value; d.mask |= 1u << 0; break;
+            case 0x0C: d.resonance = value; d.mask |= 1u << 1; break;
+            case 0x0D: d.attack = value; d.mask |= 1u << 2; break;
+            case 0x0E: d.decay = value; d.mask |= 1u << 3; break;
+            case 0x0F: d.decay2 = value; d.mask |= 1u << 15; break;
+            default: break;
+        }
+        return;
+    }
+}
+
+void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, size_t len) {
+    if (data == nullptr || len == 0) return;
+    const uint8_t hi = static_cast<uint8_t>((address >> 16) & 0x7Fu);
+    const uint8_t mid = static_cast<uint8_t>((address >> 8) & 0x7Fu);
+    const uint8_t lo = static_cast<uint8_t>(address & 0x7Fu);
+    if (hi == 0x40 && mid == 0x00) {
+        switch (lo) {
+            case 0x04: master_volume_ = static_cast<uint8_t>(clamp7(data[0])); return;
+            default: return;
+        }
+    }
+    if (hi == 0x40 && mid == 0x01) {
+        switch (lo) {
+            case 0x30: // Reverb macro (0=off, 1..7 = room/hall/plate/delay)
+                xg_effects_[0].type_msb = data[0] == 0 ? 0 : static_cast<uint8_t>(data[0]);
+                xg_effects_[0].type_lsb = 0;
+                reset_effect_dsp();
+                update_effect_config();
+                break;
+            case 0x33: xg_effects_[0].return_level = data[0] & 0x7F; update_effect_config(); break;
+            case 0x34: xg_effects_[0].params[0] = data[0] & 0x7F; update_effect_config(); break;
+            case 0x38: // Chorus macro
+                xg_effects_[1].type_msb = data[0] == 0 ? 0 : 0x41;
+                xg_effects_[1].type_lsb = 0;
+                reset_effect_dsp();
+                update_effect_config();
+                break;
+            case 0x3A: xg_effects_[1].return_level = data[0] & 0x7F; update_effect_config(); break;
+            case 0x3B: xg_effects_[1].params[0] = data[0] & 0x7F; update_effect_config(); break;
+            case 0x3C: xg_effects_[1].params[1] = data[0] & 0x7F; update_effect_config(); break;
+            case 0x3D: xg_effects_[1].params[2] = data[0] & 0x7F; update_effect_config(); break;
+            case 0x3E: xg_effects_[1].params[3] = data[0] & 0x7F; update_effect_config(); break;
+            case 0x3F: xg_effects_[1].send_to_reverb = data[0] & 0x7F; break;
+            default: break;
+        }
+    }
+}
+
+void NativeEngine::active_sensing() {
+    active_sensing_seen_ = true;
+    active_sensing_frame_ = render_frame_;
+}
+
+void NativeEngine::sysex(const std::vector<uint8_t>& bytes) {
+    if (bytes.size() < 3 || bytes[0] != 0xF0) {
+        return;
+    }
+    const SysExInfo info = classify_sysex(bytes);
+    switch (info.kind) {
+        case SysExKind::GmReset:
+            all_notes_off();
+            voice_mode_ = 1;
+            reset_all_parts();
+            for (auto& part : parts_) {
+                part.xg_raw[0x40] = 0;  // GM: Bank Select receive disabled
+            }
+            reset_xg_effects();
+            update_effect_config();
+            break;
+        case SysExKind::Gm2Reset:
+            all_notes_off();
+            voice_mode_ = 1;
+            reset_all_parts();
+            reset_xg_effects();
+            update_effect_config();
+            break;
+        case SysExKind::GsReset:
+            all_notes_off();
+            voice_mode_ = 0;  // GS / TG300B bank/index path
+            reset_all_parts();
+            reset_xg_effects();
+            update_effect_config();
+            break;
+        case SysExKind::XgReset:
+            all_notes_off();
+            voice_mode_ = 1;
+            reset_all_parts();
+            reset_xg_effects();
+            update_effect_config();
+            break;
+        case SysExKind::MasterVolume:
+            if (bytes.size() >= 7) {
+                const int value = ((bytes[6] & 0x7F) << 7) | (bytes[5] & 0x7F);
+                master_volume_ = static_cast<uint8_t>(clamp7((value * 127 + 8191) / 16383));
+            }
+            break;
+        case SysExKind::MasterTuning:
+            if (info.payload.size() >= 2) {
+                const size_t n = info.payload.size();
+                const size_t base = n >= 3 ? n - 3 : 0;
+                const int raw = ((info.payload[base] & 0x7F) << 7) |
+                                (info.payload[base + 1] & 0x7F);
+                master_tune_cents_ = clamp_val((raw - 8192) * 100 / 8192, -102, 102);
+                for (int ch = 0; ch < 16; ++ch) refresh_voice_pitch(ch);
+            }
+            break;
+        case SysExKind::XgParameter:
+            if (info.has_address) {
+                apply_xg_parameter(info.address, info.payload.data(),
+                                   info.payload.size());
+            }
+            break;
+        case SysExKind::GsParameter:
+            if (info.has_address) {
+                apply_gs_parameter(info.address, info.payload.data(),
+                                   info.payload.size());
+            }
+            break;
+        case SysExKind::XgBulkDump: {
+            if (!info.has_address || info.payload.empty()) {
+                break;
+            }
+            const uint32_t base = info.address;
+            const uint8_t hi = static_cast<uint8_t>((base >> 16) & 0x7Fu);
+            const uint8_t mid = static_cast<uint8_t>((base >> 8) & 0x7Fu);
+            const uint8_t lo = static_cast<uint8_t>(base & 0x7Fu);
+            const uint8_t* data = info.payload.data();
+            const size_t len = info.payload.size();
+            if (hi == 0x08) {
+                // Multi Part bulk data is a contiguous stream of 0x70-byte
+                // part records. Feed one part record at a time so detune and
+                // other multi-byte parameters stay aligned.
+                size_t off = 0;
+                int part = mid & 0x0F;
+                while (off < len && part < 16) {
+                    size_t chunk = 0x70;
+                    if (off == 0 && lo != 0) {
+                        chunk = 0x70 - lo;
+                    }
+                    if (chunk > len - off) chunk = len - off;
+                    const uint32_t addr =
+                        (static_cast<uint32_t>(0x08) << 16) |
+                        (static_cast<uint32_t>(part) << 8) |
+                        (off == 0 ? lo : 0);
+                    apply_xg_parameter(addr, data + off, chunk);
+                    off += chunk;
+                    ++part;
+                }
+                break;
+            }
+            if (hi == 0x02 && mid == 0x01) {
+                size_t off = 0;
+                while (off < len) {
+                    const uint32_t addr = base + static_cast<uint32_t>(off);
+                    const uint8_t low = static_cast<uint8_t>(addr & 0x7Fu);
+                    size_t step = 1;
+                    if (low == 0x00 || low == 0x20 || low == 0x40) {
+                        step = 2;
+                    } else if (low >= 0x42 && low <= 0x55 &&
+                               ((low - 0x42) & 1u) == 0) {
+                        step = 2;
+                    }
+                    if (step > len - off) step = len - off;
+                    apply_xg_parameter(addr, data + off, step);
+                    off += step;
+                }
+                break;
+            }
+            if (hi == 0x00 && mid == 0x00) {
+                size_t off = 0;
+                while (off < len) {
+                    const uint32_t addr = base + static_cast<uint32_t>(off);
+                    const uint8_t low = static_cast<uint8_t>(addr & 0x7Fu);
+                    const size_t step = (low == 0x00) ? 4 : 1;
+                    const size_t n = step > len - off ? len - off : step;
+                    apply_xg_parameter(addr, data + off, n);
+                    off += n;
+                }
+                break;
+            }
+            // Drum setup and everything else: byte-addressed parameters.
+            for (size_t off = 0; off < len; ++off) {
+                const uint32_t addr = base + static_cast<uint32_t>(off);
+                const uint8_t b = data[off];
+                apply_xg_parameter(addr, &b, 1);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
 void NativeEngine::configure(const ParamTables& param_tables,
                              const StaticTables& render_tables,
                              const std::vector<uint8_t>& wave,
@@ -722,6 +1660,20 @@ void NativeEngine::configure(const ParamTables& param_tables,
     voice_held_sostenuto_.fill(0);
     voice_sostenuto_captured_.fill(0);
     voice_base_pitch_cents_.fill(0);
+    voice_element_.fill(nullptr);
+    voice_drum_desc_.fill(nullptr);
+    voice_velocity_.fill(0);
+    voice_sound117_.fill(0);
+    voice_sound118_.fill(0);
+    voice_is_drum_.fill(0);
+    voice_alt_group_.fill(0);
+    voice_attack_time_.fill(64);
+    voice_decay_time_.fill(64);
+    part_last_note_.fill(-1);
+    voice_porta_cents_.fill(0.0f);
+    voice_porta_remaining_.fill(0.0f);
+    voice_porta_rate_.fill(0.0f);
+    voice_lfo_phase_.fill(0.0f);
     reset_all_parts();
     reset_all_voices(params_);
 
@@ -736,6 +1688,8 @@ void NativeEngine::configure(const ParamTables& param_tables,
     env_.output = nullptr;
 
     reverb_buffer_.assign(0x8000, 0.0f);
+    chorus_delay_.assign(0x2000, 0.0f);
+    variation_delay_.assign(0x8000, 0.0f);
     init_default_reverb_state(reverb_);
     reverb_.buffer = reverb_buffer_.data();
 
@@ -761,6 +1715,8 @@ void NativeEngine::configure(const ParamTables& param_tables,
     }
     out_state_[0] = 0.0f;
     out_state_[1] = 0.0f;
+    reset_xg_effects();
+    update_effect_config();
 }
 
 void NativeEngine::reset_voices() {
@@ -772,6 +1728,20 @@ void NativeEngine::reset_voices() {
     voice_held_sostenuto_.fill(0);
     voice_sostenuto_captured_.fill(0);
     voice_base_pitch_cents_.fill(0);
+    voice_element_.fill(nullptr);
+    voice_drum_desc_.fill(nullptr);
+    voice_velocity_.fill(0);
+    voice_sound117_.fill(0);
+    voice_sound118_.fill(0);
+    voice_is_drum_.fill(0);
+    voice_alt_group_.fill(0);
+    voice_attack_time_.fill(64);
+    voice_decay_time_.fill(64);
+    part_last_note_.fill(-1);
+    voice_porta_cents_.fill(0.0f);
+    voice_porta_remaining_.fill(0.0f);
+    voice_porta_rate_.fill(0.0f);
+    voice_lfo_phase_.fill(0.0f);
 }
 
 void NativeEngine::set_sample_rate(int rate_hz) {
@@ -797,6 +1767,12 @@ void NativeEngine::deactivate_index(int index) {
     voice_held_sustain_[static_cast<size_t>(index)] = 0;
     voice_held_sostenuto_[static_cast<size_t>(index)] = 0;
     voice_sostenuto_captured_[static_cast<size_t>(index)] = 0;
+    voice_element_[static_cast<size_t>(index)] = nullptr;
+    voice_drum_desc_[static_cast<size_t>(index)] = nullptr;
+    voice_velocity_[static_cast<size_t>(index)] = 0;
+    voice_is_drum_[static_cast<size_t>(index)] = 0;
+    voice_porta_remaining_[static_cast<size_t>(index)] = 0.0f;
+    voice_lfo_phase_[static_cast<size_t>(index)] = 0.0f;
 }
 
 void NativeEngine::release_voice(int index, int channel) {
@@ -874,10 +1850,20 @@ void NativeEngine::all_sound_off(int channel) {
 }
 
 void NativeEngine::reset_all_parts() {
-    for (auto& p : parts_) {
+    for (size_t ch = 0; ch < parts_.size(); ++ch) {
+        PartState& p = parts_[ch];
         p.reset_xg();
+        p.rcv_channel = static_cast<uint8_t>(ch & 0x0F);
+        p.element_reserve = 2;
+    }
+    // XG default for part 10 (channel 9): drum part, drum kit bank, reserve 0.
+    if (parts_.size() > 9) {
+        parts_[9].part_mode = 2;
+        parts_[9].bank_msb = 0x7F;
+        parts_[9].element_reserve = 0;
     }
     drum_setup_.fill(DrumSetupOverride{});
+    part_last_note_.fill(-1);
 }
 
 void NativeEngine::reset_controllers() {
@@ -907,7 +1893,10 @@ void NativeEngine::reset_controllers(int channel) {
 }
 
 void NativeEngine::refresh_voice_pitch(int channel) {
-    const int offset = part_pitch_offset_cents(parts_[static_cast<size_t>(channel)]);
+    const PartState& rp = parts_[static_cast<size_t>(channel)];
+    const int offset = part_pitch_offset_cents(rp) +
+                       static_cast<int>(rp.note_shift) * 100 +
+                       transpose_semitones_ * 100 + master_tune_cents_;
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] != channel) {
             continue;
@@ -916,10 +1905,169 @@ void NativeEngine::refresh_voice_pitch(int channel) {
         if (voice == nullptr) {
             continue;
         }
+        const int note_i = voice_note_[static_cast<size_t>(i)];
+        const int at_cents = part_aftertouch_pitch_cents(rp, note_i);
         const uint16_t word = pitch_word_from_cents(
-            static_cast<int>(voice_base_pitch_cents_[static_cast<size_t>(i)]) + offset);
+            static_cast<int>(voice_base_pitch_cents_[static_cast<size_t>(i)]) +
+            offset + at_cents);
         put_u32(*voice, 340, word);
         put_u32(*voice, 60, pitch_rate_from_word(word, params_.rate_hz));
+    }
+}
+
+
+void NativeEngine::refresh_voice_gain(int channel) {
+    if (channel < 0 || channel >= 16) return;
+    const PartState& part = parts_[static_cast<size_t>(channel)];
+    for (int i = 0; i < 512; ++i) {
+        if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
+        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
+        if (voice == nullptr) continue;
+        PartState level_part = part;
+        const int note = voice_note_[static_cast<size_t>(i)];
+        if (voice_is_drum_[static_cast<size_t>(i)] != 0 && note >= 0) {
+            const DrumSetupOverride& d = drum_setup_[static_cast<size_t>(note)];
+            if ((d.mask & (1u << 6)) != 0) {
+                level_part.volume = d.level;
+                level_part.expression = 127;
+                level_part.soft_pedal = 0;
+            }
+        }
+        const uint32_t gain = part_gain_index(
+            level_part, voice_sound117_[static_cast<size_t>(i)],
+            voice_sound118_[static_cast<size_t>(i)],
+            part_aftertouch_amp_atten(part, note));
+        put_u32(*voice, 76, gain);
+        put_u32(*voice, 244, gain);
+    }
+}
+
+void NativeEngine::refresh_voice_filter(int channel) {
+    if (channel < 0 || channel >= 16) return;
+    const PartState& part = parts_[static_cast<size_t>(channel)];
+    for (int i = 0; i < 512; ++i) {
+        if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
+        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
+        if (voice == nullptr || voice_is_drum_[static_cast<size_t>(i)] != 0) continue;
+        const uint8_t* elem = voice_element_[static_cast<size_t>(i)];
+        if (elem == nullptr || params_.tables == nullptr) continue;
+        const int note = voice_note_[static_cast<size_t>(i)];
+        if (note < 0) continue;
+        const MelodicFilter filter = compute_melodic_filter(
+            elem, part, note, voice_velocity_[static_cast<size_t>(i)],
+            *params_.tables);
+        put_u32(*voice, 72, filter.cutoff_field);
+        put_u32(*voice, 124, filter.coefficient_bits);
+        uint32_t vf = get_u32(*voice, 24);
+        if (filter.filter_type == 4) vf |= 0x4000u;
+        else vf &= ~0x4000u;
+        put_u32(*voice, 24, vf);
+    }
+}
+
+void NativeEngine::refresh_voice_envelope(int channel) {
+    if (channel < 0 || channel >= 16) return;
+    const PartState& part = parts_[static_cast<size_t>(channel)];
+    for (int i = 0; i < 512; ++i) {
+        if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
+        if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+             (1u << (i & 31))) == 0) continue;
+        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
+        if (voice == nullptr) continue;
+        const int old_a = voice_attack_time_[static_cast<size_t>(i)];
+        const int new_a = part.attack_time;
+        if (old_a != new_a) {
+            const float ratio = std::pow(2.0f, -static_cast<float>(new_a - old_a) / 64.0f);
+            put_u32(*voice, 268, static_cast<uint32_t>(get_u32(*voice, 268) * ratio));
+            put_u32(*voice, 288, static_cast<uint32_t>(get_u32(*voice, 288) * ratio));
+            voice_attack_time_[static_cast<size_t>(i)] = static_cast<uint8_t>(new_a);
+        }
+        const int old_d = voice_decay_time_[static_cast<size_t>(i)];
+        const int new_d = part.decay_time;
+        if (old_d != new_d) {
+            const float ratio = std::pow(2.0f, -static_cast<float>(new_d - old_d) / 64.0f);
+            put_u32(*voice, 288, static_cast<uint32_t>(get_u32(*voice, 288) * ratio));
+            voice_decay_time_[static_cast<size_t>(i)] = static_cast<uint8_t>(new_d);
+        }
+    }
+}
+
+void NativeEngine::refresh_voice_pan(int channel) {
+    if (channel < 0 || channel >= 16) return;
+    const PartState& part = parts_[static_cast<size_t>(channel)];
+    for (int i = 0; i < 512; ++i) {
+        if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
+        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
+        if (voice == nullptr) continue;
+        uint32_t left = 64, right = 64;
+        int pan = part.pan;
+        const int note = voice_note_[static_cast<size_t>(i)];
+        const DrumSetupOverride* d =
+            (voice_is_drum_[static_cast<size_t>(i)] != 0 && note >= 0)
+                ? &drum_setup_[static_cast<size_t>(note)] : nullptr;
+        if (d != nullptr && (d->mask & (1u << 7)) != 0) {
+            pan = d->pan;
+            part_pan_levels(pan, nullptr, left, right);
+        } else {
+            const uint8_t* elem = voice_element_[static_cast<size_t>(i)];
+            part_pan_levels(pan, elem, left, right);
+            const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
+            if (voice_is_drum_[static_cast<size_t>(i)] != 0 && desc != nullptr &&
+                (d == nullptr || d->mask == 0)) {
+                const int dp = desc[4];
+                if (dp != 0) {
+                    int l = kDrumPanOffset[dp & 0x7F] + kPanNibble[pan];
+                    int r = kDrumPanOffset[127 - (dp & 0x7F)] + kPanNibble[127 - pan];
+                    if (l > 15) l = 15;
+                    if (r > 15) r = 15;
+                    left = 32u * static_cast<uint32_t>(l);
+                    right = 32u * static_cast<uint32_t>(r);
+                }
+            }
+        }
+        put_u32(*voice, 80, left);
+        put_u32(*voice, 84, right);
+        put_u32(*voice, 248, left);
+        put_u32(*voice, 252, right);
+    }
+}
+
+void NativeEngine::refresh_voice_sends(int channel) {
+    if (channel < 0 || channel >= 16) return;
+    const PartState& part = parts_[static_cast<size_t>(channel)];
+    for (int i = 0; i < 512; ++i) {
+        if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
+        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
+        if (voice == nullptr) continue;
+        uint8_t rev = part.reverb_send;
+        uint8_t cho = part.chorus_send;
+        uint8_t var = part.variation_send;
+        const int note = voice_note_[static_cast<size_t>(i)];
+        const DrumSetupOverride* d =
+            (voice_is_drum_[static_cast<size_t>(i)] != 0 && note >= 0)
+                ? &drum_setup_[static_cast<size_t>(note)] : nullptr;
+        if (d != nullptr && d->mask != 0) {
+            if ((d->mask & (1u << 8)) != 0) rev = d->reverb_send;
+            if ((d->mask & (1u << 9)) != 0) cho = d->chorus_send;
+            if ((d->mask & (1u << 10)) != 0) var = d->variation_send;
+        } else {
+            const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
+            if (voice_is_drum_[static_cast<size_t>(i)] != 0 && desc != nullptr) {
+                rev = static_cast<uint8_t>((static_cast<int>(part.reverb_send) * desc[5]) >> 7);
+                cho = static_cast<uint8_t>((static_cast<int>(part.chorus_send) * desc[6]) >> 7);
+                var = static_cast<uint8_t>((static_cast<int>(part.variation_send) * desc[7]) >> 7);
+            }
+        }
+        if (xg_effects_[2].connection == 0) {
+            var = (xg_effects_[2].part == 127 ||
+                   static_cast<int>(xg_effects_[2].part) != channel) ? 0 : 127;
+        }
+        put_u32(*voice, 104, static_cast<uint32_t>(kSendLevel[rev & 0x7F]) * 8u);
+        const uint32_t cho_index = voice_is_drum_[static_cast<size_t>(i)] != 0
+            ? static_cast<uint32_t>(cho & 0x7F)
+            : static_cast<uint32_t>((cho >> 1) & 0x7F);
+        put_u32(*voice, 112, static_cast<uint32_t>(kSendLevel[cho_index]) * 8u);
+        put_u32(*voice, 116, static_cast<uint32_t>(kSendLevel[var & 0x7F]) * 8u);
     }
 }
 
@@ -959,20 +2107,55 @@ void NativeEngine::control_change(int channel, int cc, int value) {
     const uint8_t v = static_cast<uint8_t>(
         value < 0 ? 0 : (value > 127 ? 127 : value));
     PartState& p = parts_[static_cast<size_t>(channel)];
+    const uint8_t old_decay_time = p.decay_time;
+    if (p.xg_raw[0x33] == 0) {
+        return; // Rcv CONTROL CHANGE off
+    }
+    if ((cc == 0 || cc == 32) && p.xg_raw[0x40] == 0) return;
+    if (cc == 1 && p.xg_raw[0x38] == 0) return;
+    if (cc == 7 && p.xg_raw[0x39] == 0) return;
+    if (cc == 10 && p.xg_raw[0x3A] == 0) return;
+    if (cc == 11 && p.xg_raw[0x3B] == 0) return;
+    if (cc == 64 && p.xg_raw[0x3C] == 0) return;
+    if (cc == 65 && p.xg_raw[0x3D] == 0) return;
+    if (cc == 66 && p.xg_raw[0x3E] == 0) return;
+    if (cc == 67 && p.xg_raw[0x3F] == 0) return;
+    if ((cc == 100 || cc == 101) && p.xg_raw[0x36] == 0) return;
+    if ((cc == 98 || cc == 99) && p.xg_raw[0x37] == 0) return;
     p.apply_cc(static_cast<uint8_t>(cc), v);
     switch (cc) {
         case 6:
         case 38:
         case 96:
         case 97:
+            if (p.nrpn_msb == 1 && p.nrpn_lsb == 0x64 &&
+                p.decay_time != old_decay_time) {
+                const int delta = static_cast<int>(p.decay_time) -
+                                  static_cast<int>(old_decay_time);
+                const float factor = std::pow(2.0f, -static_cast<float>(delta) / 64.0f);
+                for (int i = 0; i < 512; ++i) {
+                    if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
+                    VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
+                    if (voice == nullptr) continue;
+                    uint32_t r268 = static_cast<uint32_t>(get_u32(*voice, 268) * factor);
+                    uint32_t r288 = static_cast<uint32_t>(get_u32(*voice, 288) * factor);
+                    if (r268 > 0x2A000000u) r268 = 0x2A000000u;
+                    if (r288 > 0x2A000000u) r288 = 0x2A000000u;
+                    put_u32(*voice, 268, r268);
+                    put_u32(*voice, 288, r288);
+                }
+            }
             apply_rpn_nrpn(channel);
             break;
         case 7:
         case 11:
         case 67:
         case 10:
-            // DB50XG stores these in part state and applies them when the
-            // next note is started; active voices keep their current fields.
+        case 71:
+        case 74:
+        case 73:
+        case 75:
+            refresh_voice_envelope(channel);
             break;
         case 64:
             if (v < 64) {
@@ -1013,7 +2196,7 @@ void NativeEngine::control_change(int channel, int cc, int value) {
         case 91:
         case 93:
         case 94:
-            // Applied to the next note's voice template, matching sub_36F41.
+            // Applied to the next note's voice template (sub_36F41).
             break;
         case 120:
             all_sound_off(channel);
@@ -1027,8 +2210,12 @@ void NativeEngine::control_change(int channel, int cc, int value) {
             all_notes_off(channel);
             break;
         case 126:
+            p.mono_poly = 0;
+            all_notes_off(channel);
+            break;
         case 127:
-            all_sound_off(channel);
+            p.mono_poly = 1;
+            all_notes_off(channel);
             break;
         default:
             break;
@@ -1039,14 +2226,24 @@ void NativeEngine::program_change(int channel, int program) {
     if (channel < 0 || channel >= 16) {
         return;
     }
-    parts_[static_cast<size_t>(channel)].apply_program(
+    PartState& p = parts_[static_cast<size_t>(channel)];
+    if (p.xg_raw[0x32] == 0) return;
+    if ((p.xg_raw[0x40] == 0)) {
+        p.bank_msb = 0;
+        p.bank_lsb = 0;
+    }
+    p.apply_program(
         static_cast<uint8_t>(program < 0 ? 0 : (program > 127 ? 127 : program)));
+    if (p.part_mode != 0) {
+        drum_setup_.fill(DrumSetupOverride{});
+    }
 }
 
 void NativeEngine::pitch_bend(int channel, int lsb, int msb) {
     if (channel < 0 || channel >= 16) {
         return;
     }
+    if (parts_[static_cast<size_t>(channel)].xg_raw[0x30] == 0) return;
     parts_[static_cast<size_t>(channel)].apply_pitch_bend(
         static_cast<uint8_t>(lsb), static_cast<uint8_t>(msb));
     refresh_voice_pitch(channel);
@@ -1056,16 +2253,24 @@ void NativeEngine::channel_pressure(int channel, int value) {
     if (channel < 0 || channel >= 16) {
         return;
     }
+    if (parts_[static_cast<size_t>(channel)].xg_raw[0x31] == 0) return;
     parts_[static_cast<size_t>(channel)].channel_pressure =
         static_cast<uint8_t>(value < 0 ? 0 : (value > 127 ? 127 : value));
+    refresh_voice_pitch(channel);
+    refresh_voice_gain(channel);
+    refresh_voice_filter(channel);
 }
 
 void NativeEngine::poly_aftertouch(int channel, int note, int value) {
     if (channel < 0 || channel >= 16 || note < 0 || note > 127) {
         return;
     }
+    if (parts_[static_cast<size_t>(channel)].xg_raw[0x34] == 0) return;
     parts_[static_cast<size_t>(channel)].poly_pressure[static_cast<size_t>(note)] =
         static_cast<uint8_t>(value < 0 ? 0 : (value > 127 ? 127 : value));
+    refresh_voice_pitch(channel);
+    refresh_voice_gain(channel);
+    refresh_voice_filter(channel);
 }
 
 int NativeEngine::release_time(int channel) const {
@@ -1093,37 +2298,58 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
         return false;
     }
     PartState& part = parts_[static_cast<size_t>(channel)];
-    part.bank_msb = static_cast<uint8_t>(bank_msb & 0x7F);
-    part.bank_lsb = static_cast<uint8_t>(bank_lsb & 0x7F);
-    part.program = static_cast<uint8_t>(program & 0x7F);
-    const bool is_drum = (channel == 9);
+    if (part.xg_raw[0x35] == 0) {
+        return false; // Rcv NOTE MESSAGE off
+    }
+    if (!part.sysex_program_locked) {
+        if (part.xg_raw[0x40] == 0) {
+            // GM mode disables Bank Select; always use bank 0.
+            bank_msb = 0;
+            bank_lsb = 0;
+        }
+        part.bank_msb = static_cast<uint8_t>(bank_msb & 0x7F);
+        part.bank_lsb = static_cast<uint8_t>(bank_lsb & 0x7F);
+        part.program = static_cast<uint8_t>(program & 0x7F);
+    }
+    if (note < static_cast<int>(part.note_limit_low) ||
+        note > static_cast<int>(part.note_limit_high) ||
+        velocity < static_cast<int>(part.velocity_limit_low) ||
+        velocity > static_cast<int>(part.velocity_limit_high)) {
+        return false;
+    }
+    const bool is_drum = part.part_mode != 0;
     SampleRecord drum_record{};
     int drum_pitch_cents = 0;
     int drum_release_base = 0;
     const DrumSetupOverride* drum_override = nullptr;
+    const uint8_t* drum_descriptor = nullptr;
     PreVoiceInfo pre_info{};
     std::array<const uint8_t*, 2> elements{};
     std::array<const SampleRecord*, 2> records{};
     int element_count = 0;
     if (is_drum) {
-        if (!drum_lookup(*metadata_, program, note, drum_record,
-                         drum_pitch_cents, drum_release_base)) {
+        if (!drum_lookup(*metadata_, part.program, note, drum_record,
+                         drum_pitch_cents, drum_release_base, &drum_descriptor,
+                         voice_mode_)) {
             return false;
         }
         if (note >= 0 && note < 128) {
             drum_override = &drum_setup_[static_cast<size_t>(note)];
+            if ((drum_override->mask & (1u << 12)) != 0 &&
+                drum_override->rcv_note_on == 0) {
+                return false;
+            }
         }
         elements[0] = nullptr;
         records[0] = &drum_record;
         element_count = 1;
     } else {
-        const uint8_t* pre = find_prevoice(*metadata_, 1,
-                                           static_cast<uint8_t>(bank_msb),
-                                           static_cast<uint8_t>(bank_lsb),
-                                           static_cast<uint8_t>(program), &pre_info);
+        const uint8_t* pre = find_prevoice(*metadata_, voice_mode_,
+                                           part.bank_msb, part.bank_lsb,
+                                           part.program, &pre_info);
         if (pre == nullptr) {
-            pre = find_prevoice(*metadata_, 1, 0, 0,
-                                static_cast<uint8_t>(program), &pre_info);
+            pre = find_prevoice(*metadata_, voice_mode_, 0, 0,
+                                part.program, &pre_info);
         }
         if (pre == nullptr) {
             return false;
@@ -1175,6 +2401,90 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
             return false;
         }
         init_note_template(*voice, envelope_rate_scale(params_.rate_hz), elem, note, part, velocity, *params_.tables);
+        if (is_drum) {
+            const uint32_t scale = envelope_rate_scale(params_.rate_hz);
+            put_u32(*voice, 292,
+                    kEnvRateTable[static_cast<uint32_t>(drum_release_base) & 127u] * scale);
+            put_u32(*voice, 280, 4u << 19);  // sub_3BD70 byte_F45C9 = 4
+            put_u32(*voice, 300, scale * params_.tables->table47d40[52]);
+            const bool drum_max_filter =
+                drum_descriptor == nullptr || drum_descriptor[12] >= 16;
+            put_u32(*voice, 72, drum_max_filter ? 0x07FF8000u : 0x07C00000u);
+            put_u32(*voice, 124, drum_max_filter ? 0x3F800000u : 0x3FC00000u);
+            uint32_t vf = get_u32(*voice, 24);
+            if (drum_max_filter) {
+                vf |= 0x4000u;
+            } else {
+                vf &= ~0x4000u;
+            }
+            if (drum_descriptor != nullptr && drum_descriptor[13] < 94) {
+                vf = (vf & ~3u) | 1u;
+                put_u32(*voice, 332, 0x07F80000u);
+                put_u32(*voice, 336, 1u);
+                const uint32_t attack_rate =
+                    scale * params_.tables->table47ec0[118];
+                put_u32(*voice, 268, attack_rate);
+                put_u32(*voice, 288, attack_rate);
+            }
+            put_u32(*voice, 24, vf);
+            if (drum_override != nullptr && drum_override->mask != 0) {
+                if ((drum_override->mask & 1u) != 0) {
+                    const int delta = (static_cast<int>(drum_override->cutoff) - 64) * 16;
+                    auto tune_cutoff = [&](int off) {
+                        const uint32_t field = get_u32(*voice, off);
+                        int param = static_cast<int>((field >> 15) & 0x7FFu);
+                        param += delta;
+                        if (param < 0) param = 0;
+                        if (param < 1) param = 1;
+                        if (param > 2047) param = 2047;
+                        put_u32(*voice, off, static_cast<uint32_t>(param | 0x800) << 15);
+                    };
+                    tune_cutoff(72);
+                }
+                if ((drum_override->mask & 2u) != 0) {
+                    const int offset = static_cast<int>(drum_override->resonance) - 64;
+                    int filter_type = 4 + (offset >= 0 ? offset / 16 : (offset - 15) / 16);
+                    if (filter_type < 0) filter_type = 0;
+                    if (filter_type > 31) filter_type = 31;
+                    if (params_.tables != nullptr &&
+                        static_cast<size_t>(filter_type) < params_.tables->table47bc0.size()) {
+                        const float coeff = params_.tables->table47bc0[static_cast<size_t>(filter_type)];
+                        uint32_t bits = 0;
+                        std::memcpy(&bits, &coeff, sizeof(bits));
+                        put_u32(*voice, 124, bits);
+                    }
+                    uint32_t fv = get_u32(*voice, 24);
+                    if (filter_type == 4) fv |= 0x4000u;
+                    else fv &= ~0x4000u;
+                    put_u32(*voice, 24, fv);
+                }
+                if ((drum_override->mask & 4u) != 0) {
+                    const int offset = static_cast<int>(drum_override->attack) - 64;
+                    const float factor = std::pow(2.0f, -static_cast<float>(offset) / 64.0f);
+                    put_u32(*voice, 268, static_cast<uint32_t>(get_u32(*voice, 268) * factor));
+                    put_u32(*voice, 288, static_cast<uint32_t>(get_u32(*voice, 288) * factor));
+                }
+                if ((drum_override->mask & 8u) != 0) {
+                    const int offset = static_cast<int>(drum_override->decay) - 64;
+                    const float factor = std::pow(2.0f, -static_cast<float>(offset) / 64.0f);
+                    put_u32(*voice, 288, static_cast<uint32_t>(get_u32(*voice, 288) * factor));
+                }
+            }
+            // XG NRPN 01 64 / part EG Decay Time applies to the drum
+            // envelope decay stage (initial level -> target at field 276).
+            {
+                const int offset = static_cast<int>(part.decay_time) - 64;
+                if (offset != 0) {
+                    const float factor = std::pow(2.0f, -static_cast<float>(offset) / 64.0f);
+                    uint32_t r268 = static_cast<uint32_t>(get_u32(*voice, 268) * factor);
+                    uint32_t r288 = static_cast<uint32_t>(get_u32(*voice, 288) * factor);
+                    if (r268 > 0x2A000000u) r268 = 0x2A000000u;
+                    if (r288 > 0x2A000000u) r288 = 0x2A000000u;
+                    put_u32(*voice, 268, r268);
+                    put_u32(*voice, 288, r288);
+                }
+            }
+        }
         {
             uint32_t a = rec->a_before;
             if (elem != nullptr) {
@@ -1217,39 +2527,76 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
                 pitch_cents += static_cast<int>(drum_override->pitch_fine) - 64;
             }
         }
-        const int sound117 = is_drum ? 128 : melodic_sound117(pre_info, elem, note);
-        const int sound118 = is_drum ? 0 : melodic_sound118(elem, velocity);
-        uint32_t gain = part_gain_index(part, sound117, sound118, 0);
+        int sound117 = is_drum ? 128 : melodic_sound117(pre_info, elem, note);
+        int sound118 = is_drum ? 0 : melodic_sound118(elem, velocity);
+        if (is_drum && drum_descriptor != nullptr) {
+            sound118 = kVelocityAtten[kDrumVelocityCurve[velocity & 0x7F]];
+            const int v3 = drum_descriptor[2];
+            sound117 = v3 == 0 ? 0 : ((128 * (v3 + 1)) >> 7);
+            if (sound117 == 0 && v3 != 0) sound117 = 1;
+        }
+        const int at_amp = part_aftertouch_amp_atten(part, note);
+        uint32_t gain = part_gain_index(part, sound117, sound118, at_amp);
         if (drum_override != nullptr && (drum_override->mask & (1u << 6)) != 0) {
             PartState level_part = part;
             level_part.volume = drum_override->level;
             level_part.expression = 127;
             level_part.soft_pedal = 0;
-            gain = part_gain_index(level_part);
+            gain = part_gain_index(level_part, 86, 5, at_amp);
         }
         put_u32(*voice, 76, gain);
         put_u32(*voice, 244, gain);
         uint32_t left = 64, right = 64;
         const int pan = (drum_override != nullptr && (drum_override->mask & (1u << 7)) != 0)
             ? drum_override->pan : part.pan;
-        part_pan_levels(pan, left, right);
+        part_pan_levels(pan, elem, left, right);
+        if (is_drum && drum_descriptor != nullptr &&
+            (drum_override == nullptr || drum_override->mask == 0)) {
+            const int dp = drum_descriptor[4];
+            if (dp != 0) {
+                int l = kDrumPanOffset[dp & 0x7F] + kPanNibble[pan];
+                int r = kDrumPanOffset[127 - (dp & 0x7F)] + kPanNibble[127 - pan];
+                if (l > 15) l = 15;
+                if (r > 15) r = 15;
+                left = 32u * static_cast<uint32_t>(l);
+                right = 32u * static_cast<uint32_t>(r);
+            }
+        }
         put_u32(*voice, 80, left);
         put_u32(*voice, 84, right);
         put_u32(*voice, 248, left);
         put_u32(*voice, 252, right);
-        const uint8_t rev_send =
+        uint8_t rev_send =
             (drum_override != nullptr && (drum_override->mask & (1u << 8)) != 0)
                 ? drum_override->reverb_send : part.reverb_send;
-        const uint8_t cho_send =
+        uint8_t cho_send =
             (drum_override != nullptr && (drum_override->mask & (1u << 9)) != 0)
                 ? drum_override->chorus_send : part.chorus_send;
-        const uint8_t var_send =
+        uint8_t var_send =
             (drum_override != nullptr && (drum_override->mask & (1u << 10)) != 0)
                 ? drum_override->variation_send : part.variation_send;
+        if (is_drum && drum_descriptor != nullptr &&
+            (drum_override == nullptr || drum_override->mask == 0)) {
+            rev_send = static_cast<uint8_t>((static_cast<int>(part.reverb_send) * drum_descriptor[5]) >> 7);
+            cho_send = static_cast<uint8_t>((static_cast<int>(part.chorus_send) * drum_descriptor[6]) >> 7);
+            var_send = static_cast<uint8_t>((static_cast<int>(part.variation_send) * drum_descriptor[7]) >> 7);
+        }
+        // Variation connection 0 is insertion: only the selected part is
+        // routed through slice3 (and CC94 has no effect in that mode).
+        if (xg_effects_[2].connection == 0) {
+            if (xg_effects_[2].part == 127 ||
+                static_cast<int>(xg_effects_[2].part) != channel) {
+                var_send = 0;
+            } else {
+                var_send = 127;
+            }
+        }
         put_u32(*voice, 104, static_cast<uint32_t>(kSendLevel[rev_send & 0x7Fu]) * 8u);
-        // S-YXG50's chorus-send path indexes byte_4F418 with CC93/2.
-        put_u32(*voice, 112,
-                static_cast<uint32_t>(kSendLevel[(cho_send >> 1) & 0x7Fu]) * 8u);
+        // S-YXG50's chorus-send path indexes byte_4F418 with CC93/2 on melody.
+        const uint32_t cho_index = is_drum
+            ? static_cast<uint32_t>(cho_send & 0x7Fu)
+            : static_cast<uint32_t>((cho_send >> 1) & 0x7Fu);
+        put_u32(*voice, 112, static_cast<uint32_t>(kSendLevel[cho_index]) * 8u);
         put_u32(*voice, 116, static_cast<uint32_t>(kSendLevel[var_send & 0x7Fu]) * 8u);
         if (!is_drum && elem != nullptr && params_.tables != nullptr) {
             const MelodicFilter filter =
@@ -1264,11 +2611,53 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
             }
             put_u32(*voice, 24, voice_flags);
         }
-        const int total_pitch_cents = pitch_cents + part_pitch_offset_cents(part);
-        const uint16_t pitch_word = pitch_word_from_cents(total_pitch_cents);
+        int total_pitch_cents = pitch_cents + part_pitch_offset_cents(part) +
+                                static_cast<int>(part.note_shift) * 100 +
+                                transpose_semitones_ * 100 +
+                                master_tune_cents_;
+        if (note >= 0 && note < 128) {
+            total_pitch_cents += static_cast<int>(part.scale_tuning[static_cast<size_t>(note % 12)]);
+        }
+        total_pitch_cents += part_aftertouch_pitch_cents(part, note);
+        int start_pitch_cents = total_pitch_cents;
+        float porta_remaining = 0.0f;
+        float porta_rate = 0.0f;
+        if (!is_drum && part.portamento != 0 && part.portamento_time > 0) {
+            int src_note = part.portamento_control != 0xFF
+                ? static_cast<int>(part.portamento_control)
+                : static_cast<int>(part_last_note_[static_cast<size_t>(channel)]);
+            if (src_note >= 0 && src_note != note) {
+                const int delta = (src_note - note) * 100;
+                start_pitch_cents = total_pitch_cents + delta;
+                porta_remaining = static_cast<float>(delta < 0 ? -delta : delta);
+                porta_rate = 1200.0f / (0.05f + (static_cast<float>(part.portamento_time) / 127.0f) * 2.0f);
+                if (porta_rate < 60.0f) porta_rate = 60.0f;
+            }
+        }
+        const uint16_t pitch_word = pitch_word_from_cents(start_pitch_cents);
         put_u32(*voice, 340, pitch_word);
         put_u32(*voice, 60, pitch_rate_from_word(pitch_word, params_.rate_hz));
         params_.pending_frames[static_cast<size_t>(voice_index)] = params_.pending_initial;
+        int alt_group = 0;
+        if (is_drum) {
+            if (drum_override != nullptr && (drum_override->mask & (1u << 13)) != 0) {
+                alt_group = drum_override->alt_group;
+            } else if (drum_descriptor != nullptr) {
+                alt_group = drum_descriptor[3];
+            }
+            if (alt_group > 0) {
+                for (int i = 0; i < 512; ++i) {
+                    if (i == voice_index) continue;
+                    if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+                         (1u << (i & 31))) == 0) continue;
+                    if (voice_drum_[static_cast<size_t>(i)] != 0 &&
+                        voice_channel_[static_cast<size_t>(i)] == channel &&
+                        voice_alt_group_[static_cast<size_t>(i)] == alt_group) {
+                        release_voice(i, channel);
+                    }
+                }
+            }
+        }
         start_voice(params_, voice_index);
         voice_release_base_[static_cast<size_t>(voice_index)] =
             is_drum ? static_cast<uint8_t>(drum_release_base)
@@ -1289,12 +2678,32 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
         }
         voice_note_[static_cast<size_t>(voice_index)] = static_cast<int16_t>(note);
         voice_channel_[static_cast<size_t>(voice_index)] = static_cast<int8_t>(channel);
+        int base_pitch_cents = pitch_cents;
+        if (!is_drum && note >= 0 && note < 128) {
+            base_pitch_cents += static_cast<int>(part.scale_tuning[static_cast<size_t>(note % 12)]);
+        }
         voice_base_pitch_cents_[static_cast<size_t>(voice_index)] =
-            static_cast<int16_t>(pitch_cents);
+            static_cast<int16_t>(base_pitch_cents);
         voice_pending_release_[static_cast<size_t>(voice_index)] = 0;
         voice_held_sustain_[static_cast<size_t>(voice_index)] = 0;
         voice_held_sostenuto_[static_cast<size_t>(voice_index)] = 0;
         voice_sostenuto_captured_[static_cast<size_t>(voice_index)] = 0;
+        voice_element_[static_cast<size_t>(voice_index)] = elem;
+        voice_drum_desc_[static_cast<size_t>(voice_index)] = drum_descriptor;
+        voice_alt_group_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(alt_group);
+        voice_velocity_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(velocity & 0x7F);
+        voice_sound117_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(sound117);
+        voice_sound118_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(sound118);
+        voice_is_drum_[static_cast<size_t>(voice_index)] = is_drum ? 1 : 0;
+        voice_porta_cents_[static_cast<size_t>(voice_index)] = static_cast<float>(start_pitch_cents);
+        voice_porta_remaining_[static_cast<size_t>(voice_index)] = porta_remaining;
+        voice_porta_rate_[static_cast<size_t>(voice_index)] = porta_rate;
+        voice_lfo_phase_[static_cast<size_t>(voice_index)] = 0.0f;
+        voice_attack_time_[static_cast<size_t>(voice_index)] = part.attack_time;
+        voice_decay_time_[static_cast<size_t>(voice_index)] = part.decay_time;
+        if (note >= 0 && note < 128) {
+            part_last_note_[static_cast<size_t>(channel)] = static_cast<int8_t>(note);
+        }
         return true;
     };
 
@@ -1313,9 +2722,26 @@ void NativeEngine::note_off(int channel, int note) {
         return;
     }
     const PartState& part = parts_[static_cast<size_t>(channel)];
+    if (part.xg_raw[0x35] == 0) return;
+    bool drum_rcv_off = false;
+    if (parts_[static_cast<size_t>(channel)].part_mode != 0 &&
+        note >= 0 && note < 128) {
+        const DrumSetupOverride& d = drum_setup_[static_cast<size_t>(note)];
+        if ((d.mask & (1u << 11)) != 0) {
+            if (d.rcv_note_off == 0) {
+                return;
+            }
+            drum_rcv_off = true;
+        }
+    }
     for (int i = 0; i < 512; ++i) {
         if (voice_note_[static_cast<size_t>(i)] != note ||
             voice_channel_[static_cast<size_t>(i)] != channel) {
+            continue;
+        }
+        if (voice_is_drum_[static_cast<size_t>(i)] != 0 && !drum_rcv_off) {
+            // Drum instruments default to one-shot playback; Note Off is
+            // ignored unless Drum Setup explicitly enables Rcv NOTE OFF.
             continue;
         }
         voice_note_[static_cast<size_t>(i)] = -1;
@@ -1340,9 +2766,93 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
     if (temp_.size() < static_cast<size_t>(frames) * 2) {
         temp_.resize(static_cast<size_t>(frames) * 2);
     }
+    if (active_sensing_seen_ && params_.rate_hz > 0) {
+        const uint64_t timeout = static_cast<uint64_t>(params_.rate_hz) * 3 / 10;
+        if (render_frame_ > active_sensing_frame_ + timeout) {
+            all_notes_off();
+            active_sensing_seen_ = false;
+        }
+    }
+    render_frame_ += static_cast<uint64_t>(frames);
+    // Apply block-rate portamento and LFO pitch vibrato to active voices.
+    const float block_seconds = params_.rate_hz > 0
+        ? static_cast<float>(frames) / static_cast<float>(params_.rate_hz) : 0.0f;
+    for (int i = 0; i < 512; ++i) {
+        if ((params_.active_mask[static_cast<size_t>(i >> 5)] & (1u << (i & 31))) == 0) continue;
+        const int ch = voice_channel_[static_cast<size_t>(i)];
+        if (ch < 0 || ch >= 16) continue;
+        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
+        if (voice == nullptr) continue;
+        const PartState& part = parts_[static_cast<size_t>(ch)];
+        int base = static_cast<int>(voice_base_pitch_cents_[static_cast<size_t>(i)]) +
+                   part_pitch_offset_cents(part) +
+                   static_cast<int>(part.note_shift) * 100 +
+                   transpose_semitones_ * 100 + master_tune_cents_ +
+                   part_aftertouch_pitch_cents(part, voice_note_[static_cast<size_t>(i)]);
+        float current = voice_porta_remaining_[static_cast<size_t>(i)] > 0.0f
+            ? voice_porta_cents_[static_cast<size_t>(i)]
+            : static_cast<float>(base);
+        if (voice_porta_remaining_[static_cast<size_t>(i)] > 0.0f) {
+            const float step = voice_porta_rate_[static_cast<size_t>(i)] * block_seconds;
+            const float diff = static_cast<float>(base) - current;
+            const float dist = diff < 0.0f ? -diff : diff;
+            if (step >= dist || step >= voice_porta_remaining_[static_cast<size_t>(i)]) {
+                current = static_cast<float>(base);
+                voice_porta_remaining_[static_cast<size_t>(i)] = 0.0f;
+            } else {
+                current += diff > 0.0f ? step : -step;
+                voice_porta_remaining_[static_cast<size_t>(i)] -= step;
+            }
+            voice_porta_cents_[static_cast<size_t>(i)] = current;
+        }
+        float vib_cents = 0.0f;
+        if (voice_is_drum_[static_cast<size_t>(i)] == 0 &&
+            part.modulation != 0 && part.vibrato_depth != 0) {
+            const float rate_hz = 1.0f + (static_cast<float>(part.vibrato_rate) / 127.0f) * 9.0f;
+            float& phase = voice_lfo_phase_[static_cast<size_t>(i)];
+            phase += static_cast<float>(6.28318530718 * rate_hz) * block_seconds;
+            if (phase > 6.28318530718f) phase -= 6.28318530718f;
+            const float depth = (static_cast<float>(part.modulation) / 127.0f) *
+                                (static_cast<float>(part.vibrato_depth) / 64.0f) * 25.0f;
+            vib_cents = static_cast<float>(std::sin(phase)) * depth;
+        }
+        const int total = static_cast<int>(std::lround(current + vib_cents));
+        const uint16_t word = pitch_word_from_cents(total);
+        put_u32(*voice, 340, word);
+        put_u32(*voice, 60, pitch_rate_from_word(word, params_.rate_hz));
+    }
+    // Combine MW / Bend / CAT / AC1 / AC2 variation control depths with the
+    // matching per-part controller state. Average over routed parts.
+    float control_sum = 0.0f;
+    int control_count = 0;
+    const XgEffectState& var_fx = xg_effects_[2];
+    for (int ch = 0; ch < 16; ++ch) {
+        if (var_fx.connection == 0 && var_fx.part != 127 &&
+            static_cast<int>(var_fx.part) != ch) {
+            continue;
+        }
+        const PartState& p = parts_[static_cast<size_t>(ch)];
+        const float vals[5] = {
+            static_cast<float>(p.modulation) / 127.0f,
+            (static_cast<float>(p.pitch_bend) - 8192.0f) / 8192.0f,
+            static_cast<float>(p.channel_pressure) / 127.0f,
+            static_cast<float>(p.modulation) / 127.0f,
+            static_cast<float>(p.channel_pressure) / 127.0f,
+        };
+        for (int i = 0; i < 5; ++i) {
+            control_sum += (static_cast<float>(var_fx.control_depth[static_cast<size_t>(i)]) / 64.0f) * vals[i];
+        }
+        ++control_count;
+    }
+    var_simple_.control[0] = control_count > 0
+        ? std::max(-1.0f, std::min(1.0f, control_sum / static_cast<float>(control_count)))
+        : 0.0f;
+    var_simple_.sample_rate = params_.rate_hz;
+    const int ml = master_l * static_cast<int>(master_volume_) / 127;
+    const int mr = master_r * static_cast<int>(master_volume_) / 127;
     return render_engine_block(params_, env_, frames, ring_.data(), ring_states_,
-                               out_state_, temp_.data(), pcm, ratio, master_l,
-                               master_r, &effects_, &effect_state_);
+                               out_state_, temp_.data(), pcm, ratio, ml,
+                               mr, &effects_, &effect_state_);
 }
 
 }  // namespace sxg

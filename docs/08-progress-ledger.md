@@ -12,6 +12,98 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## Latest verified update (2026-12-23)
+
+This section supersedes older status cells below where they conflict.
+
+### Verified in the native engine
+
+- **XG SysEx parameter frontend** (`NativeEngine::sysex`,
+  `apply_xg_parameter`): System (`00 00 00` master tune, `00 00 04` master
+  volume, `00 00 06` transpose, `00 00 7D` drum setup reset, `00 00 7E`
+  XG System On, `00 00 7F` all parameter reset), Effect1 (`02 01 xx` reverb,
+  chorus and variation types, parameters, returns, pans, sends, connection,
+  part and control depths), Multi Part (`08 nn xx`), and Drum Setup
+  (`30/31 rr xx`) writes are parsed and applied. Effect type selection follows
+  the ported `sub_1632B` families.
+- **Universal / system resets** (`NativeEngine::sysex`): Universal Master
+  Volume (`F0 7F 7F 04 01 ll mm F7`), Logical/Standalone Master Tuning,
+  GM/GM2/XG/GS resets, and common GS master volume / reverb / chorus macro
+  parameters are dispatched.
+- **GS/TG300B mode**: GS reset (`F0 41 10 42 12 40 00 7F 00 41 F7`) switches
+  the engine to `voice_mode_ = 0`; normal voices use the GS bank/index tables
+  (sections 7/11) and drums use the GS section-0 program-to-drum-set map.
+  XG and GM/GM2 resets switch back to `voice_mode_ = 1`. Verified by rendering
+  `GunstarHeroes_SubterraneanCaves.mid` and by checking the mode flag.
+- **Pitch bend range reset**: RPN 00 00 and XG Multi Part `0x23` changes are
+  reset to 2 by every XG, GM, GM2 and GS SysEx reset (`PartState::reset_midi`).
+  Verified with the feature probe (`12 -> 2` for each reset path).
+- **MIDI/CC and reset defaults**: power-on and every SysEx reset restore
+  CC7=100, CC11=127, CC10=64, CC1=0, CC0/CC32=0, CC91=40, CC93=0, CC94=0,
+  CC71/72/73/74=64 and pitch-bend range 2. DB50XG samples most of these at the
+  next voice start; Hold1/Sostenuto defer release and All Sound Off kills
+  voices. RPN/NRPN MSB/LSB latch; data entry/increment/decrement, receive
+  switches, CAT/PAT pitch response, portamento, and block-rate vibrato are
+  wired. GM reset disables Bank Select receive; GS reset selects GS/TG300B
+  voice/drum tables; power-on/XG reset use XG mode.
+- **Drum addressing**: drum setup pitch/level/pan/sends/filter/EG fields,
+  Rcv Note On/Off, one-shot note-off behavior, and the GS drum-set map are
+  wired. NRPN `01 64` (part EG Decay Time) updates drum decay rates both for
+  new notes and active drum voices.
+- **Native players/CLI/CLAP**: all SysEx messages are forwarded to
+  `NativeEngine::sysex`; reset messages also clear the local part/bank state in
+  the CLI players and CLAP wrapper. `nrpndecay.mid` and
+  `F-Zero_GX_Intro.mid` render without crashing.
+- **Original 32-bit player NRPN/decay and buffering**: IDA confirms NRPN
+  `01 64` writes part+0x1b; `sub_3C272` stores the derived decay in work-item
+  +111, and `sub_327C3` applies it through `sub_35758` (voice params
+  1280/1281) only when work state +2 == 5 (`sub_32599` key-on delay completion).
+  The missing piece was command-17(0)/`drain()` before every command-7 render;
+  without it the work-item state machine did not tick. `OriginalEngine::render`
+  and the reference harness now drain before each block. The native x86 loader
+  also initializes `dword_EB780` (the Unicorn harness hid it by mapping page
+  zero), preventing `sub_31832` spinlock crashes during reset.
+- **WaveOut backend latency/stability**: WaveOut uses a dedicated worker
+  thread with 256-frame (5.8 ms) buffers, a 12-buffer queue, a ~62 ms bounded
+  total lookahead, and `CALLBACK_EVENT` completion wakeups. The worker requeues
+  completed buffers independently of MIDI/render polling. This removes the
+  ~700 ms staging latency while keeping enough buffered audio for the original
+  player. Realtime WAV logging is byte-identical to offline rendering for the
+  same duration (verified on `nrpndecay.mid`, 3 s real-time vs offline), and
+  both waveOut smoke runs complete near real-time with rc=0. The 32-bit loader
+  also initializes the driver lock pointer that the Unicorn harness had hidden
+  by mapping page zero.
+
+### Remaining deltas / verification notes
+
+- **Exact effect coefficient builders**: reverb/chorus/legacy variation
+  selection and parameter mapping are wired, and the 0x01..0x0B/0x14..0x16
+  and 0x41..0x4E variation families have native simple implementations.
+  The original driver's per-type coefficient-builder functions
+  (`sub_19723`, `sub_19A39`, `sub_1C8BD`.., `sub_2BC98`..) are still not
+  fully ported, so complex effect timbres remain approximate even though
+  parameters, returns, pans, sends and routing respond.
+- **Element template/pan**: element panning now uses the driver's
+  `4EF10/4EF8F` pan tables plus the element pan field (`elem[65]` /
+  `4EDD8` offsets); `program 50` two-element voice pan fields now match the
+  original (`0x120/0x40` and `0x40/0x120`) and single-note correlation improved
+  from ~0.61 to ~0.79. Remaining small template differences are envelope/filter
+  state and pitch-rate scaling fields during playback.
+- **QS300 user-voice bulk dumps** (Model ID 4B) and some TG300-specific
+  parameters are not stored; XG native bulk dumps are parsed.
+- **Full multi-instrument waveform parity** is not yet claimed: 8-second
+  comparisons of complex files (`F-Zero_GX_Intro.mid`, `AB_Legacy.MID`) still
+  show voice/effect timing differences, while the portable kernels and
+  single-voice probes pass their scoped comparisons.
+- **CLAP host check (verified)**: SAVIHostCLAP x64 loads `syxg50_clap.clap`
+  with a responding main window (`S-YXG50 XG Synth Program 0:`) on the current
+  build.
+- **Effect verification measurements**: realtime WAV logging for the original
+  player is byte-identical to offline rendering; reverb tail RMS at CC91=127
+  is 16.3 vs 18.2 original (CC91=0: 5.9 vs 5.5), variation echo tail is 535 vs
+  577, and amp voice RMS is 2557 vs 2568. Complex full-song F-Zero and AB
+  comparisons still show waveform/timbre differences because legacy coefficient
+  builders are approximate.
 ## Current verified baseline
 
 | Area | State | Evidence |

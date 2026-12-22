@@ -380,6 +380,10 @@ void OriginalEngine::install_cpu_override() {
     put32(34, image_base_ + rva_5739c);
     put32(57, image_base_ + rva_57238);
     std::memcpy(image_ + 0x618F, stub.data(), stub.size());
+    // sub_31826 lazily points the engine lock at unk_EB788 (the Unicorn
+    // harness maps page zero, which hides this missing initialization).
+    const uint32_t lock_ptr = image_base_ + (0xEB788u - kImageBase);
+    std::memcpy(image_ + (0xEB780u - kImageBase), &lock_ptr, sizeof(lock_ptr));
     // The original command 0x60/0x61 queue helpers temporarily disable
     // interrupts with cli/sti. Those are privileged in user mode, while
     // Unicorn silently accepts them; provide the equivalent IF save/restore
@@ -481,8 +485,7 @@ void OriginalEngine::configure(const std::string& metadata_path,
     if (cmd(30, wave_ptr, static_cast<uint32_t>(wave_.size())) != 0) {
         throw std::runtime_error("wave ROM load failed");
     }
-    cmd17(0x50, 0);
-    for (int sub : {0x20, 0x40, 0x05}) {
+    for (int sub : {0x20, 0x40, 0x50, 0x05}) {
         cmd17(sub, 0);
     }
     if (rate_hz != 22050) {
@@ -503,6 +506,10 @@ void OriginalEngine::render(int16_t* pcm, int frames) {
         return;
     }
     std::memset(pcm, 0, static_cast<size_t>(frames) * 2 * sizeof(int16_t));
+    // The normal API drains/updates the engine before each command-7 render.
+    // Without this per-block command-17(0), work-item state transitions that
+    // apply NRPN-derived decay/release values are never ticked.
+    drain();
     const uint32_t ptr = static_cast<uint32_t>(
         reinterpret_cast<uintptr_t>(pcm));
     cmd(7, ptr, static_cast<uint32_t>(frames));

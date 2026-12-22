@@ -13,6 +13,23 @@ struct PartState {
     uint8_t bank_msb = 0;
     uint8_t bank_lsb = 0;
     uint8_t program = 0;
+    bool sysex_program_locked = false;
+    uint8_t element_reserve = 2;
+    uint8_t rcv_channel = 0;
+    uint8_t mono_poly = 1;
+    uint8_t key_assign = 1;
+    uint8_t part_mode = 0;
+    int8_t note_shift = 0;
+    int16_t detune = 0;
+    uint8_t velocity_sense_depth = 64;
+    uint8_t velocity_sense_offset = 64;
+    uint8_t note_limit_low = 0;
+    uint8_t note_limit_high = 127;
+    uint8_t velocity_limit_low = 1;
+    uint8_t velocity_limit_high = 127;
+    uint8_t dry_level = 127;
+    std::array<int8_t, 12> scale_tuning{};
+    std::array<uint8_t, 0x70> xg_raw{};
     uint8_t volume = 100;
     uint8_t expression = 127;
     uint8_t pan = 64;
@@ -66,6 +83,7 @@ struct MidiState {
     uint64_t xg_resets = 0;
     uint64_t gm_resets = 0;
     uint64_t gs_resets = 0;
+    uint64_t active_sensing_events = 0;
     uint8_t active_notes[16][128]{};
 
     MidiState();

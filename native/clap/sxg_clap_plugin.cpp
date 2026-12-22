@@ -3,6 +3,7 @@
 #include "sxg_embedded_tables.hpp"
 #include "sxg_engine.hpp"
 #include "sxg_rom.hpp"
+#include "sxg_sysex.hpp"
 #include "sxg_tables.hpp"
 
 #include <algorithm>
@@ -83,6 +84,7 @@ void reset_plugin_state(PluginState& p) {
     p.bank_msb.fill(0);
     p.bank_lsb.fill(0);
     p.program.fill(0);
+    p.engine.reset_all_parts();
     p.engine.reset_voices();
 }
 
@@ -107,6 +109,21 @@ bool load_engine(PluginState& p) {
     } catch (...) {
         p.loaded = false;
         return false;
+    }
+}
+
+void handle_sysex_bytes(PluginState& p, const uint8_t* data, uint32_t size) {
+    if (!p.loaded || data == nullptr || size < 3 || data[0] != 0xF0) {
+        return;
+    }
+    std::vector<uint8_t> bytes(data, data + size);
+    const auto info = sxg::classify_sysex(bytes);
+    p.engine.sysex(bytes);
+    if (info.kind == sxg::SysExKind::XgReset ||
+        info.kind == sxg::SysExKind::GmReset ||
+        info.kind == sxg::SysExKind::Gm2Reset ||
+        info.kind == sxg::SysExKind::GsReset) {
+        reset_plugin_state(p);
     }
 }
 
@@ -149,9 +166,6 @@ void handle_midi(PluginState& p, const MidiMessage& msg) {
             p.engine.pitch_bend(msg.channel, msg.a, msg.b);
             break;
         case MidiKind::SysEx:
-            p.engine.all_notes_off();
-            p.engine.reset_all_parts();
-            reset_plugin_state(p);
             break;
     }
 }
@@ -182,7 +196,9 @@ void handle_midi_bytes(PluginState& p, const uint8_t* data, uint32_t size) {
     } else if (type == 0xE0 && size >= 3) {
         handle_midi(p, {MidiKind::PitchBend, ch, data[1], data[2]});
     } else if (status == 0xF0) {
-        handle_midi(p, {MidiKind::SysEx, 0, 0, 0});
+        handle_sysex_bytes(p, data, size);
+    } else if (status == 0xFE) {
+        p.engine.active_sensing();
     }
 }
 
@@ -214,8 +230,8 @@ void handle_event(PluginState& p, const clap_event_header_t* ev) {
         }
         case CLAP_EVENT_MIDI_SYSEX: {
             const auto* e = reinterpret_cast<const clap_event_midi_sysex_t*>(ev);
-            if (e->size >= 8 && e->buffer != nullptr && e->buffer[0] == 0xF0) {
-                handle_midi(p, {MidiKind::SysEx, 0, 0, 0});
+            if (e->buffer != nullptr && e->size >= 3 && e->buffer[0] == 0xF0) {
+                handle_sysex_bytes(p, e->buffer, e->size);
             }
             break;
         }

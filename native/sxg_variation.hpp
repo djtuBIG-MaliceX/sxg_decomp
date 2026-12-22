@@ -1,6 +1,7 @@
 // Native port of variation kernel sub_23944 (off_57320 alternate target).
 #pragma once
 
+#include <array>
 #include <cstdint>
 
 namespace sxg {
@@ -122,5 +123,37 @@ void render_variation_24de3_kernel(float* ring, int frames, void* context);
 
 
 
+
+struct VariationSimpleState {
+    uint8_t type_msb = 0;
+    uint8_t type_lsb = 0;
+    std::array<uint8_t, 16> params{};
+    std::array<float, 5> control{};
+    int sample_rate = 44100;
+
+    static constexpr int kDelaySize = 16384;
+    std::array<float, kDelaySize> delay_l{};
+    std::array<float, kDelaySize> delay_r{};
+    int delay_pos = 0;
+
+    float lfo_phase = 0.0f;
+    float lfo_phase2 = 0.0f;
+    float lp_l = 0.0f;
+    float lp_r = 0.0f;
+    float hp_l = 0.0f;
+    float hp_r = 0.0f;
+    float mid_l = 0.0f;
+    float mid_r = 0.0f;
+    float svf_lp_l = 0.0f;
+    float svf_bp_l = 0.0f;
+    float svf_lp_r = 0.0f;
+    float svf_bp_r = 0.0f;
+    float ph_l0 = 0.0f, ph_l1 = 0.0f, ph_l2 = 0.0f, ph_l3 = 0.0f;
+    float ph_r0 = 0.0f, ph_r1 = 0.0f, ph_r2 = 0.0f, ph_r3 = 0.0f;
+};
+
+void render_variation_simple(float* ring, int frames,
+                             VariationSimpleState& state);
+void render_variation_simple_kernel(float* ring, int frames, void* context);
 
 }  // namespace sxg

@@ -97,14 +97,13 @@ toggle (`W`) and live-MIDI/keyboard controls.
 The detailed native completion ledger is in
 [`docs/08-progress-ledger.md`](docs/08-progress-ledger.md).
 
-The native engine's note-on pitch path ports the original sample-record
-base-key/tone fields, `sub_345DA` pitch-fraction table, `sub_16CDE` rate
-calculation, dynamic drum-kit lookup, default reverb state, and the original
-`dword_47CC0`/`byte_511E0` envelope-rate release path. Remaining per-part
-voice-template fields and the full XG SysEx parameter frontend still need
-matching against the original driver for full native-engine parity. The native
-players currently dispatch XG/GM/GS reset SysEx only; XG parameter SysEx writes
-are classified but not applied.
+The native engine now implements the MIDI/CC, RPN/NRPN, XG/GS SysEx, drum
+setup, aftertouch and live envelope paths, the portable voice renderer,
+the default reverb/chorus kernels, and variation-effect selection/routing
+(including the 0x41..0x4E variation families). Exact coefficient-builder
+translation for every legacy reverb/chorus/variation parameter combination
+and fine two-element voice-template panning remain engineering work; see
+`docs/08-progress-ledger.md` for the current verification ledger.
 
 `sxg_native_tool native-render` also drives the portable `NativeEngine` from an
 SMF file:
@@ -123,9 +122,11 @@ completed successfully), plus 30-second renders of the additional XG test
 sequences (Mario Party 3, Xgroove, area_y techno/trance, and djtBMX Hakai Shiri
 no Densetsu). Rendering is deterministic for identical inputs and settings.
 Those runs validate the reference emulator and original-driver renderer; they
-are not a claim of full native-engine output parity. The native voice renderer
-and `NativeEngine` have only been differential-tested on the scoped kernels and
-single-voice/note paths listed in `docs/07-emulator-cli.md`.
+are not a claim of full native-engine output parity. Native verification now
+includes packet-level SysEx/bulk tests, aftertouch/envelope tests, synthetic
+effect-output comparisons, realtime WAV-vs-offline equality checks for the
+original player, and CLAP loading under SAVIHostCLAP x64. Full multi-instrument
+waveform parity remains under development.
 
 No original binaries, wave-table source banks, or decrypted wave ROMs are
 included in this repository.

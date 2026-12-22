@@ -68,7 +68,8 @@ void scale_slice_stereo(float* slice, int frames, float left, float right);
 // mix. The kernel callback corresponds to off_57318[0].
 void effect_wrap_slice1(float* ring, int frames, uint32_t disable_mask,
                         EffectState& state, EffectKernel kernel,
-                        void* kernel_context = nullptr);
+                        void* kernel_context = nullptr, float to0_l = 1.0f,
+                        float to0_r = 1.0f);
 
 // sub_251F5: optional slice2 kernel wrapper, activity latch, slice2->slice1
 // and slice2->slice0 mixes. The kernel callback corresponds to off_5731C[0].

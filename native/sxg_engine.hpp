@@ -5,6 +5,8 @@
 #include "sxg_render_pipeline.hpp"
 #include "sxg_midi_state.hpp"
 #include "sxg_reverb.hpp"
+#include "sxg_variation.hpp"
+#include "sxg_effect_kernels.hpp"
 #include "sxg_tables.hpp"
 #include "sxg_voice.hpp"
 #include "sxg_voice_param.hpp"
@@ -16,8 +18,49 @@
 
 namespace sxg {
 
+struct SimpleAmpState {
+    float drive = 1.0f;
+    float output = 0.8f;
+    float lpf = 0.5f;
+    float lp_l = 0.0f;
+    float lp_r = 0.0f;
+};
+
+struct XgEffectState {
+    uint8_t type_msb = 0;
+    uint8_t type_lsb = 0;
+    std::array<uint16_t, 16> params{};
+    uint8_t return_level = 64;
+    uint8_t pan = 64;
+    uint8_t send_to_reverb = 0;
+    uint8_t send_to_chorus = 0;
+    uint8_t connection = 0;
+    uint8_t part = 127;
+    std::array<int8_t, 5> control_depth{{0, 0, 0, 0, 0}};
+    bool active = false;
+};
+
 class NativeEngine {
 public:
+    struct DrumSetupOverride {
+        uint16_t mask = 0;
+        uint8_t cutoff = 64;
+        uint8_t resonance = 64;
+        uint8_t attack = 64;
+        uint8_t decay = 64;
+        uint8_t pitch_coarse = 64;
+        uint8_t pitch_fine = 64;
+        uint8_t level = 100;
+        uint8_t pan = 64;
+        uint8_t reverb_send = 40;
+        uint8_t chorus_send = 0;
+        uint8_t variation_send = 0;
+        uint8_t rcv_note_off = 1;
+        uint8_t rcv_note_on = 1;
+        uint8_t alt_group = 0;
+        uint8_t key_assign = 0;
+        uint8_t decay2 = 64;
+    };
     void configure(const ParamTables& param_tables,
                    const StaticTables& render_tables,
                    const std::vector<uint8_t>& wave,
@@ -39,6 +82,8 @@ public:
     void reset_controllers();
     void reset_controllers(int channel);
     void reset_all_parts();
+    void active_sensing();
+    void sysex(const std::vector<uint8_t>& bytes);
     int release_time(int channel) const;
     int reverb_send(int channel) const;
     const PartState& part(int channel) const { return parts_[static_cast<size_t>(channel < 0 ? 0 : (channel > 15 ? 15 : channel))]; }
@@ -47,6 +92,16 @@ public:
     dsp::EffectState& effect_state() { return effect_state_; }
     EffectConfig& effects() { return effects_; }
     ReverbState& reverb() { return reverb_; }
+    const XgEffectState& xg_effect(int index) const {
+        return xg_effects_[static_cast<size_t>(index < 0 ? 0 : (index > 2 ? 2 : index))];
+    }
+    const uint8_t master_volume() const { return master_volume_; }
+    const int master_tune_cents() const { return master_tune_cents_; }
+    const int transpose_semitones() const { return transpose_semitones_; }
+    const uint8_t voice_mode() const { return voice_mode_; }
+    const DrumSetupOverride& drum_setup(int note) const {
+        return drum_setup_[static_cast<size_t>(note < 0 ? 0 : (note > 127 ? 127 : note))];
+    }
 
     bool render_block(int frames, int16_t* pcm, int ratio = 4,
                       int master_l = 4080, int master_r = 4080);
@@ -61,25 +116,38 @@ private:
     std::vector<float> reverb_buffer_;
     dsp::EffectState effect_state_{};
     EffectConfig effects_{};
+    std::array<XgEffectState, 3> xg_effects_{};  // 0 reverb, 1 chorus, 2 variation
+    uint8_t master_volume_ = 127;
+    int master_tune_cents_ = 0;
+    int transpose_semitones_ = 0;
+    uint8_t voice_mode_ = 1;  // 0 = GS/TG300B path, 1 = XG/GM path
+    bool active_sensing_seen_ = false;
+    uint64_t active_sensing_frame_ = 0;
+    uint64_t render_frame_ = 0;
+    std::vector<float> chorus_delay_;
+    std::vector<float> variation_delay_;
+    Effect21e4cState chorus_21e4c_{};
+    Effect21af4State chorus_21af4_{};
+    VariationState var_23944_{};
+    VariationSimpleState var_simple_{};
+    Variation220f8State var_220f8_{};
+    Variation2225cState var_2225c_{};
+    Variation24798State var_24798_{};
+    Variation2499cState var_2499c_{};
+    Variation24de3State var_24de3_{};
+    Effect22518State var_22518_{};
+    Effect22994State var_22994_{};
+    Effect22e80State var_22e80_{};
+    Effect23308State var_23308_{};
+    Effect2367cState var_2367c_{};
+    Effect23b30State var_23b30_{};
+    Effect23fa6State var_23fa6_{};
+    SimpleAmpState var_amp_{};
     std::vector<float> ring_;
     std::vector<float> temp_;
     float ring_states_[4][2]{};
     float out_state_[2]{};
     const Metadata* metadata_ = nullptr;
-    struct DrumSetupOverride {
-        uint16_t mask = 0;
-        uint8_t cutoff = 64;
-        uint8_t resonance = 64;
-        uint8_t attack = 64;
-        uint8_t decay = 64;
-        uint8_t pitch_coarse = 64;
-        uint8_t pitch_fine = 64;
-        uint8_t level = 100;
-        uint8_t pan = 64;
-        uint8_t reverb_send = 40;
-        uint8_t chorus_send = 0;
-        uint8_t variation_send = 0;
-    };
     std::array<PartState, 16> parts_{};
     std::array<DrumSetupOverride, 128> drum_setup_{};
     std::array<int16_t, 512> voice_note_{};
@@ -87,16 +155,40 @@ private:
     std::array<uint8_t, 512> voice_release_base_{};
     std::array<int8_t, 512> voice_sound106_{};
     std::array<uint8_t, 512> voice_drum_{};
+    std::array<uint8_t, 512> voice_alt_group_{};
     std::array<int16_t, 512> voice_base_pitch_cents_{};
+    std::array<const uint8_t*, 512> voice_element_{};
+    std::array<const uint8_t*, 512> voice_drum_desc_{};
+    std::array<uint8_t, 512> voice_velocity_{};
+    std::array<uint8_t, 512> voice_sound117_{};
+    std::array<uint8_t, 512> voice_sound118_{};
+    std::array<uint8_t, 512> voice_is_drum_{};
     std::array<uint8_t, 512> voice_pending_release_{};
     std::array<uint8_t, 512> voice_held_sustain_{};
     std::array<uint8_t, 512> voice_held_sostenuto_{};
     std::array<uint8_t, 512> voice_sostenuto_captured_{};
+    std::array<int8_t, 16> part_last_note_{};
+    std::array<uint8_t, 512> voice_attack_time_{};
+    std::array<uint8_t, 512> voice_decay_time_{};
+    std::array<float, 512> voice_porta_cents_{};
+    std::array<float, 512> voice_porta_remaining_{};
+    std::array<float, 512> voice_porta_rate_{};
+    std::array<float, 512> voice_lfo_phase_{};
 
     void release_voice(int index, int channel);
     void refresh_voice_pitch(int channel);
     void apply_rpn_nrpn(int channel);
     void deactivate_index(int index);
+    void reset_xg_effects();
+    void reset_effect_dsp();
+    void apply_xg_parameter(uint32_t address, const uint8_t* data, size_t len);
+    void apply_gs_parameter(uint32_t address, const uint8_t* data, size_t len);
+    void update_effect_config();
+    void refresh_voice_filter(int channel);
+    void refresh_voice_envelope(int channel);
+    void refresh_voice_gain(int channel);
+    void refresh_voice_pan(int channel);
+    void refresh_voice_sends(int channel);
 };
 
 }  // namespace sxg

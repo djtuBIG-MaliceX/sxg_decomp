@@ -403,6 +403,9 @@ class SxgEmulator:
     def render_into(self, buf: int, frames: int, zero: bool = True) -> int:
         if zero:
             self.write_bytes(buf, b"\0" * (frames * 4))
+        # The normal driver API ticks command 17/0 before each render so
+        # pending work-item state transitions (including NRPN decay) run.
+        self.drain()
         return self.cmd(7, buf, frames)
 
     def render(self, frames: int) -> tuple[int, int, bytes]:

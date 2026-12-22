@@ -39,6 +39,10 @@ struct EffectConfig {
     float slice3_l = -1.0f;         // flt_CBBC8 (sub_25565)
     float slice3_r = -1.0f;         // flt_CBBD4
 
+    // Reverb return pan (1.0/1.0 preserves the original mono return).
+    float slice1_to0_l = 1.0f;
+    float slice1_to0_r = 1.0f;
+
     // sub_251F5 slice2 -> slice1 / slice0 gains.
     float slice2_to1_l = 0.0f;      // flt_CBC00
     float slice2_to1_r = 0.0f;      // flt_CBC04
@@ -57,7 +61,9 @@ struct EffectConfig {
     dsp::EffectKernel kernel_slice1 = nullptr;
     dsp::EffectKernel kernel_slice2 = nullptr;
     dsp::EffectKernel kernel_slice3 = nullptr;
-    void* kernel_context = nullptr;
+    void* kernel_context = nullptr;   // slice 1 (reverb)
+    void* kernel_context2 = nullptr;  // slice 2 (chorus)
+    void* kernel_context3 = nullptr;  // slice 3 (variation)
 };
 
 // sub_20587: derive dword_CBBA4 from effect configuration state. `available`
