@@ -82,6 +82,11 @@ public:
             return false;
         }
         timeBeginPeriod(1);
+        // Keep the device paused while the queue is filled. Otherwise the
+        // first buffer starts immediately and playback underruns before the
+        // remaining buffers have been generated and queued.
+        waveOutPause(handle_);
+        started_ = false;
         for (auto& b : buffers_) {
             b.samples.assign(static_cast<size_t>(kChunkFrames) * 2, 0);
             b.hdr = WAVEHDR{};
@@ -123,10 +128,32 @@ public:
             return false;
         }
         b.queued = true;
+        if (!started_) {
+            bool prefilled = true;
+            for (const auto& candidate : buffers_) {
+                prefilled = prefilled && candidate.queued;
+            }
+            if (prefilled) {
+                if (waveOutRestart(handle_) != MMSYSERR_NOERROR) {
+                    return false;
+                }
+                started_ = true;
+            }
+        }
         return true;
     }
 
     void drain() override {
+        if (!started_) {
+            bool any = false;
+            for (const auto& b : buffers_) {
+                any = any || b.queued;
+            }
+            if (any) {
+                waveOutRestart(handle_);
+                started_ = true;
+            }
+        }
         for (;;) {
             bool any = false;
             for (auto& b : buffers_) {
@@ -194,7 +221,8 @@ private:
 
     int rate_ = 44100;
     HWAVEOUT handle_ = nullptr;
-    std::array<Buffer, 4> buffers_{};
+    bool started_ = false;
+    std::array<Buffer, 8> buffers_{};
 };
 #elif defined(__APPLE__)
 class AudioQueueAudio final : public AudioOutput {
