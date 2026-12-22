@@ -33,6 +33,21 @@ target_compile_options(sxg_native_tool PRIVATE
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -O2>
 )
 
+add_executable(sxg_native_play
+    sxg_native_play.cpp
+    sxg_audio.cpp
+    sxg_console_key.cpp
+    sxg_wav.cpp
+)
+target_link_libraries(sxg_native_play PRIVATE sxg_native_core)
+if(WIN32)
+    target_link_libraries(sxg_native_play PRIVATE winmm)
+endif()
+target_compile_options(sxg_native_play PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/W3>
+    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -O2>
+)
+
 option(SXG_BUILD_CLAP "Build the CLAP synthesizer plugin" ON)
 if(SXG_BUILD_CLAP AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../extern/clap/include/clap/clap.h")
     add_library(syxg50_clap SHARED clap/sxg_clap_plugin.cpp)

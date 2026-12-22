@@ -1,0 +1,385 @@
+// Native S-YXG50 MIDI playback CLI.
+//
+// Plays a Standard MIDI File through NativeEngine to a realtime audio output.
+// Press W to toggle WAV logging; press Q or Esc to stop early.
+
+#include "sxg_audio.hpp"
+#include "sxg_console_key.hpp"
+#include "sxg_embedded_tables.hpp"
+#include "sxg_engine.hpp"
+#include "sxg_rom.hpp"
+#include "sxg_smf.hpp"
+#include "sxg_sysex.hpp"
+#include "sxg_tables.hpp"
+#include "sxg_wav.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+struct Options {
+    std::string midi_path;
+    std::string meta_path;
+    std::string wave_path;
+    std::string wav_path;
+    std::string backend = "auto";
+    int rate = 44100;
+    int block_frames = 512;
+    double tail_seconds = 2.0;
+    double duration_seconds = -1.0;
+    bool start_logging = false;
+    bool quiet = false;
+};
+
+int usage() {
+    std::cerr
+        << "usage: sxg_native_play [options] <song.mid>\n"
+        << "  --meta PATH        metadata table (default: sxgbin41.tbl)\n"
+        << "  --wave PATH        wave table (default: sxgwave4.tbl)\n"
+        << "  --rate HZ          11025, 22050 or 44100 (default: 44100)\n"
+        << "  --block FRAMES     render block size, 64..4096 (default: 512)\n"
+        << "  --tail SEC         seconds after last MIDI event (default: 2)\n"
+        << "  --duration SEC     stop after SEC seconds (default: full song + tail)\n"
+        << "  --backend NAME     auto, waveout or null (default: auto)\n"
+        << "  --wav PATH         WAV target for the W toggle (default: <song>.native.wav)\n"
+        << "  --start-logging    begin WAV logging immediately; W still toggles it\n"
+        << "  --quiet            suppress progress output\n"
+        << "  --help             show this help\n"
+        << "\n"
+        << "During playback: W toggles WAV logging, Q/Esc stops.\n";
+    return 2;
+}
+
+bool file_exists(const std::filesystem::path& p) {
+    std::error_code ec;
+    return std::filesystem::is_regular_file(p, ec);
+}
+
+std::string resolve_data_file(const std::string& explicit_path,
+                              const std::string& filename) {
+    if (!explicit_path.empty()) {
+        return explicit_path;
+    }
+    if (const char* env = std::getenv("SYXG50_DATA_DIR"); env != nullptr && *env) {
+        const auto candidate = std::filesystem::path(env) / filename;
+        if (file_exists(candidate)) {
+            return candidate.string();
+        }
+    }
+    return filename;
+}
+
+std::string default_wav_path(const std::string& midi_path) {
+    std::filesystem::path p(midi_path);
+    const std::string stem = p.stem().string();
+    p.replace_filename(stem + ".native.wav");
+    return p.string();
+}
+
+bool parse_args(int argc, char** argv, Options& opt) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        auto need_value = [&](const char* name) -> const char* {
+            if (i + 1 >= argc) {
+                std::cerr << "error: " << name << " requires a value\n";
+                return nullptr;
+            }
+            return argv[++i];
+        };
+        if (arg == "--help" || arg == "-h") {
+            usage();
+            std::exit(0);
+        } else if (arg == "--meta") {
+            const char* v = need_value("--meta");
+            if (!v) return false;
+            opt.meta_path = v;
+        } else if (arg == "--wave") {
+            const char* v = need_value("--wave");
+            if (!v) return false;
+            opt.wave_path = v;
+        } else if (arg == "--wav") {
+            const char* v = need_value("--wav");
+            if (!v) return false;
+            opt.wav_path = v;
+        } else if (arg == "--backend") {
+            const char* v = need_value("--backend");
+            if (!v) return false;
+            opt.backend = v;
+        } else if (arg == "--rate") {
+            const char* v = need_value("--rate");
+            if (!v) return false;
+            opt.rate = std::stoi(v);
+        } else if (arg == "--block") {
+            const char* v = need_value("--block");
+            if (!v) return false;
+            opt.block_frames = std::stoi(v);
+        } else if (arg == "--tail") {
+            const char* v = need_value("--tail");
+            if (!v) return false;
+            opt.tail_seconds = std::stod(v);
+        } else if (arg == "--duration") {
+            const char* v = need_value("--duration");
+            if (!v) return false;
+            opt.duration_seconds = std::stod(v);
+        } else if (arg == "--start-logging") {
+            opt.start_logging = true;
+        } else if (arg == "--quiet") {
+            opt.quiet = true;
+        } else if (!arg.empty() && arg[0] == '-') {
+            std::cerr << "error: unknown option " << arg << "\n";
+            return false;
+        } else if (opt.midi_path.empty()) {
+            opt.midi_path = arg;
+        } else {
+            std::cerr << "error: unexpected argument " << arg << "\n";
+            return false;
+        }
+    }
+    if (opt.midi_path.empty()) {
+        std::cerr << "error: missing MIDI file\n";
+        return false;
+    }
+    if (opt.rate != 11025 && opt.rate != 22050 && opt.rate != 44100) {
+        std::cerr << "error: unsupported sample rate " << opt.rate << "\n";
+        return false;
+    }
+    opt.block_frames = std::max(64, std::min(4096, opt.block_frames));
+    return true;
+}
+
+struct PlaybackState {
+    int bank_msb[16]{};
+    int bank_lsb[16]{};
+    int program[16]{};
+};
+
+void reset_state(PlaybackState& st) {
+    for (auto& x : st.bank_msb) x = 0;
+    for (auto& x : st.bank_lsb) x = 0;
+    for (auto& x : st.program) x = 0;
+}
+
+void dispatch_event(sxg::NativeEngine& engine, PlaybackState& st,
+                    const sxg::SmfEvent& ev) {
+    if (ev.kind == sxg::SmfEventKind::Midi && !ev.data.empty()) {
+        const uint8_t status = ev.data[0] & 0xF0u;
+        const int ch = ev.data[0] & 0x0F;
+        if (status == 0x90 && ev.data.size() >= 3) {
+            if (ev.data[2] == 0) {
+                engine.note_off(ch, ev.data[1]);
+            } else {
+                engine.note_on(ch, ev.data[1], ev.data[2],
+                               st.bank_msb[ch], st.bank_lsb[ch], st.program[ch]);
+            }
+        } else if (status == 0x80 && ev.data.size() >= 2) {
+            engine.note_off(ch, ev.data[1]);
+        } else if (status == 0xC0 && ev.data.size() >= 2) {
+            st.program[ch] = ev.data[1];
+        } else if (status == 0xB0 && ev.data.size() >= 3) {
+            if (ev.data[1] == 0) {
+                st.bank_msb[ch] = ev.data[2];
+            } else if (ev.data[1] == 32) {
+                st.bank_lsb[ch] = ev.data[2];
+            } else if (ev.data[1] == 120 || ev.data[1] == 123 ||
+                       ev.data[1] == 121) {
+                engine.all_notes_off();
+            }
+        }
+    } else if (ev.kind == sxg::SmfEventKind::SysEx && !ev.data.empty()) {
+        const auto info = sxg::classify_sysex(ev.data);
+        if (info.kind == sxg::SysExKind::XgReset ||
+            info.kind == sxg::SysExKind::GmReset ||
+            info.kind == sxg::SysExKind::GsReset) {
+            engine.all_notes_off();
+            reset_state(st);
+        }
+    }
+}
+
+std::vector<uint8_t> load_stage1_wave(const sxg::Metadata& meta,
+                                      const std::vector<uint8_t>& raw) {
+    const auto decoded = sxg::decode_wave(meta, raw, "auto");
+    if (decoded.effective_format == "stage1") {
+        return raw;
+    }
+    if (decoded.effective_format == "encrypted") {
+        return sxg::stage1_decrypt(raw);
+    }
+    // Plain PCM input: the engine consumes stage-1 bytes, so XOR the sample
+    // ranges once to recover the stage-1 representation.
+    return sxg::decode_plain_from_stage1(meta, raw);
+}
+
+int run_playback(const Options& opt) {
+    const std::string meta_path = resolve_data_file(opt.meta_path, "sxgbin41.tbl");
+    const std::string wave_path = resolve_data_file(opt.wave_path, "sxgwave4.tbl");
+    const std::string wav_path =
+        opt.wav_path.empty() ? default_wav_path(opt.midi_path) : opt.wav_path;
+
+    const auto meta = sxg::Metadata::parse(sxg::read_file(meta_path));
+    const auto wave = load_stage1_wave(meta, sxg::read_file(wave_path));
+    const auto param_tables = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    const auto static_tables = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+
+    sxg::NativeEngine engine;
+    engine.configure(param_tables, static_tables, wave, &meta);
+    engine.set_sample_rate(opt.rate);
+
+    const auto smf = sxg::parse_smf(sxg::read_file(opt.midi_path));
+    const auto times = sxg::timing_map(smf);
+    std::vector<int64_t> event_frames;
+    event_frames.reserve(times.size());
+    double last_seconds = 0.0;
+    for (const auto& t : times) {
+        last_seconds = std::max(last_seconds, t.seconds);
+        event_frames.push_back(static_cast<int64_t>(
+            std::llround(t.seconds * static_cast<double>(opt.rate))));
+    }
+    double total_seconds = last_seconds + std::max(0.0, opt.tail_seconds);
+    if (opt.duration_seconds >= 0.0) {
+        total_seconds = std::min(total_seconds, opt.duration_seconds);
+    }
+    const int64_t total_frames = std::max<int64_t>(
+        1, static_cast<int64_t>(std::llround(total_seconds * opt.rate)));
+
+    std::string audio_error;
+    auto audio = sxg::create_audio_output(opt.backend, opt.rate, audio_error);
+    if (!audio) {
+        std::cerr << "error: " << audio_error << "\n";
+        return 1;
+    }
+
+    sxg::ConsoleKeyToggle keys;
+    sxg::WavLogger logger;
+    bool logging = false;
+    bool logged_any = false;
+    auto start_logging = [&]() -> bool {
+        if (!logger.is_open()) {
+            if (!logger.open(wav_path, opt.rate)) {
+                std::cerr << "error: cannot open WAV " << wav_path << "\n";
+                return false;
+            }
+        }
+        logging = true;
+        logged_any = true;
+        if (!opt.quiet) {
+            std::cout << "[W] logging on: " << wav_path << "\n";
+        }
+        return true;
+    };
+    auto stop_logging = [&]() {
+        logging = false;
+        if (logger.is_open()) {
+            logger.update_header();
+        }
+        if (!opt.quiet) {
+            std::cout << "[W] logging off: " << wav_path << "\n";
+        }
+    };
+
+    if (opt.start_logging && !start_logging()) {
+        return 1;
+    }
+
+    if (!opt.quiet) {
+        std::cout << "native playback: " << opt.midi_path
+                  << " (" << smf.events.size() << " events, "
+                  << total_frames / static_cast<double>(opt.rate)
+                  << "s, " << opt.rate << " Hz, " << audio->name() << ")\n"
+                  << "Press W to toggle WAV logging, Q/Esc to stop.\n";
+    }
+
+    PlaybackState state;
+    std::vector<int16_t> block(static_cast<size_t>(opt.block_frames) * 2);
+    size_t event_index = 0;
+    int64_t rendered = 0;
+    bool quit_requested = false;
+
+    while (rendered < total_frames) {
+        const int key = keys.poll();
+        if (key == 1) {
+            if (logging) {
+                stop_logging();
+            } else {
+                start_logging();
+            }
+        } else if (key == 2) {
+            quit_requested = true;
+            break;
+        }
+
+        if (!audio->ready()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            continue;
+        }
+
+        while (event_index < smf.events.size() &&
+               event_index < event_frames.size() &&
+               event_frames[event_index] <= rendered) {
+            dispatch_event(engine, state, smf.events[event_index]);
+            ++event_index;
+        }
+
+        int64_t next_event_frame = total_frames;
+        if (event_index < event_frames.size()) {
+            next_event_frame = std::min(next_event_frame,
+                                        event_frames[event_index]);
+        }
+        const int64_t until_event = next_event_frame - rendered;
+        const int64_t remaining = total_frames - rendered;
+        const int64_t n64 = std::min<int64_t>(
+            {static_cast<int64_t>(opt.block_frames), remaining,
+             until_event > 0 ? until_event : static_cast<int64_t>(opt.block_frames)});
+        const int n = static_cast<int>(std::max<int64_t>(1, n64));
+
+        engine.render_block(n, block.data(), 4);
+        if (!audio->submit(block.data(), n)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        if (logging) {
+            logger.write(block.data(), n);
+        }
+        rendered += n;
+    }
+
+    audio->drain();
+    if (logger.is_open()) {
+        logger.close();
+    }
+    if (!opt.quiet) {
+        std::cout << (quit_requested ? "\nstopped" : "\ndone")
+                  << " at " << rendered / static_cast<double>(opt.rate)
+                  << "s\n";
+        if (logged_any) {
+            std::cout << "WAV: " << wav_path << "\n";
+        }
+    }
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        Options opt;
+        if (!parse_args(argc, argv, opt)) {
+            return usage();
+        }
+        return run_playback(opt);
+    } catch (const std::exception& exc) {
+        std::cerr << "error: " << exc.what() << "\n";
+        return 1;
+    }
+}

@@ -232,6 +232,34 @@ against the emulator. The native engine also builds a CLAP synthesizer plugin
 (`native/clap/sxg_clap_plugin.cpp`) with MIDI input and stereo audio output;
 the `extern/clap` submodule supplies the CLAP headers.
 
+## Native realtime playback CLI
+
+`sxg_native_play` is the C++ realtime MIDI playback tool for the portable
+engine. It renders Standard MIDI Files into a stereo output device without the
+Python/Unicorn stack:
+
+```bash
+sxg_native_play --meta sxgbin41.tbl --wave sxgwave4.tbl song.mid
+```
+
+Options:
+
+- `--meta` / `--wave` select the metadata and wave table. They default to
+  `sxgbin41.tbl` and `sxgwave4.tbl`; `SYXG50_DATA_DIR` is also checked.
+- `--rate` selects 11025, 22050, or 44100 Hz (default 44100).
+- `--backend auto|waveout|null` selects the output. On Windows `auto` uses
+  WinMM `waveOut` and falls back to the silent realtime null backend.
+- `--tail SEC` sets the post-MIDI tail (default 2 seconds).
+- `--duration SEC` stops playback early.
+- `--wav PATH` sets the recording target; default is `<song>.native.wav`.
+- `--start-logging` begins recording immediately.
+
+During playback, press **W** to toggle WAV logging on/off. The logger keeps a
+single streaming WAV file and updates its header when toggled off or when the
+process exits. Press **Q** or **Esc** to stop early. On Windows, a normal
+console (`conhost`/Windows Terminal) is required for key polling; pipe input
+does not provide interactive key events.
+
 Native SysEx/CC classification is in `native/sxg_sysex.{hpp,cpp}`:
 `classify_sysex()` identifies GM/GM2/XG/GS resets, XG parameter writes, and XG
 bulk dumps; `cc_role()` maps all 128 controller numbers using the recovered

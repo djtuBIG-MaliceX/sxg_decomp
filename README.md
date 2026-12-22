@@ -47,7 +47,8 @@ for all flags and limitations.
 `native/` contains the portable C++17 reimplementation. All known mode-1 DSP
 output kernels, voice renderers, effect wrappers, and alternate `sub_1632B`
 effect kernels have been ported and differential-tested against the emulator.
-The native engine still needs MIDI-to-voice dispatch and CLI/plugin integration.
+The native engine has a MIDI note path and C++ playback/plugin frontends; full
+multi-instrument parity still requires the remaining per-part voice frontend.
 
 ```bash
 cmake -S native -B build
@@ -61,6 +62,13 @@ CLAP headers. Supply the original `sxgbin41.tbl` and `sxgwave4.tbl` through
 
 ```bash
 SYXG50_DATA_DIR=/path/to/original/files savihost syxg50_clap.clap
+```
+
+`sxg_native_play` is the realtime C++ playback CLI for the portable engine:
+
+```bash
+sxg_native_play --meta sxgbin41.tbl --wave sxgwave4.tbl song.mid
+# press W to toggle WAV logging (default: song.native.wav), Q/Esc to stop
 ```
 
 `sxg_native_tool native-render` also drives the portable `NativeEngine` from an
