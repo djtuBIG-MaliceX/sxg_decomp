@@ -195,7 +195,7 @@ void dispatch_midi_message(sxg::NativeEngine& engine, PlaybackState& st,
             info.kind == sxg::SysExKind::GmReset ||
             info.kind == sxg::SysExKind::GsReset) {
             engine.all_notes_off();
-            engine.reset_controllers();
+            engine.reset_all_parts();
             reset_state(st);
         }
         return;
@@ -212,18 +212,21 @@ void dispatch_midi_message(sxg::NativeEngine& engine, PlaybackState& st,
     } else if (status == 0x80 && data.size() >= 2) {
         engine.note_off(ch, data[1]);
     } else if (status == 0xC0 && data.size() >= 2) {
-        st.program[ch] = data[1];
+        st.program[ch] = data[1] & 0x7F;
+        engine.program_change(ch, data[1]);
     } else if (status == 0xB0 && data.size() >= 3) {
         engine.control_change(ch, data[1], data[2]);
         if (data[1] == 0) {
-            st.bank_msb[ch] = data[2];
+            st.bank_msb[ch] = data[2] & 0x7F;
         } else if (data[1] == 32) {
-            st.bank_lsb[ch] = data[2];
-        } else if (data[1] == 121) {
-            engine.reset_controllers();
-        } else if (data[1] == 120 || data[1] == 123) {
-            engine.all_notes_off();
+            st.bank_lsb[ch] = data[2] & 0x7F;
         }
+    } else if (status == 0xA0 && data.size() >= 3) {
+        engine.poly_aftertouch(ch, data[1], data[2]);
+    } else if (status == 0xD0 && data.size() >= 2) {
+        engine.channel_pressure(ch, data[1]);
+    } else if (status == 0xE0 && data.size() >= 3) {
+        engine.pitch_bend(ch, data[1], data[2]);
     }
 }
 

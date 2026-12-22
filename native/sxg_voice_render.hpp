@@ -24,6 +24,10 @@ struct VoiceRenderEnv {
     // Interleaved stereo float output base (the original voice+8 pointer).
     float* output = nullptr;
     const VoiceRenderTables* tables = nullptr;
+    // Control-rate scaling for direct-output rendering (3/4 at 44.1 kHz,
+    // matching the original 33.075 kHz voice clock).
+    int control_num = 1;
+    int control_den = 1;
 };
 
 // Returns the voice+24 status word after processing voice+16 frames (the

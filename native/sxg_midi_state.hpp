@@ -32,19 +32,26 @@ struct PartState {
     uint8_t portamento = 0;
     uint8_t sostenuto = 0;
     uint8_t soft_pedal = 0;
+    uint8_t portamento_time = 0;
+    uint8_t portamento_control = 0xFF;
     uint8_t channel_pressure = 0;
     uint16_t pitch_bend = 8192;
+    uint8_t pitch_bend_range = 2;
+    int16_t fine_tune_cents = 0;
+    int8_t coarse_tune_semitones = 0;
     uint8_t rpn_msb = 127;
     uint8_t rpn_lsb = 127;
     uint8_t nrpn_msb = 127;
     uint8_t nrpn_lsb = 127;
     uint16_t data_entry = 0;
+    std::array<uint8_t, 128> poly_pressure{};
 
     void reset_midi();
     void reset_xg();
     void reset_gm();
     void reset_gs();
     void apply_cc(uint8_t cc, uint8_t value);
+    void apply_registered_parameter();
     void apply_program(uint8_t value);
     void apply_pitch_bend(uint8_t lsb, uint8_t msb);
 };

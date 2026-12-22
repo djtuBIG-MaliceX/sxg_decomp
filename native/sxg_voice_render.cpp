@@ -69,6 +69,12 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
     const float* t45 = env.tables->gain_table;
     const u32* tab304 = env.tables->table304;
     const u32* tab308 = env.tables->table308;
+    const auto control_rate = [&](i32 value) -> i32 {
+        if (env.control_den <= 1 || env.control_num == env.control_den) {
+            return value;
+        }
+        return (value * env.control_num) / env.control_den;
+    };
 
     i32 result = I(a1, 16);
     if (result == 0) return result;
@@ -159,7 +165,7 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
                 v24 = I(a1, 68);
                 v25 = I(a1, 72);
                 if (v24 != v25) {
-                    v26 = I(a1, 260);
+                    v26 = control_rate(I(a1, 260));
                     if (v24 - v25 < 0) {
                         v27 = v26 + v24;
                         if (v25 - v27 < 0) v27 = I(a1, 72);
@@ -173,7 +179,7 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
             v28 = I(a1, 64);
             v29 = I(a1, 264);
             if (v28 != v29) {
-                v30 = I(a1, 268);
+                v30 = control_rate(I(a1, 268));
                 if (v28 - v29 < 0) {
                     v31 = v30 + v28;
                     if (v29 - v31 < 0) v31 = I(a1, 264);
@@ -186,7 +192,7 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
             v32 = I(a1, 76);
             v33 = I(a1, 244);
             if (v32 != v33) {
-                v34 = I(a1, 256);
+                v34 = control_rate(I(a1, 256));
                 if (v32 - v33 < 0) {
                     v35 = v34 + v32;
                     if (v33 - v35 < 0) v35 = I(a1, 244);

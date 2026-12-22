@@ -53,7 +53,7 @@ std::filesystem::path find_data_dir() {
     return {};
 }
 
-enum class MidiKind { NoteOn, NoteOff, Control, Program, SysEx };
+enum class MidiKind { NoteOn, NoteOff, Control, Program, PolyAftertouch, ChannelPressure, PitchBend, SysEx };
 
 struct MidiMessage {
     MidiKind kind = MidiKind::Control;
@@ -120,6 +120,8 @@ void handle_midi(PluginState& p, const MidiMessage& msg) {
                 p.engine.note_on(msg.channel, msg.a, msg.b,
                                  p.bank_msb[msg.channel], p.bank_lsb[msg.channel],
                                  p.program[msg.channel]);
+            } else {
+                p.engine.note_off(msg.channel, msg.a);
             }
             break;
         case MidiKind::NoteOff:
@@ -127,6 +129,7 @@ void handle_midi(PluginState& p, const MidiMessage& msg) {
             break;
         case MidiKind::Program:
             p.program[msg.channel] = msg.a & 0x7F;
+            p.engine.program_change(msg.channel, msg.a);
             break;
         case MidiKind::Control:
             p.engine.control_change(msg.channel, msg.a, msg.b);
@@ -134,14 +137,21 @@ void handle_midi(PluginState& p, const MidiMessage& msg) {
                 p.bank_msb[msg.channel] = msg.b & 0x7F;
             } else if (msg.a == 32) {
                 p.bank_lsb[msg.channel] = msg.b & 0x7F;
-            } else if (msg.a == 121) {
-                p.engine.reset_controllers();
-            } else if (msg.a == 123 || msg.a == 120) {
-                p.engine.all_notes_off();
             }
+            break;
+        case MidiKind::PolyAftertouch:
+            p.engine.poly_aftertouch(msg.channel, msg.a, msg.b);
+            break;
+        case MidiKind::ChannelPressure:
+            p.engine.channel_pressure(msg.channel, msg.a);
+            break;
+        case MidiKind::PitchBend:
+            p.engine.pitch_bend(msg.channel, msg.a, msg.b);
             break;
         case MidiKind::SysEx:
             p.engine.all_notes_off();
+            p.engine.reset_all_parts();
+            reset_plugin_state(p);
             break;
     }
 }
@@ -165,6 +175,12 @@ void handle_midi_bytes(PluginState& p, const uint8_t* data, uint32_t size) {
         handle_midi(p, {MidiKind::Program, ch, data[1], 0});
     } else if (type == 0xB0 && size >= 3) {
         handle_midi(p, {MidiKind::Control, ch, data[1], data[2]});
+    } else if (type == 0xA0 && size >= 3) {
+        handle_midi(p, {MidiKind::PolyAftertouch, ch, data[1], data[2]});
+    } else if (type == 0xD0 && size >= 2) {
+        handle_midi(p, {MidiKind::ChannelPressure, ch, data[1], 0});
+    } else if (type == 0xE0 && size >= 3) {
+        handle_midi(p, {MidiKind::PitchBend, ch, data[1], data[2]});
     } else if (status == 0xF0) {
         handle_midi(p, {MidiKind::SysEx, 0, 0, 0});
     }

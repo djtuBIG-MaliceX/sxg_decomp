@@ -32,13 +32,19 @@ void PartState::reset_midi() {
     portamento = 0;
     sostenuto = 0;
     soft_pedal = 0;
+    portamento_time = 0;
+    portamento_control = 0xFF;
     channel_pressure = 0;
     pitch_bend = 8192;
+    pitch_bend_range = 2;
+    fine_tune_cents = 0;
+    coarse_tune_semitones = 0;
     rpn_msb = 127;
     rpn_lsb = 127;
     nrpn_msb = 127;
     nrpn_lsb = 127;
     data_entry = 0;
+    poly_pressure.fill(0);
 }
 
 void PartState::reset_xg() {
@@ -57,6 +63,7 @@ void PartState::apply_cc(uint8_t cc, uint8_t value) {
     switch (cc) {
         case 0: bank_msb = value; break;
         case 1: modulation = value; break;
+        case 5: portamento_time = value; break;
         case 6: data_entry = static_cast<uint16_t>((data_entry & 0x7Fu) | (value << 7)); break;
         case 7: volume = value; break;
         case 10: pan = value; break;
@@ -75,6 +82,7 @@ void PartState::apply_cc(uint8_t cc, uint8_t value) {
         case 76: vibrato_rate = value; break;
         case 77: vibrato_depth = value; break;
         case 78: vibrato_delay = value; break;
+        case 84: portamento_control = value; break;
         case 91: reverb_send = value; break;
         case 93: chorus_send = value; break;
         case 94: variation_send = value; break;
@@ -85,19 +93,21 @@ void PartState::apply_cc(uint8_t cc, uint8_t value) {
         case 100: rpn_lsb = value; break;
         case 101: rpn_msb = value; break;
         case 120: // All Sound Off
+            break;
         case 121: // Reset All Controllers
+            // DB50XG manual: reset modulation, expression, pedals,
+            // pitch bend, aftertouch, and portamento control; RPN/NRPN
+            // numbers and data are not reset.
             modulation = 0;
             expression = 127;
             sustain = 0;
             portamento = 0;
             sostenuto = 0;
             soft_pedal = 0;
+            portamento_control = 0xFF;
             pitch_bend = 8192;
             channel_pressure = 0;
-            rpn_msb = 127;
-            rpn_lsb = 127;
-            nrpn_msb = 127;
-            nrpn_lsb = 127;
+            poly_pressure.fill(0);
             break;
         case 122: break;  // Local Control
         case 123: break;  // All Notes Off
@@ -108,6 +118,42 @@ void PartState::apply_cc(uint8_t cc, uint8_t value) {
             break;
         default:
             break;
+    }
+    if (cc == 6 || cc == 38 || cc == 96 || cc == 97) {
+        apply_registered_parameter();
+    }
+}
+
+void PartState::apply_registered_parameter() {
+    const int msb = static_cast<int>((data_entry >> 7) & 0x7Fu);
+    if (rpn_msb == 0) {
+        if (rpn_lsb == 0) {
+            pitch_bend_range = static_cast<uint8_t>(
+                msb < 0 ? 0 : (msb > 24 ? 24 : msb));
+        } else if (rpn_lsb == 1) {
+            const int v = static_cast<int>(data_entry & 0x3FFFu);
+            fine_tune_cents = static_cast<int16_t>(
+                ((v - 8192) * 100) / 8192);
+            if (fine_tune_cents < -100) fine_tune_cents = -100;
+            if (fine_tune_cents > 100) fine_tune_cents = 100;
+        } else if (rpn_lsb == 2) {
+            int coarse = msb - 64;
+            if (coarse < -24) coarse = -24;
+            if (coarse > 24) coarse = 24;
+            coarse_tune_semitones = static_cast<int8_t>(coarse);
+        }
+    } else if (nrpn_msb == 1) {
+        switch (nrpn_lsb) {
+            case 0x08: vibrato_rate = static_cast<uint8_t>(msb); break;
+            case 0x09: vibrato_depth = static_cast<uint8_t>(msb); break;
+            case 0x0A: vibrato_delay = static_cast<uint8_t>(msb); break;
+            case 0x20: brightness = static_cast<uint8_t>(msb); break;
+            case 0x21: resonance = static_cast<uint8_t>(msb); break;
+            case 0x63: attack_time = static_cast<uint8_t>(msb); break;
+            case 0x64: decay_time = static_cast<uint8_t>(msb); break;
+            case 0x66: release_time = static_cast<uint8_t>(msb); break;
+            default: break;
+        }
     }
 }
 

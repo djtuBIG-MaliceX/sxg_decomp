@@ -289,18 +289,21 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
             } else if (status == 0x80 && ev.data.size() >= 2) {
                 engine.note_off(ch, ev.data[1]);
             } else if (status == 0xC0 && ev.data.size() >= 2) {
-                program[ch] = ev.data[1];
+                program[ch] = ev.data[1] & 0x7F;
+                engine.program_change(ch, ev.data[1]);
             } else if (status == 0xB0 && ev.data.size() >= 3) {
                 engine.control_change(ch, ev.data[1], ev.data[2]);
                 if (ev.data[1] == 0) {
-                    bank_msb[ch] = ev.data[2];
+                    bank_msb[ch] = ev.data[2] & 0x7F;
                 } else if (ev.data[1] == 32) {
-                    bank_lsb[ch] = ev.data[2];
-                } else if (ev.data[1] == 121) {
-                    engine.reset_controllers();
-                } else if (ev.data[1] == 123 || ev.data[1] == 120) {
-                    engine.all_notes_off();
+                    bank_lsb[ch] = ev.data[2] & 0x7F;
                 }
+            } else if (status == 0xA0 && ev.data.size() >= 3) {
+                engine.poly_aftertouch(ch, ev.data[1], ev.data[2]);
+            } else if (status == 0xD0 && ev.data.size() >= 2) {
+                engine.channel_pressure(ch, ev.data[1]);
+            } else if (status == 0xE0 && ev.data.size() >= 3) {
+                engine.pitch_bend(ch, ev.data[1], ev.data[2]);
             }
         } else if (ev.kind == sxg::SmfEventKind::SysEx && !ev.data.empty()) {
             const auto info = sxg::classify_sysex(ev.data);
@@ -308,7 +311,12 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
                 info.kind == sxg::SysExKind::GmReset ||
                 info.kind == sxg::SysExKind::GsReset) {
                 engine.all_notes_off();
-                engine.reset_controllers();
+                engine.reset_all_parts();
+                for (int i = 0; i < 16; ++i) {
+                    bank_msb[i] = 0;
+                    bank_lsb[i] = 0;
+                    program[i] = 0;
+                }
             }
         }
     }
