@@ -33,15 +33,28 @@ target_compile_options(sxg_native_tool PRIVATE
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -O2>
 )
 
+find_package(ALSA QUIET)
+
 add_executable(sxg_native_play
     sxg_native_play.cpp
     sxg_audio.cpp
+    sxg_midi_in.cpp
     sxg_console_key.cpp
     sxg_wav.cpp
 )
 target_link_libraries(sxg_native_play PRIVATE sxg_native_core)
 if(WIN32)
     target_link_libraries(sxg_native_play PRIVATE winmm)
+elseif(APPLE)
+    target_link_libraries(sxg_native_play PRIVATE
+        "-framework AudioToolbox"
+        "-framework CoreAudio"
+        "-framework CoreMIDI"
+    )
+elseif(ALSA_FOUND)
+    target_compile_definitions(sxg_native_play PRIVATE SXG_HAVE_ALSA=1)
+    target_include_directories(sxg_native_play PRIVATE ${ALSA_INCLUDE_DIRS})
+    target_link_libraries(sxg_native_play PRIVATE ${ALSA_LIBRARIES})
 endif()
 target_compile_options(sxg_native_play PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/W3>

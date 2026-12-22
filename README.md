@@ -51,7 +51,7 @@ The native engine has a MIDI note path and C++ playback/plugin frontends; full
 multi-instrument parity still requires the remaining per-part voice frontend.
 
 ```bash
-cmake -S native -B build
+cmake -S . -B build
 cmake --build build --config Release
 ```
 
@@ -64,11 +64,18 @@ CLAP headers. Supply the original `sxgbin41.tbl` and `sxgwave4.tbl` through
 SYXG50_DATA_DIR=/path/to/original/files savihost syxg50_clap.clap
 ```
 
-`sxg_native_play` is the realtime C++ playback CLI for the portable engine:
+`sxg_native_play` is the multiplatform realtime C++ playback CLI for the
+portable engine:
 
 ```bash
+# play a MIDI file
 sxg_native_play --meta sxgbin41.tbl --wave sxgwave4.tbl song.mid
-# press W to toggle WAV logging (default: song.native.wav), Q/Esc to stop
+# live hardware MIDI input to desktop audio
+sxg_native_play --meta sxgbin41.tbl --wave sxgwave4.tbl --midi-device 0
+# list live MIDI inputs
+sxg_native_play --list-midi
+# press W to toggle WAV logging (default: song.native.wav or
+# sxg_live.native.wav), Q/Esc to stop
 ```
 
 `sxg_native_tool native-render` also drives the portable `NativeEngine` from an

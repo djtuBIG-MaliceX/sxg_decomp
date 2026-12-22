@@ -234,9 +234,9 @@ the `extern/clap` submodule supplies the CLAP headers.
 
 ## Native realtime playback CLI
 
-`sxg_native_play` is the C++ realtime MIDI playback tool for the portable
-engine. It renders Standard MIDI Files into a stereo output device without the
-Python/Unicorn stack:
+`sxg_native_play` is the multiplatform C++ realtime MIDI playback tool for the
+portable engine. It renders a Standard MIDI File or a live MIDI input device
+into a stereo output device without the Python/Unicorn stack:
 
 ```bash
 sxg_native_play --meta sxgbin41.tbl --wave sxgwave4.tbl song.mid
@@ -246,12 +246,18 @@ Options:
 
 - `--meta` / `--wave` select the metadata and wave table. They default to
   `sxgbin41.tbl` and `sxgwave4.tbl`; `SYXG50_DATA_DIR` is also checked.
+- If no MIDI file is supplied, `sxg_native_play` opens a live MIDI input
+  device. `--list-midi` lists available inputs and `--midi-device N` selects
+  one (default: first device).
 - `--rate` selects 11025, 22050, or 44100 Hz (default 44100).
-- `--backend auto|waveout|null` selects the output. On Windows `auto` uses
-  WinMM `waveOut` and falls back to the silent realtime null backend.
+- `--backend auto|waveout|audioqueue|alsa|null` selects the output. `auto`
+  uses WinMM `waveOut` on Windows, AudioQueue/CoreAudio on macOS, and ALSA on
+  Linux when available, falling back to the silent realtime null backend.
 - `--tail SEC` sets the post-MIDI tail (default 2 seconds).
-- `--duration SEC` stops playback early.
-- `--wav PATH` sets the recording target; default is `<song>.native.wav`.
+- `--duration SEC` stops playback early. In live mode playback runs until
+  Q/Esc unless a duration is given.
+- `--wav PATH` sets the recording target; default is `<song>.native.wav`
+  (or `sxg_live.native.wav` in live mode).
 - `--start-logging` begins recording immediately.
 
 During playback, press **W** to toggle WAV logging on/off. The logger keeps a
@@ -259,6 +265,19 @@ single streaming WAV file and updates its header when toggled off or when the
 process exits. Press **Q** or **Esc** to stop early. On Windows, a normal
 console (`conhost`/Windows Terminal) is required for key polling; pipe input
 does not provide interactive key events.
+
+Examples:
+
+```bash
+# list MIDI input devices
+sxg_native_play --list-midi
+
+# play a MIDI file
+sxg_native_play --meta sxgbin41.tbl --wave sxgwave4.tbl song.mid
+
+# live hardware MIDI input to desktop audio
+sxg_native_play --meta sxgbin41.tbl --wave sxgwave4.tbl --midi-device 0
+```
 
 Native SysEx/CC classification is in `native/sxg_sysex.{hpp,cpp}`:
 `classify_sysex()` identifies GM/GM2/XG/GS resets, XG parameter writes, and XG
