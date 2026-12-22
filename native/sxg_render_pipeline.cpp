@@ -124,6 +124,10 @@ bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
                             effect_state != nullptr ? *effect_state : local_state);
     }
     dsp::mix_ring(ring, frames, ratio, ring_states, temp);
+    if (pcm_out != nullptr) {
+        std::memset(pcm_out, 0,
+                    static_cast<size_t>(frames) * 2 * sizeof(int16_t));
+    }
     return dsp::output_pcm(ring, pcm_out, frames, ratio,
                            master_l, master_r, out_state, temp);
 }

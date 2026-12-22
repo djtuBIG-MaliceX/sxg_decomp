@@ -13,6 +13,7 @@
 # Local build/test output
 /build*/
 /.work*/
+/rendered/
 /tools/__pycache__/
 *.pyc
 *.obj
