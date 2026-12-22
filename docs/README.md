@@ -110,9 +110,11 @@ driver with image base `0x10000` and entry point `0xf5180` (`DriverEntry`).
     and matches ring, delay-buffer, and state data. `render_engine_block`
     matches an emulator 256-frame single-voice command-7 block PCM
     byte-for-byte after normalizing voice wave offsets. The `sub_23944`,
-    `sub_220F8`, `sub_2225C`, `sub_24798`, and `sub_2499C` variation kernels
-    are ported and differential-tested; remaining alternate effect kernels,
-    MIDI dispatch/CLI integration remain.
+    `sub_220F8`, `sub_2225C`, `sub_24798`, `sub_2499C`, and `sub_24DE3`
+    variation kernels and the remaining `sub_1632B` alternate kernels are
+    ported and individually differential-tested, but runtime effect selection,
+    chorus/variation wiring, XG SysEx parameter dispatch, and full MIDI/CC
+    parity remain open. See [`08-progress-ledger.md`](08-progress-ledger.md).
 
 ## Document index
 
@@ -132,6 +134,9 @@ driver with image base `0x10000` and entry point `0xf5180` (`DriverEntry`).
  - [`07-emulator-cli.md`](07-emulator-cli.md) — Unicorn-based execution of the
    original 32-bit engine, MIDI→WAV rendering, desktop playback, verified
    outputs, and limitations.
+ - [`08-progress-ledger.md`](08-progress-ledger.md) — native port completion
+   ledger: implemented kernels, unwired XG effects, SysEx/MIDI/frontend gaps,
+   and the reference-vs-native test matrix.
  - [`function-map.md`](function-map.md) — complete 1419-function mapping
    (address, symbol, size, call degree, tags, key notes).
  - [`function-map.csv`](function-map.csv) — same data with complete direct

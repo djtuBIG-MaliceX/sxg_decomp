@@ -94,6 +94,9 @@ build-win32/sxg_original_play.exe --offline --wav out.wav song.mid
 `Grounseed_Ending_XG.mid` render). The 32-bit player keeps the realtime WAV
 toggle (`W`) and live-MIDI/keyboard controls.
 
+The detailed native completion ledger is in
+[`docs/08-progress-ledger.md`](docs/08-progress-ledger.md).
+
 The native engine's note-on pitch path ports the original sample-record
 base-key/tone fields, `sub_345DA` pitch-fraction table, `sub_16CDE` rate
 calculation, dynamic drum-kit lookup, default reverb state, and the original
