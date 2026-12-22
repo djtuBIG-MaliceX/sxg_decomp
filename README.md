@@ -78,6 +78,27 @@ sxg_native_play --list-midi
 # sxg_live.native.wav), Q/Esc to stop
 ```
 
+`sxg_original_play` is the 32-bit C++ player that natively maps and executes
+the original `sxgxgwdm.sys` image without Unicorn or Python:
+
+```bash
+cmake -S original -B build-win32 -A Win32
+cmake --build build-win32 --config Release
+build-win32/sxg_original_play.exe --meta sxgbin41.tbl --wave sxgwave4.tbl song.mid
+build-win32/sxg_original_play.exe --list-midi
+build-win32/sxg_original_play.exe --offline --wav out.wav song.mid
+```
+
+`--offline` renders as fast as possible and is byte-identical to
+`tools/sxg_render.py` for the same settings and block size (validated on a full
+`Grounseed_Ending_XG.mid` render). The 32-bit player keeps the realtime WAV
+toggle (`W`) and live-MIDI/keyboard controls.
+
+The native engine's note-on pitch path now ports the original sample-record
+base-key/tone fields, `sub_345DA` pitch-fraction table, and `sub_16CDE` rate
+calculation; remaining voice-template fields still need matching against the
+original driver for full native-engine parity.
+
 `sxg_native_tool native-render` also drives the portable `NativeEngine` from an
 SMF file:
 

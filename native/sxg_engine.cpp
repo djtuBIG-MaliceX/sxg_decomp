@@ -1,5 +1,7 @@
 #include "sxg_engine.hpp"
 
+#include "sxg_pitch_table.hpp"
+
 #include <cmath>
 #include <cstring>
 
@@ -16,6 +18,48 @@ uint32_t get_u32(const VoiceParamState& v, int off) {
     uint32_t value;
     std::memcpy(&value, v.bytes.data() + off, sizeof(value));
     return value;
+}
+
+uint16_t pitch_word_from_cents(int cents) {
+    int octave;
+    int index;
+    if (cents < 0) {
+        octave = cents / 1200;
+        index = (-cents) % 1200;
+    } else {
+        octave = cents / 1200 + 1;
+        index = 1200 - (cents % 1200);
+    }
+    uint16_t frac = pitch_table::kPitchFraction[index];
+    if (octave >= -8) {
+        if (octave > 7) {
+            octave = 7;
+        }
+        return static_cast<uint16_t>((frac & 0x0FFFu) |
+                                     ((octave & 0x0F) << 12));
+    }
+    while (octave != -8) {
+        ++octave;
+        frac = static_cast<uint16_t>(static_cast<int16_t>(frac) / 2);
+    }
+    return static_cast<uint16_t>((frac & 0x0FFFu) | (0x8u << 12));
+}
+
+uint32_t pitch_rate_from_word(uint16_t word, int rate_hz) {
+    const uint32_t low = word & 0x0FFFu;
+    const int octave = (word >> 12) & 0x0Fu;
+    // The original engine's internal pitch divisor is 33075 for the 44.1 kHz
+    // output path (the later resampler expands back to 44.1 kHz).
+    const int divisor = rate_hz == 44100 ? 33075 : rate_hz;
+    int64_t rate = static_cast<int64_t>(705600) * low / divisor;
+    if (octave != 0) {
+        if (octave >= 8) {
+            rate >>= (16 - octave);
+        } else {
+            rate <<= octave;
+        }
+    }
+    return static_cast<uint32_t>(rate);
 }
 void init_note_template(VoiceParamState& v) {
     v.bytes.fill(0);
@@ -186,10 +230,16 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
     }
     put_u32(*voice, 24, flags);
     put_u32(*voice, 52, static_cast<uint32_t>(rec->flags12 & 0x3Fu) << 9);
-    const double semis = (static_cast<double>(note) - 60.0) / 12.0;
-    const double rate_scale = 22050.0 / static_cast<double>(params_.rate_hz);
-    put_u32(*voice, 60, static_cast<uint32_t>(
-        29616.0 * rate_scale * std::pow(2.0, semis) + 0.5));
+    const int element_tune = elem != nullptr
+        ? static_cast<int>(elem[14]) - 64
+        : 0;
+    const int pitch_cents =
+        100 * (note - static_cast<int>(rec->base_key_candidate)) +
+        static_cast<int>(static_cast<int8_t>(rec->tone_candidate)) +
+        element_tune;
+    const uint16_t pitch_word = pitch_word_from_cents(pitch_cents);
+    put_u32(*voice, 340, pitch_word);
+    put_u32(*voice, 60, pitch_rate_from_word(pitch_word, params_.rate_hz));
     params_.pending_frames[static_cast<size_t>(voice_index)] = params_.pending_initial;
     start_voice(params_, voice_index);
     voice_note_[static_cast<size_t>(voice_index)] = static_cast<int16_t>(note);

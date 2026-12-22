@@ -6,3 +6,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_subdirectory(native)
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    add_subdirectory(original)
+endif()

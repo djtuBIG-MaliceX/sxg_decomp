@@ -266,6 +266,43 @@ process exits. Press **Q** or **Esc** to stop early. On Windows, a normal
 console (`conhost`/Windows Terminal) is required for key polling; pipe input
 does not provide interactive key events.
 
+### Original-driver C++ player (32-bit, no Unicorn)
+
+`sxg_original_play` is the C++ player that executes the original
+`sxgxgwdm.sys` natively. It is a 32-bit executable: it maps the driver PE into
+the process (at `0x10000`, or relocates it to `0x30000000` when that address is
+unavailable), patches the kernel imports to small Win32 shims, patches the CPU
+probing and interrupt-flag guards, and calls the original command dispatcher
+directly. No Python or Unicorn process is involved.
+
+```bash
+# build as 32-bit
+cmake -S original -B build-win32 -A Win32
+cmake --build build-win32 --config Release
+# or, from a 32-bit toolchain:
+cmake -S original -B build-win32 -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win32
+
+# realtime MIDI file playback through the original driver
+build-win32/sxg_original_play.exe --meta sxgbin41.tbl --wave sxgwave4.tbl song.mid
+
+# live MIDI input
+build-win32/sxg_original_play.exe --list-midi
+build-win32/sxg_original_play.exe --midi-device 0
+
+# fast offline WAV render (same timing/quantization as sxg_render.py)
+build-win32/sxg_original_play.exe --offline --wav out.wav song.mid
+```
+
+It supports the same `--backend`, `--rate`, `--duration`, `--tail`, `--wav`,
+`--start-logging`, and W/Q/Esc controls as the native player. `--offline`
+renders as fast as possible and starts WAV logging automatically.
+
+This path was validated byte-for-byte against `tools/sxg_render.py` on a full
+`Grounseed_Ending_XG.mid` 44.1 kHz render: both produced identical SHA-256
+`b284c47c156aea070a5f8fd33f18bfc8dc0b2fb4337266b55dee47cf9894c91a`
+(5,648,122 stereo frames).
+
 Examples:
 
 ```bash

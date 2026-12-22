@@ -1,0 +1,481 @@
+// Native 32-bit C++ player for the ORIGINAL S-YXG50 WDM driver image.
+//
+// Unlike the native-engine player, this executable maps the original
+// sxgxgwdm.sys PE image into the current 32-bit process and calls its
+// command dispatcher directly. It does not use Unicorn or a Python process.
+
+#include "sxg_driver.hpp"
+
+#include "sxg_audio.hpp"
+#include "sxg_console_key.hpp"
+#include "sxg_midi_in.hpp"
+#include "sxg_smf.hpp"
+#include "sxg_sysex.hpp"
+#include "sxg_wav.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+struct Options {
+    std::string midi_path;
+    std::string driver_path;
+    std::string meta_path;
+    std::string wave_path;
+    std::string wav_path;
+    std::string backend = "auto";
+    int rate = 44100;
+    int block_frames = 256;
+    int polyphony = 512;
+    int cpu_limit = 90;
+    bool reverb = true;
+    bool chorus = true;
+    bool variation = true;
+    double tail_seconds = 2.0;
+    double duration_seconds = -1.0;
+    bool start_logging = false;
+    bool quiet = false;
+    bool list_midi = false;
+    bool offline = false;
+    int midi_device = -1;
+};
+
+int usage() {
+    std::cerr
+        << "usage: sxg_original_play [options] [song.mid]\n"
+        << "       sxg_original_play --list-midi\n"
+        << "\n"
+        << "32-bit C++ player that maps and executes the original sxgxgwdm.sys.\n"
+        << "With no MIDI file it opens a live MIDI input device.\n"
+        << "  --driver PATH      original driver image (default: sxgxgwdm.sys)\n"
+        << "  --meta PATH        metadata table (default: sxgbin41.tbl)\n"
+        << "  --wave PATH        wave table (default: sxgwave4.tbl)\n"
+        << "  --rate HZ          11025, 22050 or 44100 (default: 44100)\n"
+        << "  --poly N           polyphony, 24..512 (default: 512)\n"
+        << "  --cpuload N        CPU limit, 40..90 (default: 90)\n"
+        << "  --no-reverb / --no-chorus / --no-variation\n"
+        << "  --block FRAMES     render block size, 64..4096 (default: 256)\n"
+        << "  --tail SEC         seconds after last MIDI event (default: 2)\n"
+        << "  --duration SEC     stop after SEC seconds\n"
+        << "  --backend NAME     auto, waveout, audioqueue, alsa or null\n"
+        << "  --wav PATH         WAV target for the W toggle\n"
+        << "  --start-logging    begin WAV logging immediately\n"
+        << "  --offline          render as fast as possible to WAV (no realtime audio)\n"
+        << "  --list-midi        list available MIDI inputs and exit\n"
+        << "  --midi-device N    live MIDI input device index\n"
+        << "  --quiet            suppress progress output\n"
+        << "  --help             show this help\n"
+        << "\nDuring playback: W toggles WAV logging, Q/Esc stops.\n";
+    return 2;
+}
+
+bool file_exists(const std::filesystem::path& p) {
+    std::error_code ec;
+    return std::filesystem::is_regular_file(p, ec);
+}
+
+std::vector<uint8_t> read_bytes(const std::string& path) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) {
+        throw std::runtime_error("cannot open " + path);
+    }
+    const auto end = in.tellg();
+    if (end <= 0) {
+        throw std::runtime_error("empty file " + path);
+    }
+    std::vector<uint8_t> data(static_cast<size_t>(end));
+    in.seekg(0);
+    in.read(reinterpret_cast<char*>(data.data()), end);
+    if (!in) {
+        throw std::runtime_error("cannot read " + path);
+    }
+    return data;
+}
+
+std::string resolve_file(const std::string& explicit_path,
+                         const std::string& filename) {
+    if (!explicit_path.empty()) {
+        return explicit_path;
+    }
+    if (const char* env = std::getenv("SYXG50_DATA_DIR"); env != nullptr && *env) {
+        const auto candidate = std::filesystem::path(env) / filename;
+        if (file_exists(candidate)) {
+            return candidate.string();
+        }
+    }
+    return filename;
+}
+
+std::string default_wav_path(const std::string& midi_path, bool live) {
+    if (live) {
+        return "sxg_original_live.wav";
+    }
+    std::filesystem::path p(midi_path);
+    const std::string stem = p.stem().string();
+    p.replace_filename(stem + ".original.wav");
+    return p.string();
+}
+
+bool parse_args(int argc, char** argv, Options& opt) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        auto need_value = [&](const char* name) -> const char* {
+            if (i + 1 >= argc) {
+                std::cerr << "error: " << name << " requires a value\n";
+                return nullptr;
+            }
+            return argv[++i];
+        };
+        if (arg == "--help" || arg == "-h") {
+            usage();
+            std::exit(0);
+        } else if (arg == "--driver") {
+            const char* v = need_value("--driver");
+            if (!v) return false;
+            opt.driver_path = v;
+        } else if (arg == "--meta") {
+            const char* v = need_value("--meta");
+            if (!v) return false;
+            opt.meta_path = v;
+        } else if (arg == "--wave") {
+            const char* v = need_value("--wave");
+            if (!v) return false;
+            opt.wave_path = v;
+        } else if (arg == "--wav") {
+            const char* v = need_value("--wav");
+            if (!v) return false;
+            opt.wav_path = v;
+        } else if (arg == "--backend") {
+            const char* v = need_value("--backend");
+            if (!v) return false;
+            opt.backend = v;
+        } else if (arg == "--rate") {
+            const char* v = need_value("--rate");
+            if (!v) return false;
+            opt.rate = std::stoi(v);
+        } else if (arg == "--poly") {
+            const char* v = need_value("--poly");
+            if (!v) return false;
+            opt.polyphony = std::stoi(v);
+        } else if (arg == "--cpuload") {
+            const char* v = need_value("--cpuload");
+            if (!v) return false;
+            opt.cpu_limit = std::stoi(v);
+        } else if (arg == "--block") {
+            const char* v = need_value("--block");
+            if (!v) return false;
+            opt.block_frames = std::stoi(v);
+        } else if (arg == "--tail") {
+            const char* v = need_value("--tail");
+            if (!v) return false;
+            opt.tail_seconds = std::stod(v);
+        } else if (arg == "--duration") {
+            const char* v = need_value("--duration");
+            if (!v) return false;
+            opt.duration_seconds = std::stod(v);
+        } else if (arg == "--no-reverb") {
+            opt.reverb = false;
+        } else if (arg == "--no-chorus") {
+            opt.chorus = false;
+        } else if (arg == "--no-variation") {
+            opt.variation = false;
+        } else if (arg == "--start-logging") {
+            opt.start_logging = true;
+        } else if (arg == "--offline") {
+            opt.offline = true;
+        } else if (arg == "--quiet") {
+            opt.quiet = true;
+        } else if (arg == "--list-midi") {
+            opt.list_midi = true;
+        } else if (arg == "--midi-device") {
+            const char* v = need_value("--midi-device");
+            if (!v) return false;
+            opt.midi_device = std::stoi(v);
+        } else if (!arg.empty() && arg[0] == '-') {
+            std::cerr << "error: unknown option " << arg << "\n";
+            return false;
+        } else if (opt.midi_path.empty()) {
+            opt.midi_path = arg;
+        } else {
+            std::cerr << "error: unexpected argument " << arg << "\n";
+            return false;
+        }
+    }
+    if (opt.rate != 11025 && opt.rate != 22050 && opt.rate != 44100) {
+        std::cerr << "error: unsupported sample rate " << opt.rate << "\n";
+        return false;
+    }
+    opt.polyphony = std::max(24, std::min(512, opt.polyphony));
+    opt.cpu_limit = std::max(40, std::min(90, opt.cpu_limit));
+    opt.block_frames = std::max(64, std::min(4096, opt.block_frames));
+    return true;
+}
+
+void dispatch_message(sxg::OriginalEngine& engine,
+                      const std::vector<uint8_t>& data) {
+    if (data.empty()) {
+        return;
+    }
+    const uint8_t status = data[0];
+    if (status == 0xF0 || status == 0xF7) {
+        engine.push_long(data);
+    } else if (status >= 0x80 && status < 0xF0) {
+        engine.push_short(status,
+                          data.size() > 1 ? data[1] : 0,
+                          data.size() > 2 ? data[2] : 0);
+    }
+}
+
+void dispatch_event(sxg::OriginalEngine& engine, const sxg::SmfEvent& ev) {
+    if (ev.kind == sxg::SmfEventKind::Midi ||
+        ev.kind == sxg::SmfEventKind::SysEx) {
+        dispatch_message(engine, ev.data);
+    }
+}
+
+int run_playback(const Options& opt) {
+    const bool live = opt.midi_path.empty();
+    const std::string driver_path = resolve_file(opt.driver_path, "sxgxgwdm.sys");
+    const std::string meta_path = resolve_file(opt.meta_path, "sxgbin41.tbl");
+    const std::string wave_path = resolve_file(opt.wave_path, "sxgwave4.tbl");
+    const std::string wav_path = opt.wav_path.empty()
+        ? default_wav_path(opt.midi_path, live)
+        : opt.wav_path;
+
+    sxg::OriginalEngine engine;
+    engine.load(driver_path);
+    engine.configure(meta_path, wave_path, opt.rate, opt.polyphony,
+                     opt.cpu_limit, opt.reverb, opt.chorus, opt.variation);
+
+    sxg::SmfFile smf;
+    std::vector<double> event_seconds;
+    int64_t total_frames = 0;
+    int64_t live_limit_frames = -1;
+    if (live) {
+        if (opt.duration_seconds >= 0.0) {
+            live_limit_frames = std::max<int64_t>(
+                1, static_cast<int64_t>(std::llround(opt.duration_seconds * opt.rate)));
+        }
+    } else {
+        const auto bytes = read_bytes(opt.midi_path);
+        smf = sxg::parse_smf(bytes);
+        const auto times = sxg::timing_map(smf);
+        event_seconds.reserve(times.size());
+        double last_seconds = 0.0;
+        for (const auto& t : times) {
+            last_seconds = std::max(last_seconds, t.seconds);
+            event_seconds.push_back(t.seconds);
+        }
+        double total_seconds = last_seconds + std::max(0.0, opt.tail_seconds);
+        if (opt.duration_seconds >= 0.0) {
+            total_seconds = std::min(total_seconds, opt.duration_seconds);
+        }
+        total_frames = std::max<int64_t>(
+            1, static_cast<int64_t>(std::llround(total_seconds * opt.rate)));
+    }
+
+    std::unique_ptr<sxg::AudioOutput> audio;
+    if (!opt.offline) {
+        std::string audio_error;
+        audio = sxg::create_audio_output(opt.backend, opt.rate, audio_error);
+        if (!audio) {
+            std::cerr << "error: " << audio_error << "\n";
+            return 1;
+        }
+    }
+
+    std::unique_ptr<sxg::MidiInput> midi_input;
+    if (live) {
+        std::string midi_error;
+        midi_input = sxg::open_midi_input(opt.midi_device, midi_error);
+        if (!midi_input) {
+            std::cerr << "error: " << midi_error << "\n";
+            return 1;
+        }
+    }
+
+    sxg::ConsoleKeyToggle keys;
+    sxg::WavLogger logger;
+    bool logging = false;
+    bool logged_any = false;
+    auto start_logging = [&]() -> bool {
+        if (!logger.is_open()) {
+            if (!logger.open(wav_path, opt.rate)) {
+                std::cerr << "error: cannot open WAV " << wav_path << "\n";
+                return false;
+            }
+        }
+        logging = true;
+        logged_any = true;
+        if (!opt.quiet) {
+            std::cout << "[W] logging on: " << wav_path << "\n";
+        }
+        return true;
+    };
+    auto stop_logging = [&]() {
+        logging = false;
+        if (logger.is_open()) {
+            logger.update_header();
+        }
+        if (!opt.quiet) {
+            std::cout << "[W] logging off: " << wav_path << "\n";
+        }
+    };
+
+    if ((opt.start_logging || opt.offline) && !start_logging()) {
+        return 1;
+    }
+
+    if (!opt.quiet) {
+        if (live) {
+            std::cout << "original driver playback: MIDI in "
+                      << midi_input->backend_name() << ", audio out "
+                      << (audio ? audio->name() : "offline") << ", "
+                      << opt.rate << " Hz";
+            if (live_limit_frames >= 0) {
+                std::cout << ", limit "
+                          << live_limit_frames / static_cast<double>(opt.rate) << "s";
+            }
+            std::cout << "\n";
+        } else {
+            std::cout << "original driver playback: " << opt.midi_path
+                      << " (" << smf.events.size() << " events, "
+                      << total_frames / static_cast<double>(opt.rate)
+                      << "s, " << opt.rate << " Hz, "
+                      << (audio ? audio->name() : "offline") << ")\n";
+        }
+        std::cout << "Press W to toggle WAV logging, Q/Esc to stop.\n";
+    }
+
+    std::vector<int16_t> block(static_cast<size_t>(opt.block_frames) * 2);
+    std::vector<sxg::MidiInMessage> live_messages;
+    size_t event_index = 0;
+    int64_t rendered = 0;
+    bool quit_requested = false;
+
+    auto continue_playing = [&]() {
+        if (live) {
+            return live_limit_frames < 0 || rendered < live_limit_frames;
+        }
+        return rendered < total_frames;
+    };
+
+    while (continue_playing()) {
+        const int key = keys.poll();
+        if (key == 1) {
+            if (logging) {
+                stop_logging();
+            } else {
+                start_logging();
+            }
+        } else if (key == 2) {
+            quit_requested = true;
+            break;
+        }
+
+        if (live) {
+            live_messages.clear();
+            midi_input->poll(live_messages);
+            if (!live_messages.empty()) {
+                for (const auto& msg : live_messages) {
+                    dispatch_message(engine, msg.bytes);
+                }
+                engine.drain();
+            }
+        }
+
+        if (audio && !audio->ready()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            continue;
+        }
+
+        int n = opt.block_frames;
+        if (!live) {
+            const int64_t remaining = total_frames - rendered;
+            n = static_cast<int>(std::max<int64_t>(
+                1, std::min<int64_t>(opt.block_frames, remaining)));
+            bool pushed = false;
+            const double block_end_seconds =
+                static_cast<double>(rendered + n) / static_cast<double>(opt.rate);
+            while (event_index < smf.events.size() &&
+                   event_index < event_seconds.size() &&
+                   event_seconds[event_index] < block_end_seconds) {
+                dispatch_event(engine, smf.events[event_index]);
+                ++event_index;
+                pushed = true;
+            }
+            if (pushed) {
+                engine.drain();
+            }
+        } else if (live_limit_frames >= 0 &&
+                   rendered + n > live_limit_frames) {
+            n = static_cast<int>(std::max<int64_t>(1, live_limit_frames - rendered));
+        }
+
+        engine.render(block.data(), n);
+        if (audio && !audio->submit(block.data(), n)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        if (logging) {
+            logger.write(block.data(), n);
+        }
+        rendered += n;
+    }
+
+    if (audio) {
+        audio->drain();
+    }
+    if (logger.is_open()) {
+        logger.close();
+    }
+    if (!opt.quiet) {
+        std::cout << (quit_requested ? "\nstopped" : "\ndone")
+                  << " at " << rendered / static_cast<double>(opt.rate) << "s\n";
+        if (logged_any) {
+            std::cout << "WAV: " << wav_path << "\n";
+        }
+    }
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        Options opt;
+        if (!parse_args(argc, argv, opt)) {
+            return usage();
+        }
+        if (opt.list_midi) {
+            std::string error;
+            const auto devices = sxg::list_midi_inputs(&error);
+            if (devices.empty()) {
+                if (!error.empty()) {
+                    std::cerr << "error: " << error << "\n";
+                } else {
+                    std::cout << "no MIDI input devices found\n";
+                }
+                return 1;
+            }
+            for (const auto& dev : devices) {
+                std::cout << dev.index << ": " << dev.name << "\n";
+            }
+            return 0;
+        }
+        return run_playback(opt);
+    } catch (const std::exception& exc) {
+        std::cerr << "error: " << exc.what() << "\n";
+        return 1;
+    }
+}

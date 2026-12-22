@@ -14,6 +14,7 @@
 /build*/
 /.work*/
 /rendered/
+/*.wav
 /tools/__pycache__/
 *.pyc
 *.obj
