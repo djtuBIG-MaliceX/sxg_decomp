@@ -1890,11 +1890,11 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
             const uint8_t value = data[0] & 0x7Fu;
             switch (param) {
                 case 1:
-                    // GS Play Note Number centers on 0x3C; the shared voice
-                    // pitch code centers pitch_coarse on 64.
-                    d.pitch_coarse = static_cast<uint8_t>(
-                        clamp_val(static_cast<int>(value) + 4, 0, 127));
-                    d.mask |= 1u << 4;
+                    // GS Play Note Number is stored by the driver but the
+                    // S-YXG50 does not retune the drum voice from it; original
+                    // probes with values 36/60/65 showed identical pitch
+                    // fields. Do not apply it as pitch transpose (this made
+                    // MIRROR's toms far wider than the original).
                     break;
                 case 2: d.level = value; d.mask |= 1u << 6; break;
                 case 3: d.alt_group = value; d.mask |= 1u << 13; break;

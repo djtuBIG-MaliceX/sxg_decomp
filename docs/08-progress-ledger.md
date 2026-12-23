@@ -83,7 +83,7 @@ fully wired into normal playback.
 | XG bulk dump `4C` (System/Effect1/Multi Part/Drum Setup) | PARTIAL | System/Effect1/Multi Part generic bulk paths implemented; QS300 user-voice (`4B`) payloads are now classified as bulk dumps and retained via `qs300_bulk()`; TG300-specific data is not stored. |
 | XG Master Tuning `43 1n 27 30 ...` | PARTIAL | Classified and last two data bytes applied as 14-bit master tuning; full format checksum/device handling not audited. |
 | GS Reset `41 10 42 12 40 00 7F 00 41` | DONE | Switches to GS/TG300B voice path and resets part/effect state. |
-| GS Drum Setup `41 01..08 rr`, `41 11..18 rr` | DONE | Map 1/Map 2 play-note/pitch, level, assign group, pan, reverb/chorus sends, Rcv Note Off/On; selected per GS part mode 1/2 and applied to note-on/live pan-send refresh. |
+| GS Drum Setup `41 01..08 rr`, `41 11..18 rr` | PARTIAL | Map 1/Map 2 level, assign group, pan, reverb/chorus sends, Rcv Note Off/On applied per GS part mode 1/2. Play Note Number is accepted but not applied as pitch: original probes with values 36/60/65 produced identical voice pitch fields, and applying it made MIRROR toms far too wide. |
 | GS Effect1 macro parameters `40 01 30..3F` | PARTIAL | Reverb/chorus macro mapping, return/level, time/delay/feedback/rate/depth/send-to-reverb parsed. Reverb/chorus pre-LPF values now apply a one-pole low-pass to effect send slices; character is stored but not yet mapped to coefficients. Original GS character probe 0..7 showed non-monotonic timbre/level changes (tail centroid 397,522,420,679,702,478,307,307 Hz), so it reflects distinct presets/coefficient sets rather than a simple filter; a coefficient table is still needed. |
 | GS Part parameters `40 1n/2n xx` | PARTIAL | Tone/program, Rx channel storage, assign mode storage, rhythm part mode, note shift, volume, velocity sense storage, pan, note limits, chorus/reverb send, scale tuning, bend pitch control implemented. Full GS tone map, velocity sense application, assign mode/mono behavior, and receive-channel routing are incomplete. |
 | TG300B-specific parameters | MISSING | GS reset alias recognized, but TG300-specific System/Effect/Part messages are not implemented. |
@@ -143,7 +143,7 @@ fully wired into normal playback.
 | `Alundra_TheVillageOfInoa.mid` | RMS ratio 0.95, envelope correlation 0.963, spectral correlation 0.950. |
 | `GM/mm2.mid` | RMS ratio 0.91, envelope correlation 0.983, spectral correlation 0.962. |
 | `nrpndecay.mid` | RMS ratio 0.932, envelope correlation 0.998, spectral correlation 0.785 (was 0.89/0.993/0.757) — delayed-decay transitions now wait for a subsequent 432/448 work-item tick, bringing drum-38 DT0/64/127 early trajectories and the midi envelope closer; residual high-frequency/attack-timing spectral delta remains; VST reference check shows native-vs-VST spectral 0.797 and original-vs-VST 0.768, so part of the residual is shared between references while per-segment waveform lags of 78-182 samples indicate driver event-dispatch jitter differences. Probe data: original early drum attack field268 is ~0x1449e116 while native uses ~0x2893c240 (2x); halving the drum attack shortcut did not improve overall nrpndecay (RMS/spec unchanged, drum-38 DT64 slightly worse) and was reverted. Drum filter coefficient/flag now matches original dumps (0x3F600000, flag 0x4000 clear for maximal cutoff), improving nrpndecay RMS 0.924 -> 0.932 and MIRROR slightly. Remaining dump difference: original drum f140=0x3F800000 vs native 0x3F400000 (44100 Hz filter_coeff_scale 0.75); globally setting the scale to 1.0 left nrpndecay output unchanged and was reverted. |
-| `MIRROR.MID` | Mono RMS ratio 0.925 (stereo 0.943), envelope correlation 0.951, spectral correlation 0.950 (was 1.37/0.869/0.879) — GS routing/bend/drum channels, GS Drum Setup maps 1/2, and GS reverb macro/time behavior now track; dry/fx-off RMS ratio 1.05; GS character rebuild remains approximate. |
+| `MIRROR.MID` | Mono RMS ratio 0.940 (stereo 0.939), envelope correlation 0.952, spectral correlation 0.940 (was 1.37/0.869/0.879) — GS routing/bend/drum channels, GS Drum Setup maps 1/2, and GS reverb macro/time behavior now track; dry/fx-off RMS ratio 1.05; GS character rebuild remains approximate. |
 | Builds | Native all targets (`sxg_native_tool`, `sxg_native_play`, `syxg50_clap`) and 32-bit original/VST player targets build successfully after the latest changes. |
 
 ### Highest-priority remaining gaps
@@ -171,8 +171,10 @@ This section supersedes older status cells below where they conflict.
   (`30/31 rr xx`) writes are parsed and applied. Effect type selection follows
   the ported `sub_1632B` families.
 - **GS drum setup maps** (`apply_gs_parameter`): `41 01..08 rr` and
-  `41 11..18 rr` populate separate Map1/Map2 note overrides (play-note pitch,
-  level, assign group, pan, reverb/chorus send, Rcv Note Off/On). GS
+  `41 11..18 rr` populate separate Map1/Map2 note overrides (level, assign
+  group, pan, reverb/chorus send, Rcv Note Off/On). Play Note Number is
+  accepted but not used as pitch: original voice probes with values 36/60/65
+  were identical, and transposing from it made MIRROR's toms too wide. GS
   `USE FOR RHYTHM PART` values 1/2 select Map1/Map2; drum override level now
   scales the existing velocity/descriptor gain instead of replacing it.
   MIRROR.MID RMS ratio improved 1.37 -> 1.086, spectral 0.879 -> 0.922.
