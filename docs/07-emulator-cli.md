@@ -247,8 +247,9 @@ Options:
 - `--meta` / `--wave` select the metadata and wave table. They default to
   `sxgbin41.tbl` and `sxgwave4.tbl`; `SYXG50_DATA_DIR` is also checked.
 - If no MIDI file is supplied, `sxg_native_play` opens a live MIDI input
-  device. `--list-midi` lists available inputs and `--midi-device N` selects
-  one (default: first device).
+  device. `--list-midi` lists available inputs, `--list-devices` lists
+  non-null stereo audio outputs and MIDI inputs, and `--midi-device N` selects
+  an input (default: first device).
 - `--rate` selects 11025, 22050, or 44100 Hz (default 44100).
 - `--poly N` sets the native engine voice limit (24–512, default 512).
 - `--block FRAMES` sets the render block size (default 512).
@@ -294,6 +295,7 @@ build-win32/sxg_original_play.exe --meta sxgbin41.tbl --wave sxgwave4.tbl song.m
 
 # live MIDI input
 build-win32/sxg_original_play.exe --list-midi
+build-win32/sxg_original_play.exe --list-devices
 build-win32/sxg_original_play.exe --midi-device 0
 
 # fast offline WAV render (same timing/quantization as sxg_render.py)
@@ -327,7 +329,7 @@ build-win32/sxg_vst_play.exe --offline --vst "D:/Apps/.../S-YXG50.dll" \
 ```
 
 Realtime options mirror the other players: `--backend auto|waveout|audioqueue|alsa|null`,
-`--offline`, `--start-logging`, `--quiet`, `--list-midi`, `--midi-device N`, and
+`--offline`, `--start-logging`, `--quiet`, `--list-midi`, `--list-devices`, `--midi-device N`, and
 running without a MIDI file opens a live MIDI input. `--quantize` delivers
 each file block's events at delta 0, matching `sxg_original_play`'s
 block-start dispatch for direct comparisons.
@@ -499,6 +501,8 @@ Examples:
 ```bash
 # list MIDI input devices
 sxg_native_play --list-midi
+# list stereo audio outputs and MIDI inputs
+sxg_native_play --list-devices
 
 # play a MIDI file
 sxg_native_play --meta sxgbin41.tbl --wave sxgwave4.tbl song.mid

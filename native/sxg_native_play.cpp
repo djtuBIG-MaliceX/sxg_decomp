@@ -44,6 +44,7 @@ struct Options {
     bool start_logging = false;
     bool quiet = false;
     bool list_midi = false;
+    bool list_devices = false;
     int midi_device = -1;
     sxg::NativeConfig native_config;
 };
@@ -52,9 +53,11 @@ int usage() {
     std::cerr
         << "usage: sxg_native_play [options] [song.mid]\n"
         << "       sxg_native_play --list-midi\n"
+        << "       sxg_native_play --list-devices\n"
         << "\n"
         << "With no MIDI file, sxg_native_play opens a live MIDI input device.\n"
         << "  --list-midi        list available MIDI input devices and exit\n"
+        << "  --list-devices     list audio outputs and MIDI inputs and exit\n"
         << "  --midi-device N    live MIDI input device index (default: first)\n"
         << "  --config PATH      config.ini path (default: search near executable,\n"
         << "                     ancestors, then working directory; SYXG50_CONFIG\n"
@@ -166,6 +169,8 @@ bool parse_args(int argc, char** argv, Options& opt) {
             opt.quiet = true;
         } else if (arg == "--list-midi") {
             opt.list_midi = true;
+        } else if (arg == "--list-devices") {
+            opt.list_devices = true;
         } else if (arg == "--midi-device") {
             const char* v = need_value("--midi-device");
             if (!v) return false;
@@ -180,7 +185,7 @@ bool parse_args(int argc, char** argv, Options& opt) {
             return false;
         }
     }
-    if (opt.midi_path.empty() && !opt.list_midi && opt.midi_device < -1) {
+    if (opt.midi_path.empty() && !opt.list_midi && !opt.list_devices && opt.midi_device < -1) {
         std::cerr << "error: invalid MIDI device index\n";
         return false;
     }
@@ -555,6 +560,29 @@ int main(int argc, char** argv) {
         Options opt;
         if (!parse_args(argc, argv, opt)) {
             return usage();
+        }
+        if (opt.list_devices) {
+            std::string midi_error;
+            const auto midis = sxg::list_midi_inputs(&midi_error);
+            std::cout << "MIDI inputs (0-based index):\n";
+            if (midis.empty()) {
+                std::cout << "  (none)\n";
+            }
+            for (const auto& dev : midis) {
+                std::cout << "  " << dev.index << ": " << dev.name << "\n";
+            }
+            std::cout << "\nAudio outputs (stereo, 0-based index):\n";
+            std::string audio_error;
+            const auto outputs = sxg::list_audio_outputs(&audio_error);
+            if (outputs.empty()) {
+                std::cout << "  (none)\n";
+            }
+            for (const auto& dev : outputs) {
+                std::cout << "  " << dev.index << ": " << dev.name;
+                if (dev.is_default) std::cout << " *default*";
+                std::cout << "\n";
+            }
+            return 0;
         }
         if (opt.list_midi) {
             std::string error;

@@ -179,11 +179,98 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  linux-x64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ pkg-config libasound2-dev
+
+      - name: Configure Linux Release build with tests
+        run: cmake -S . -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DSXG_BUILD_TESTS=ON
+
+      - name: Build Linux native tools, CLAP plugin, and tests
+        run: cmake --build build-linux --parallel
+
+      - name: Run Linux tests
+        run: ctest --test-dir build-linux --output-on-failure
+
+      - name: Smoke-test Linux binaries
+        run: |
+          set -e
+          ./build-linux/native/sxg_native_play --help >/dev/null 2>&1
+          ./build-linux/native/sxg_native_tool --help >/dev/null 2>&1 || test $? -eq 2
+          test -f build-linux/native/syxg50_clap.clap
+
+      - name: Package Linux archive
+        run: |
+          set -e
+          stage=stage/syxg50-linux-x64
+          mkdir -p "$stage" dist
+          cp build-linux/native/sxg_native_play build-linux/native/sxg_native_tool build-linux/native/syxg50_clap.clap "$stage/"
+          cp config.ini LICENSE.md "$stage/"
+          tar -C stage -czf dist/syxg50-linux-x64.tar.gz syxg50-linux-x64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: syxg50-linux-x64
+          path: dist/syxg50-linux-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  macos-x64:
+    runs-on: macos-13
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure macOS Release build with tests
+        run: cmake -S . -B build-macos -DCMAKE_BUILD_TYPE=Release -DSXG_BUILD_TESTS=ON
+
+      - name: Build macOS native tools, CLAP plugin, and tests
+        run: cmake --build build-macos --parallel
+
+      - name: Run macOS tests
+        run: ctest --test-dir build-macos --output-on-failure
+
+      - name: Smoke-test macOS binaries
+        run: |
+          set -e
+          ./build-macos/native/sxg_native_play --help >/dev/null 2>&1
+          ./build-macos/native/sxg_native_tool --help >/dev/null 2>&1 || test $? -eq 2
+          test -f build-macos/native/syxg50_clap.clap
+
+      - name: Package macOS archive
+        run: |
+          set -e
+          stage=stage/syxg50-macos-x64
+          mkdir -p "$stage" dist
+          cp build-macos/native/sxg_native_play build-macos/native/sxg_native_tool build-macos/native/syxg50_clap.clap "$stage/"
+          cp config.ini LICENSE.md "$stage/"
+          tar -C stage -czf dist/syxg50-macos-x64.tar.gz syxg50-macos-x64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: syxg50-macos-x64
+          path: dist/syxg50-macos-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     needs:
       - windows-x86
       - windows-x64
+      - linux-x64
+      - macos-x64
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -213,6 +300,8 @@ jobs:
           Assets:
           - \`syxg50-windows-x86.zip\` — 32-bit native CLI tools and CLAP plugin, plus the 32-bit original-driver and VST playback harnesses
           - \`syxg50-windows-x64.zip\` — 64-bit native CLI tools and CLAP plugin
+          - \`syxg50-linux-x64.tar.gz\` — 64-bit Linux native CLI tools and CLAP plugin (ALSA audio/MIDI)
+          - \`syxg50-macos-x64.tar.gz\` — 64-bit Intel macOS native CLI tools and CLAP plugin (CoreAudio/CoreMIDI)
           - \`SHA256SUMS\` — SHA-256 checksums
 
           Archives contain the sample \`config.ini\` and \`LICENSE.md\`. They do **not** include the copyrighted original binaries (such as \`sxgxgwdm.sys\`, \`S-YXG50.dll\`, \`sxgapi32.dll\`) or wavetable ROMs (\`sxgbin*.tbl\`, \`sxgwave*.tbl\`, \`sxgmasys.tbl\`). Supply those files locally alongside the executables or point \`SYXG50_DATA_DIR\` at them.

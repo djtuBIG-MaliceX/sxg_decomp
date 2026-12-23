@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace sxg {
 
@@ -20,6 +21,15 @@ public:
     virtual void drain() = 0;
     virtual const char* name() const = 0;
 };
+
+struct AudioDeviceInfo {
+    int index = 0;
+    std::string name;
+    bool is_default = false;
+};
+
+// Enumerate non-null stereo audio output devices (0-based display indices).
+std::vector<AudioDeviceInfo> list_audio_outputs(std::string* error = nullptr);
 
 // backend: "auto", "waveout" (Windows), or "null".
 std::unique_ptr<AudioOutput> create_audio_output(const std::string& backend,

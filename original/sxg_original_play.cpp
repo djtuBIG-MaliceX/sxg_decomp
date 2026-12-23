@@ -46,6 +46,7 @@ struct Options {
     bool start_logging = false;
     bool quiet = false;
     bool list_midi = false;
+    bool list_devices = false;
     bool offline = false;
     int midi_device = -1;
 };
@@ -54,6 +55,7 @@ int usage() {
     std::cerr
         << "usage: sxg_original_play [options] [song.mid]\n"
         << "       sxg_original_play --list-midi\n"
+        << "       sxg_original_play --list-devices\n"
         << "\n"
         << "32-bit C++ player that maps and executes the original sxgxgwdm.sys.\n"
         << "With no MIDI file it opens a live MIDI input device.\n"
@@ -72,6 +74,7 @@ int usage() {
         << "  --start-logging    begin WAV logging immediately\n"
         << "  --offline          render as fast as possible to WAV (no realtime audio)\n"
         << "  --list-midi        list available MIDI inputs and exit\n"
+        << "  --list-devices     list audio outputs and MIDI inputs and exit\n"
         << "  --midi-device N    live MIDI input device index\n"
         << "  --quiet            suppress progress output\n"
         << "  --help             show this help\n"
@@ -197,6 +200,8 @@ bool parse_args(int argc, char** argv, Options& opt) {
             opt.quiet = true;
         } else if (arg == "--list-midi") {
             opt.list_midi = true;
+        } else if (arg == "--list-devices") {
+            opt.list_devices = true;
         } else if (arg == "--midi-device") {
             const char* v = need_value("--midi-device");
             if (!v) return false;
@@ -451,6 +456,25 @@ int main(int argc, char** argv) {
         Options opt;
         if (!parse_args(argc, argv, opt)) {
             return usage();
+        }
+        if (opt.list_devices) {
+            std::string midi_error;
+            const auto midis = sxg::list_midi_inputs(&midi_error);
+            std::cout << "MIDI inputs (0-based index):\n";
+            if (midis.empty()) std::cout << "  (none)\n";
+            for (const auto& dev : midis) {
+                std::cout << "  " << dev.index << ": " << dev.name << "\n";
+            }
+            std::cout << "\nAudio outputs (stereo, 0-based index):\n";
+            std::string audio_error;
+            const auto outputs = sxg::list_audio_outputs(&audio_error);
+            if (outputs.empty()) std::cout << "  (none)\n";
+            for (const auto& dev : outputs) {
+                std::cout << "  " << dev.index << ": " << dev.name;
+                if (dev.is_default) std::cout << " *default*";
+                std::cout << "\n";
+            }
+            return 0;
         }
         if (opt.list_midi) {
             std::string error;

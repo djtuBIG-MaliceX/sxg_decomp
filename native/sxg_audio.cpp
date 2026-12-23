@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <deque>
+#include <cctype>
 #include <chrono>
 #include <cstring>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -16,12 +18,64 @@
 #include <mmsystem.h>
 #elif defined(__APPLE__)
 #include <AudioToolbox/AudioToolbox.h>
+#include <CoreAudio/CoreAudio.h>
+#include <CoreFoundation/CoreFoundation.h>
 #elif defined(SXG_HAVE_ALSA)
 #include <alsa/asoundlib.h>
 #endif
 
 namespace sxg {
 namespace {
+
+bool is_null_audio_name(const std::string& name) {
+    std::string lower;
+    lower.reserve(name.size());
+    for (unsigned char ch : name) {
+        lower.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    return lower == "null" || lower.find("null output") != std::string::npos ||
+           lower.find("(null)") != std::string::npos;
+}
+
+#ifdef __APPLE__
+#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 120000
+constexpr AudioObjectPropertyElement kSxgGlobalElement = kAudioObjectPropertyElementMain;
+#else
+constexpr AudioObjectPropertyElement kSxgGlobalElement = kAudioObjectPropertyElementMaster;
+#endif
+std::string cf_string_to_utf8(CFStringRef text) {
+    if (text == nullptr) return {};
+    const CFIndex length = CFStringGetLength(text);
+    const CFIndex maxBytes = CFStringGetMaximumSizeForEncoding(length, kCFStringEncodingUTF8) + 1;
+    std::string out(static_cast<size_t>(std::max<CFIndex>(maxBytes, 1)), '\0');
+    if (CFStringGetCString(text, out.data(), maxBytes, kCFStringEncodingUTF8)) {
+        out.resize(std::strlen(out.c_str()));
+    } else {
+        out.clear();
+    }
+    return out;
+}
+bool mac_output_channels(AudioDeviceID device, UInt32& channels) {
+    AudioObjectPropertyAddress address{
+        kAudioDevicePropertyStreamConfiguration,
+        kAudioDevicePropertyScopeOutput,
+        kSxgGlobalElement};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(device, &address, 0, nullptr, &size) != noErr || size == 0) {
+        return false;
+    }
+    std::vector<uint8_t> storage(size);
+    auto* list = reinterpret_cast<AudioBufferList*>(storage.data());
+    if (AudioObjectGetPropertyData(device, &address, 0, nullptr, &size, list) != noErr) {
+        return false;
+    }
+    channels = 0;
+    for (UInt32 i = 0; i < list->mNumberBuffers; ++i) {
+        channels += list->mBuffers[i].mNumberChannels;
+    }
+    return true;
+}
+#endif
 
 class NullAudio final : public AudioOutput {
 public:
@@ -515,6 +569,116 @@ private:
 #endif
 
 }  // namespace
+
+std::vector<AudioDeviceInfo> list_audio_outputs(std::string* error) {
+    std::vector<AudioDeviceInfo> devices;
+#ifdef _WIN32
+    const UINT count = waveOutGetNumDevs();
+    for (UINT i = 0; i < count; ++i) {
+        WAVEOUTCAPSA caps{};
+        if (waveOutGetDevCapsA(i, &caps, sizeof(caps)) != MMSYSERR_NOERROR) {
+            continue;
+        }
+        if (caps.wChannels < 2) {
+            continue;
+        }
+        std::string name = caps.szPname;
+        if (name.empty() || is_null_audio_name(name)) {
+            continue;
+        }
+        AudioDeviceInfo info;
+        info.index = static_cast<int>(devices.size());
+        info.name = std::move(name);
+        info.is_default = devices.empty();
+        devices.push_back(std::move(info));
+    }
+#elif defined(__APPLE__)
+    AudioObjectPropertyAddress devicesAddress{
+        kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal,
+        kSxgGlobalElement};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &devicesAddress,
+                                       0, nullptr, &size) == noErr && size > 0) {
+        std::vector<AudioDeviceID> ids(size / sizeof(AudioDeviceID));
+        if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &devicesAddress,
+                                       0, nullptr, &size, ids.data()) == noErr) {
+            AudioDeviceID defaultDevice = 0;
+            AudioObjectPropertyAddress defaultAddress{
+                kAudioHardwarePropertyDefaultOutputDevice,
+                kAudioObjectPropertyScopeGlobal,
+                kSxgGlobalElement};
+            UInt32 defaultSize = sizeof(defaultDevice);
+            AudioObjectGetPropertyData(kAudioObjectSystemObject, &defaultAddress,
+                                       0, nullptr, &defaultSize, &defaultDevice);
+            for (AudioDeviceID id : ids) {
+                UInt32 channels = 0;
+                if (!mac_output_channels(id, channels) || channels < 2) continue;
+                CFStringRef nameRef = nullptr;
+                AudioObjectPropertyAddress nameAddress{
+                    kAudioObjectPropertyName,
+                    kAudioObjectPropertyScopeGlobal,
+                    kSxgGlobalElement};
+                UInt32 nameSize = sizeof(nameRef);
+                std::string name = "Audio Output";
+                if (AudioObjectGetPropertyData(id, &nameAddress, 0, nullptr,
+                                               &nameSize, &nameRef) == noErr &&
+                    nameRef != nullptr) {
+                    name = cf_string_to_utf8(nameRef);
+                    CFRelease(nameRef);
+                }
+                if (name.empty() || is_null_audio_name(name)) continue;
+                AudioDeviceInfo info;
+                info.index = static_cast<int>(devices.size());
+                info.name = std::move(name);
+                info.is_default = (id == defaultDevice);
+                devices.push_back(std::move(info));
+            }
+        }
+    }
+#elif defined(SXG_HAVE_ALSA)
+    void** hints = nullptr;
+    if (snd_device_name_hint(-1, "pcm", &hints) == 0 && hints != nullptr) {
+        std::vector<std::string> seen;
+        for (void** hint = hints; *hint != nullptr; ++hint) {
+            char* name = snd_device_name_get_hint(*hint, "NAME");
+            char* desc = snd_device_name_get_hint(*hint, "DESC");
+            char* ioid = snd_device_name_get_hint(*hint, "IOID");
+            const std::string nameText = name ? name : "";
+            const std::string ioText = ioid ? ioid : "";
+            std::free(name);
+            std::free(ioid);
+            if (nameText.empty() || ioText == "Input" ||
+                is_null_audio_name(nameText)) {
+                std::free(desc);
+                continue;
+            }
+            std::string description = (desc && *desc) ? desc : nameText;
+            std::free(desc);
+            const auto newline = description.find('\n');
+            if (newline != std::string::npos) description.resize(newline);
+            if (description.empty() || is_null_audio_name(description)) continue;
+            bool duplicate = false;
+            for (const auto& existing : seen) {
+                if (existing == description) { duplicate = true; break; }
+            }
+            if (duplicate) continue;
+            seen.push_back(description);
+            AudioDeviceInfo info;
+            info.index = static_cast<int>(devices.size());
+            info.name = description;
+            info.is_default = (nameText == "default");
+            devices.push_back(std::move(info));
+        }
+        snd_device_name_free_hint(hints);
+    }
+#else
+    if (error != nullptr) {
+        *error = "audio output enumeration is not supported on this platform";
+    }
+#endif
+    return devices;
+}
 
 std::unique_ptr<AudioOutput> create_audio_output(const std::string& backend,
                                                  int sample_rate,
