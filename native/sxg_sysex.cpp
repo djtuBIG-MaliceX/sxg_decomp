@@ -50,8 +50,9 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
         // XG native bulk dump: F0 43 0n 4C <countH countL>
         // <addrH addrM addrL> <data...> <checksum> F7.
         if (bytes.size() >= 10 && (bytes[2] & 0xF0) == 0x00 &&
-            bytes[3] == 0x4C) {
+            (bytes[3] == 0x4C || bytes[3] == 0x4B)) {
             info.device = bytes[2];
+            info.model_id = bytes[3];
             const size_t count = (static_cast<size_t>(bytes[4] & 0x7F) << 7) |
                                  static_cast<size_t>(bytes[5] & 0x7F);
             info.address = (static_cast<uint32_t>(bytes[6] & 0x7F) << 16) |
@@ -75,7 +76,9 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
         // (0x49/0x48 are legacy query/format variants).
         if (bytes.size() >= 7 && (bytes[2] & 0xF0) == 0x10) {
             info.device = bytes[2];
-            if (bytes[3] == 0x4C || bytes[3] == 0x49 || bytes[3] == 0x48) {
+            if (bytes[3] == 0x4C || bytes[3] == 0x4B ||
+                bytes[3] == 0x49 || bytes[3] == 0x48) {
+                info.model_id = bytes[3];
                 info.address = (static_cast<uint32_t>(bytes[4]) << 16) |
                                (static_cast<uint32_t>(bytes[5]) << 8) |
                                static_cast<uint32_t>(bytes[6]);
@@ -86,7 +89,7 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
                 }
                 if (bytes[3] == 0x4C && info.address == 0x00007E) {
                     info.kind = SysExKind::XgReset;
-                } else if (bytes[3] == 0x49) {
+                } else if (bytes[3] == 0x49 || bytes[3] == 0x4B) {
                     info.kind = SysExKind::XgBulkDump;
                 } else {
                     info.kind = SysExKind::XgParameter;

@@ -25,6 +25,7 @@ struct SysExInfo {
     SysExKind kind = SysExKind::Unknown;
     uint8_t manufacturer = 0;
     uint8_t device = 0;
+    uint8_t model_id = 0;
     uint32_t address = 0;
     bool has_address = false;
     std::vector<uint8_t> payload;

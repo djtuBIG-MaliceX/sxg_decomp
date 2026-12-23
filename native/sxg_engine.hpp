@@ -129,6 +129,8 @@ public:
         return xg_effects_[static_cast<size_t>(index < 0 ? 0 : (index > 2 ? 2 : index))];
     }
     const uint8_t master_volume() const { return master_volume_; }
+    const std::vector<uint8_t>& qs300_bulk() const { return qs300_bulk_; }
+    uint32_t qs300_bulk_address() const { return qs300_bulk_address_; }
     const int master_tune_cents() const { return master_tune_cents_; }
     const int transpose_semitones() const { return transpose_semitones_; }
     const uint8_t voice_mode() const { return voice_mode_; }
@@ -147,6 +149,8 @@ private:
     VoiceRenderEnv env_{};
     ReverbState reverb_{};
     std::vector<float> reverb_buffer_;
+    std::vector<uint8_t> qs300_bulk_;
+    uint32_t qs300_bulk_address_ = 0;
     dsp::EffectState effect_state_{};
     EffectConfig effects_{};
     std::array<XgEffectState, 3> xg_effects_{};  // 0 reverb, 1 chorus, 2 variation

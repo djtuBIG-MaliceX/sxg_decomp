@@ -80,14 +80,14 @@ fully wired into normal playback.
 | XG Multi Part `08 nn xx` | PARTIAL | Implemented: element reserve, bank/program, receive-channel routing, mono/poly, key assign storage, part mode, note shift, detune (applied in cents), volume, velocity-sense depth/offset (applied to note velocity), pan, note/velocity limits, dry-level storage, sends, vibrato rate/depth/delay, brightness/resonance, attack/decay/release, bend range, scale tuning, portamento, send/receive switches (some). Dry level is stored but the original driver ignores its SysEx update in probes; vibrato delay now gates the LFO for non-default values; GS assign-mode and key-assign voice behavior remain incomplete. |
 | XG Multi Part bulk dump | DONE | `08 nn xx` contiguous 0x70-byte records fed to the multipart handler; fields are still subject to the PARTIAL multipart gaps above. |
 | XG Drum Setup `30/31 rr xx` | DONE | Pitch coarse/fine, level, alt group, pan, sends, key assign storage, Rcv Note On/Off, filter cutoff/resonance, attack/decay/decay2; applied in `note_on` for drum voices. |
-| XG bulk dump `4C` (System/Effect1/Multi Part/Drum Setup) | PARTIAL | System/Effect1/Multi Part generic bulk paths implemented; QS300 user-voice (`4B`) and TG300-specific data are not stored. |
+| XG bulk dump `4C` (System/Effect1/Multi Part/Drum Setup) | PARTIAL | System/Effect1/Multi Part generic bulk paths implemented; QS300 user-voice (`4B`) payloads are now classified as bulk dumps and retained via `qs300_bulk()`; TG300-specific data is not stored. |
 | XG Master Tuning `43 1n 27 30 ...` | PARTIAL | Classified and last two data bytes applied as 14-bit master tuning; full format checksum/device handling not audited. |
 | GS Reset `41 10 42 12 40 00 7F 00 41` | DONE | Switches to GS/TG300B voice path and resets part/effect state. |
 | GS Drum Setup `41 01..08 rr`, `41 11..18 rr` | DONE | Map 1/Map 2 play-note/pitch, level, assign group, pan, reverb/chorus sends, Rcv Note Off/On; selected per GS part mode 1/2 and applied to note-on/live pan-send refresh. |
 | GS Effect1 macro parameters `40 01 30..3F` | PARTIAL | Reverb/chorus macro mapping, return/level, time/delay/feedback/rate/depth/send-to-reverb parsed. Pre-LPF/character fields are stored/ignored; wet parity residual below. |
 | GS Part parameters `40 1n/2n xx` | PARTIAL | Tone/program, Rx channel storage, assign mode storage, rhythm part mode, note shift, volume, velocity sense storage, pan, note limits, chorus/reverb send, scale tuning, bend pitch control implemented. Full GS tone map, velocity sense application, assign mode/mono behavior, and receive-channel routing are incomplete. |
 | TG300B-specific parameters | MISSING | GS reset alias recognized, but TG300-specific System/Effect/Part messages are not implemented. |
-| QS300 User Normal Voice Bulk Dump (`4B`) | MISSING | Not parsed or stored. |
+| QS300 User Normal Voice Bulk Dump (`4B`) | PARTIAL | Both 4B bulk/parameter forms are classified and raw payload/address stored (`qs300_bulk()`/`qs300_bulk_address()`); voice import into live state is not implemented. |
 | Active Sensing timeout | DONE | Handled in `render_block`. |
 | Unknown SysEx | DONE (ignored) | Dropped without altering state. |
 
@@ -199,6 +199,9 @@ This section supersedes older status cells below where they conflict.
   messages now resolve and apply to every part whose `rcv_channel` matches.
   Two GS parts sharing one Rx channel both render; probes match original at
   0.977 RMS ratio. Single-part/global reset paths unchanged.
+- **QS300 4B bulk capture**: Yamaha `43 0n 4B` bulk and parameter-change
+  forms are classified as XG bulk dumps, and `NativeEngine` retains the raw
+  payload/address through `qs300_bulk()`; live voice import remains separate.
 - **Universal / system resets** (`NativeEngine::sysex`): Universal Master
   Volume (`F0 7F 7F 04 01 ll mm F7`), Logical/Standalone Master Tuning,
   GM/GM2/XG/GS resets, and common GS master volume / reverb / chorus macro

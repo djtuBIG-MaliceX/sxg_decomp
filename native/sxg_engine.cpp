@@ -2031,6 +2031,15 @@ void NativeEngine::sysex(const std::vector<uint8_t>& bytes) {
             }
             break;
         case SysExKind::XgBulkDump: {
+            if (info.model_id == 0x4B) {
+                // QS300 user-voice bulk dump: retain the raw block for query
+                // and future voice import; it does not alter live XG state.
+                if (!info.payload.empty()) {
+                    qs300_bulk_ = info.payload;
+                    qs300_bulk_address_ = info.address;
+                }
+                break;
+            }
             if (!info.has_address || info.payload.empty()) {
                 break;
             }
