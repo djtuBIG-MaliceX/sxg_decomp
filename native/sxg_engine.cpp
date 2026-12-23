@@ -560,6 +560,9 @@ int melodic_sound118(const uint8_t* elem, int velocity) {
     return kVelocityAtten[index];
 }
 
+void put_u32(VoiceParamState& v, int off, uint32_t value);
+uint32_t get_u32(const VoiceParamState& v, int off);
+
 struct MelodicFilter {
     uint32_t cutoff_field = 0x07C00000u;
     uint32_t coefficient_bits = 0x3FB00000u;
@@ -693,6 +696,80 @@ MelodicFilter compute_melodic_filter(const uint8_t* elem, const PartState& p,
         std::memcpy(&result.coefficient_bits, &value, sizeof(value));
     }
     return result;
+}
+
+MelodicFilter compute_drum_filter(const PartState& p, int note,
+                                  const uint8_t* desc,
+                                  const ParamTables& tables) {
+    MelodicFilter result;
+    // Drum filter base: descriptor byte 12 supplies the base filter type /
+    // resonance floor (>>1 before the resonance shift), while CC74 applies
+    // the same 16-unit-per-step cutoff offset as melodic parts.
+    const int desc12 = desc != nullptr ? static_cast<int>(desc[12]) : 16;
+    int cutoff = 4095 + 16 * (static_cast<int>(p.brightness) - 64) +
+                 part_aftertouch_filter_units(p, note);
+    if (cutoff <= 2048) cutoff = 1;
+    if (cutoff > 4095) cutoff = 4095;
+    const int word_cutoff = cutoff & 0x7FF;
+
+    int v6c = desc12 >> 1;
+    if (v6c < 0) v6c = 0;
+    int v2c = static_cast<int>(p.resonance) - 64;
+    if (v2c >= 0) {
+        if (v2c < v6c) v2c = v6c;
+    } else {
+        v2c += v6c;
+        if (v2c < 0) v2c = 0;
+    }
+    const int filter_type = (v2c >> 1) & 0x1F;
+    result.filter_type = filter_type;
+
+    int param = word_cutoff + 106;  // engine+0x6E0E0 cutoff offset
+    if (param > 2047) param = 2047;
+    if (param >= 1920 && filter_type < 4) param = 1920;
+    result.cutoff_field = param != 0
+        ? (static_cast<uint32_t>(param | 0x800) << 15)
+        : 0u;
+    if (static_cast<size_t>(filter_type) < tables.table47bc0.size()) {
+        const float value = tables.table47bc0[static_cast<size_t>(filter_type)];
+        std::memcpy(&result.coefficient_bits, &value, sizeof(value));
+    }
+    return result;
+}
+
+void apply_drum_filter_override(VoiceParamState& voice,
+                                const NativeEngine::DrumSetupOverride* d,
+                                const ParamTables& tables) {
+    if (d == nullptr || d->mask == 0) return;
+    if ((d->mask & 1u) != 0) {
+        const int delta = (static_cast<int>(d->cutoff) - 64) * 16;
+        auto tune_cutoff = [&](int off) {
+            const uint32_t field = get_u32(voice, off);
+            int param = static_cast<int>((field >> 15) & 0x7FFu);
+            param += delta;
+            if (param < 0) param = 0;
+            if (param < 1) param = 1;
+            if (param > 2047) param = 2047;
+            put_u32(voice, off, static_cast<uint32_t>(param | 0x800) << 15);
+        };
+        tune_cutoff(72);
+    }
+    if ((d->mask & 2u) != 0) {
+        const int offset = static_cast<int>(d->resonance) - 64;
+        int filter_type = 4 + (offset >= 0 ? offset / 16 : (offset - 15) / 16);
+        if (filter_type < 0) filter_type = 0;
+        if (filter_type > 31) filter_type = 31;
+        if (static_cast<size_t>(filter_type) < tables.table47bc0.size()) {
+            const float coeff = tables.table47bc0[static_cast<size_t>(filter_type)];
+            uint32_t bits = 0;
+            std::memcpy(&bits, &coeff, sizeof(bits));
+            put_u32(voice, 124, bits);
+        }
+        uint32_t fv = get_u32(voice, 24);
+        if (filter_type == 4) fv |= 0x4000u;
+        else fv &= ~0x4000u;
+        put_u32(voice, 24, fv);
+    }
 }
 
 uint32_t part_gain_index(const PartState& p, int sound117 = 86,
@@ -2532,6 +2609,31 @@ void NativeEngine::deactivate_index(int index) {
     voice_delayed_decay_rate_[static_cast<size_t>(index)] = 0;
 }
 
+void NativeEngine::release_voice_mono(int index, int channel) {
+    if (index < 0 || index >= 512 ||
+        channel < 0 || channel >= 16) {
+        return;
+    }
+    VoiceParamState* voice = params_.voices[static_cast<size_t>(index)];
+    if (voice == nullptr) {
+        deactivate_index(index);
+        return;
+    }
+    // Original mono note-on path (sub_3A4F8 -> sub_39FC9 -> sub_37C4D)
+    // forces voice rate bytes 107/110 to 90 and starts the release work
+    // item directly, giving a short fixed tail independent of CC72.
+    const uint32_t scale = envelope_rate_scale(params_.rate_hz);
+    const uint32_t step =
+        scale * kEnvRateTable[90];
+    apply_release(*voice, step);
+    release_eg(index, channel);
+    voice_note_[static_cast<size_t>(index)] = -1;
+    voice_pending_release_[static_cast<size_t>(index)] = 0;
+    voice_held_sustain_[static_cast<size_t>(index)] = 0;
+    voice_held_sostenuto_[static_cast<size_t>(index)] = 0;
+    voice_sostenuto_captured_[static_cast<size_t>(index)] = 0;
+}
+
 void NativeEngine::release_voice(int index, int channel) {
     if (index < 0 || index >= 512 ||
         channel < 0 || channel >= 16) {
@@ -2608,6 +2710,8 @@ void NativeEngine::all_notes_off_part(int channel) {
     if (channel < 0 || channel >= 16) {
         return;
     }
+    mono_note_count_[static_cast<size_t>(channel)] = 0;
+    part_last_note_[static_cast<size_t>(channel)] = -1;
     const PartState& p = parts_[static_cast<size_t>(channel)];
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] != channel ||
@@ -2637,6 +2741,8 @@ void NativeEngine::all_sound_off_part(int channel) {
     if (channel < 0 || channel >= 16) {
         return;
     }
+    mono_note_count_[static_cast<size_t>(channel)] = 0;
+    part_last_note_[static_cast<size_t>(channel)] = -1;
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] == channel) {
             deactivate_index(i);
@@ -2887,7 +2993,23 @@ void NativeEngine::refresh_voice_filter(int channel) {
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
         VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
-        if (voice == nullptr || voice_is_drum_[static_cast<size_t>(i)] != 0) continue;
+        if (voice == nullptr) continue;
+        if (voice_is_drum_[static_cast<size_t>(i)] != 0) {
+            const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
+            const int note = voice_note_[static_cast<size_t>(i)];
+            if (desc == nullptr || params_.tables == nullptr || note < 0) continue;
+            const MelodicFilter filter =
+                compute_drum_filter(part, note, desc, *params_.tables);
+            put_u32(*voice, 72, filter.cutoff_field);
+            put_u32(*voice, 124, filter.coefficient_bits);
+            uint32_t vf = get_u32(*voice, 24);
+            if (filter.filter_type == 4) vf |= 0x4000u;
+            else vf &= ~0x4000u;
+            put_u32(*voice, 24, vf);
+            apply_drum_filter_override(*voice, drum_setup_for(channel, note),
+                                       *params_.tables);
+            continue;
+        }
         const uint8_t* elem = voice_element_[static_cast<size_t>(i)];
         if (elem == nullptr || params_.tables == nullptr) continue;
         const int note = voice_note_[static_cast<size_t>(i)];
@@ -3223,12 +3345,19 @@ void NativeEngine::control_change_part(int channel, int cc, int value) {
             all_notes_off(channel);
             break;
         case 126:
-            p.mono_poly = 0;
-            all_notes_off(channel);
+            // Driver sub_33DF4 accepts mono mode only for M <= 16; larger
+            // values are ignored.
+            if (v <= 16) {
+                p.mono_poly = 0;
+                all_notes_off(channel);
+            }
             break;
         case 127:
-            p.mono_poly = 1;
-            all_notes_off(channel);
+            // Driver sub_33E0C accepts poly mode only for value 0.
+            if (v == 0) {
+                p.mono_poly = 1;
+                all_notes_off(channel);
+            }
             break;
         default:
             break;
@@ -3449,13 +3578,43 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
 
     // RPN/CC Mono Mode (CC126): monophonic parts release the previous note
     // before starting the new one. Poly mode (default) keeps full polyphony.
+    // Held notes are kept in an 8-entry stack so Note Off can restore the
+    // highest still-held key, matching sub_3A263's mono retrigger path.
+    if (!is_drum && part.mono_poly == 0 && !mono_retriggering_) {
+        auto& notes = mono_notes_[static_cast<size_t>(channel)];
+        auto& vels = mono_notes_vel_[static_cast<size_t>(channel)];
+        uint8_t& count = mono_note_count_[static_cast<size_t>(channel)];
+        int found = -1;
+        for (uint8_t k = 0; k < count; ++k) {
+            if (notes[static_cast<size_t>(k)] == static_cast<uint8_t>(note)) {
+                found = static_cast<int>(k);
+                break;
+            }
+        }
+        if (found >= 0) {
+            vels[static_cast<size_t>(found)] = static_cast<uint8_t>(velocity);
+        } else {
+            if (count < 8) {
+                notes[static_cast<size_t>(count)] = static_cast<uint8_t>(note);
+                vels[static_cast<size_t>(count)] = static_cast<uint8_t>(velocity);
+                ++count;
+            } else {
+                for (int k = 1; k < 8; ++k) {
+                    notes[static_cast<size_t>(k - 1)] = notes[static_cast<size_t>(k)];
+                    vels[static_cast<size_t>(k - 1)] = vels[static_cast<size_t>(k)];
+                }
+                notes[7] = static_cast<uint8_t>(note);
+                vels[7] = static_cast<uint8_t>(velocity);
+            }
+        }
+    }
     if (!is_drum && part.mono_poly == 0) {
         for (int i = 0; i < polyphony_; ++i) {
             if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
                  (1u << (i & 31))) == 0) continue;
             if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
             if (voice_note_[static_cast<size_t>(i)] < 0) continue;
-            release_voice(i, channel);
+            release_voice_mono(i, channel);
         }
     }
 
@@ -3524,64 +3683,52 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         }
         if (is_drum) {
             const uint32_t scale = envelope_rate_scale(params_.rate_hz);
-            put_u32(*voice, 292,
-                    kEnvRateTable[static_cast<uint32_t>(drum_release_base) & 127u] * scale);
+            const uint32_t drum_env_rate =
+                kEnvRateTable[static_cast<uint32_t>(drum_release_base) & 127u] * scale;
+            put_u32(*voice, 268, drum_env_rate);
+            put_u32(*voice, 288, drum_env_rate);
+            put_u32(*voice, 292, drum_env_rate);
+            put_u32(*voice, 276, 4u << 19);  // stage-0 target (sub_3BD70)
             put_u32(*voice, 280, 4u << 19);  // sub_3BD70 byte_F45C9 = 4
             put_u32(*voice, 300, scale * params_.tables->table47d40[52]);
-            const bool drum_max_filter =
-                drum_descriptor == nullptr || drum_descriptor[12] >= 16;
-            put_u32(*voice, 72, drum_max_filter ? 0x07FF8000u : 0x07C00000u);
-            // Driver dumps: maximal-cutoff drum voices use coefficient 1.0
-            // with filter flag 0x4000 set; cutoff-limited drums use 1.5
-            // (table47bc0 type 4) with flag 0x4000 clear.
-            put_u32(*voice, 124, drum_max_filter ? 0x3F800000u : 0x3FC00000u);
+            const MelodicFilter drum_filter = compute_drum_filter(
+                part, note, drum_descriptor, *params_.tables);
+            put_u32(*voice, 72, drum_filter.cutoff_field);
+            put_u32(*voice, 124, drum_filter.coefficient_bits);
             uint32_t vf = get_u32(*voice, 24);
-            if (drum_max_filter) {
+            if (drum_filter.filter_type == 4) {
                 vf |= 0x4000u;
             } else {
                 vf &= ~0x4000u;
             }
-            if (drum_descriptor != nullptr && drum_descriptor[13] < 94) {
+            if (drum_descriptor != nullptr && drum_descriptor[13] < 94 &&
+                part.attack_time <= 64) {
                 vf = (vf & ~3u) | 1u;
                 put_u32(*voice, 332, 0x07F80000u);
                 put_u32(*voice, 336, 1u);
+                put_u32(*voice, 268, drum_env_rate);
+                put_u32(*voice, 288, drum_env_rate);
+            }
+            // CC73 above 64 imposes the driver's attack-time curve on drum
+            // voices (kAttackCurve[delta], minimum index 16); lower values
+            // leave the descriptor/template attack stage unchanged.
+            if (part.attack_time > 64) {
+                const int delta = static_cast<int>(part.attack_time) - 64;
+                int attack = kAttackCurve[delta < 64 ? delta : 63];
+                if (attack < 16) attack = 16;
+                const int c7 = 2 * attack;
                 const uint32_t attack_rate =
-                    scale * params_.tables->table47ec0[118];
+                    scale * params_.tables->table47ec0[
+                        static_cast<size_t>(c7) & 0x7Fu];
                 put_u32(*voice, 268, attack_rate);
                 put_u32(*voice, 288, attack_rate);
+                put_u32(*voice, 332, 0x07F80000u);
+                put_u32(*voice, 336, 1u);
+                vf = (vf & ~3u) | 1u;
             }
             put_u32(*voice, 24, vf);
             if (drum_override != nullptr && drum_override->mask != 0) {
-                if ((drum_override->mask & 1u) != 0) {
-                    const int delta = (static_cast<int>(drum_override->cutoff) - 64) * 16;
-                    auto tune_cutoff = [&](int off) {
-                        const uint32_t field = get_u32(*voice, off);
-                        int param = static_cast<int>((field >> 15) & 0x7FFu);
-                        param += delta;
-                        if (param < 0) param = 0;
-                        if (param < 1) param = 1;
-                        if (param > 2047) param = 2047;
-                        put_u32(*voice, off, static_cast<uint32_t>(param | 0x800) << 15);
-                    };
-                    tune_cutoff(72);
-                }
-                if ((drum_override->mask & 2u) != 0) {
-                    const int offset = static_cast<int>(drum_override->resonance) - 64;
-                    int filter_type = 4 + (offset >= 0 ? offset / 16 : (offset - 15) / 16);
-                    if (filter_type < 0) filter_type = 0;
-                    if (filter_type > 31) filter_type = 31;
-                    if (params_.tables != nullptr &&
-                        static_cast<size_t>(filter_type) < params_.tables->table47bc0.size()) {
-                        const float coeff = params_.tables->table47bc0[static_cast<size_t>(filter_type)];
-                        uint32_t bits = 0;
-                        std::memcpy(&bits, &coeff, sizeof(bits));
-                        put_u32(*voice, 124, bits);
-                    }
-                    uint32_t fv = get_u32(*voice, 24);
-                    if (filter_type == 4) fv |= 0x4000u;
-                    else fv &= ~0x4000u;
-                    put_u32(*voice, 24, fv);
-                }
+                apply_drum_filter_override(*voice, drum_override, *params_.tables);
                 if ((drum_override->mask & 4u) != 0) {
                     const int offset = static_cast<int>(drum_override->attack) - 64;
                     const float factor = std::pow(2.0f, -static_cast<float>(offset) / 64.0f);
@@ -3814,6 +3961,13 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             }
         }
         start_voice(params_, voice_index);
+        if (is_drum) {
+            // Drum voices begin their amplitude envelope at zero; start_voice
+            // seeds field64 from the generic template envelope value, which
+            // would otherwise leave a one-shot drum decaying for seconds and
+            // leaking polyphony slots.
+            put_u32(*voice, 64, 0u);
+        }
         if (!is_drum && elem != nullptr && params_.tables != nullptr) {
             int sound106 = (16 * (static_cast<int>(elem[66]) - 64) *
                             (note - static_cast<int>(elem[67]))) / 256;
@@ -3926,6 +4080,35 @@ void NativeEngine::note_off_part(int channel, int note) {
     }
     const PartState& part = parts_[static_cast<size_t>(channel)];
     if (part.xg_raw[0x35] == 0) return;
+    bool mono_resume_current = false;
+    int mono_resume_note = -1;
+    int mono_resume_velocity = 0;
+    if (part.part_mode == 0 && part.mono_poly == 0) {
+        auto& notes = mono_notes_[static_cast<size_t>(channel)];
+        auto& vels = mono_notes_vel_[static_cast<size_t>(channel)];
+        uint8_t& count = mono_note_count_[static_cast<size_t>(channel)];
+        for (uint8_t k = 0; k < count; ++k) {
+            if (notes[static_cast<size_t>(k)] == static_cast<uint8_t>(note)) {
+                for (uint8_t j = k; j + 1 < count; ++j) {
+                    notes[static_cast<size_t>(j)] = notes[static_cast<size_t>(j + 1)];
+                    vels[static_cast<size_t>(j)] = vels[static_cast<size_t>(j + 1)];
+                }
+                --count;
+                break;
+            }
+        }
+        if (part_last_note_[static_cast<size_t>(channel)] == note &&
+            count > 0) {
+            mono_resume_current = true;
+            for (uint8_t k = 0; k < count; ++k) {
+                const int candidate = static_cast<int>(notes[static_cast<size_t>(k)]);
+                if (candidate > mono_resume_note) {
+                    mono_resume_note = candidate;
+                    mono_resume_velocity = static_cast<int>(vels[static_cast<size_t>(k)]);
+                }
+            }
+        }
+    }
     bool drum_force_release = false;
     if (parts_[static_cast<size_t>(channel)].part_mode != 0 &&
         note >= 0 && note < 128) {
@@ -3986,6 +4169,12 @@ void NativeEngine::note_off_part(int channel, int note) {
         } else {
             release_voice(i, channel);
         }
+    }
+    if (mono_resume_current && mono_resume_note >= 0 && mono_resume_velocity > 0) {
+        mono_retriggering_ = true;
+        note_on_part(channel, mono_resume_note, mono_resume_velocity,
+                     part.bank_msb, part.bank_lsb, part.program);
+        mono_retriggering_ = false;
     }
 }
 
@@ -4090,6 +4279,12 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
                                 voice_delayed_decay_target_[static_cast<size_t>(i)]) << 19);
                     put_u32(*voice, 264, get_u32(*voice, 280));
                     put_u32(*voice, 268, get_u32(*voice, 292));
+                    if (voice_is_drum_[static_cast<size_t>(i)] != 0) {
+                        // The drum work item moves to its final silent stage;
+                        // when the envelope reaches the target the voice
+                        // renderer then sets the retire flag.
+                        put_u32(*voice, 272, 2u);
+                    }
                     voice_delayed_decay_pending_[static_cast<size_t>(i)] = 0;
                 }
             }

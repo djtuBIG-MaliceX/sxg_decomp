@@ -214,6 +214,10 @@ private:
     std::array<uint8_t, 512> voice_held_sostenuto_{};
     std::array<uint8_t, 512> voice_sostenuto_captured_{};
     std::array<int8_t, 16> part_last_note_{};
+    std::array<std::array<uint8_t, 8>, 16> mono_notes_{};
+    std::array<std::array<uint8_t, 8>, 16> mono_notes_vel_{};
+    std::array<uint8_t, 16> mono_note_count_{};
+    bool mono_retriggering_ = false;
     std::array<uint8_t, 512> voice_attack_time_{};
     std::array<uint8_t, 512> voice_decay_time_{};
     std::array<uint32_t, 512> voice_instance_{};
@@ -258,6 +262,7 @@ private:
     void all_sound_off_part(int channel);
     void reset_controllers_part(int channel);
     void release_voice(int index, int channel);
+    void release_voice_mono(int index, int channel);
     void refresh_voice_pitch(int channel);
     void apply_rpn_nrpn(int channel);
     const DrumSetupOverride* drum_setup_for(int channel, int note) const;

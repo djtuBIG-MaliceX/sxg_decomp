@@ -37,7 +37,7 @@ fully wired into normal playback.
 | CC10 Pan | DONE | Part pan + element/drum pan tables; sounding voices refreshed. |
 | CC64 Hold1 / CC66 Sostenuto | DONE | Note-off defers release; pedal-up releases pending voices; supported by `all_notes_off`. |
 | CC67 Soft Pedal | PARTIAL | Stored and used by filter velocity sensitivity path; not a full original soft-pedal gain response. |
-| CC71 Resonance / CC74 Brightness | DONE | Active melodic filter recomputed; drum filter overrides supported. |
+| CC71 Resonance / CC74 Brightness | DONE | Active melodic filter recomputed; drum voices now recompute cutoff and filter type from descriptor[12] + CC74/CC71 using the driver `sub_16DE4` cutoff/type clamping (`word+106`, cutoff cap 2048/1920 rule). Verified against original drum voice dumps and audio probes. |
 | CC72 Release / CC73 Attack / CC75 Decay | DONE | Part times stored; envelope/EG rates and active drum decay refreshed. NRPN 01 64 active-drum delayed-rate update added. Residual timing/spectral parity noted below. |
 | CC76/77/78 Vibrato Rate/Depth/Delay | PARTIAL | Rate/depth drive the vibrato LFO; vibrato delay now gates LFO onset (approximate non-default timing). |
 | CC91 Reverb / CC93 Chorus / CC94 Variation Send | PARTIAL | Voice sends and effect routing are wired; reverb wet level/timbre still has a documented residual delta against the original driver. |
@@ -319,7 +319,11 @@ This section supersedes older status cells below where they conflict.
 - **Default effect send levels**: reverb/chorus use the driver's normalized inverted bus send scalar (`slice1_gain=-1.77`, `slice2=-1.5`); captured driver reverb coefficients are used unscaled. Max-reverb Hakai full-mix ratio is 0.914; sustained sine wet energy is tuned to the original scale.
 - **XG Bank MSB 127**: in XG mode Bank MSB 127 selects the drum table on any channel, and a drum channel whose bank is changed away from 127 uses melodic voices. Channel 9 bank 0 matches channel 0 piano exactly; channel 0 bank 127 matches channel 9 drums exactly.
 - **Reverb/chorus type builders**: type coefficient sets are now captured/ported from the original driver builders (`sub_19723`/`sub_19A39` reverb, `sub_1A2FD`/`sub_1A59A` chorus) into `native/sxg_effect_presets.cpp` and selected when the effect type changes without overwriting live parameter edits. Verified reverb type 1 vs 2 rendering trends match original.
+- **Drum delayed-decay retirement**: when a one-shot drum reaches its delayed envelope target, the delayed-decay work item now advances the envelope stage to 2 so the renderer retires it. `TheSuxorianDiamond_BGM1_new.mid` steady drum-active counts stay near the original (~30–40 vs saturation at 512), and the isolated drum-59 probe retires at 10 s (original ~8 s).
+- **Native player startup banks**: the offline player now performs the driver's channel-9 Bank MSB 127 default and applies bank-select updates consistently, fixing default drum-channel presets and explicit Bank MSB 127 routing.
+- **Drum controller and mono fixes**: CC73 attack values above 64 update drum attack envelopes; CC74/CC71 filter offsets apply to drum voices; CC126/CC127 mode switching only changes state for values ≤ 16 while latching the mode; mono note-on releases existing part voices and portamento rate/CC5 remains active.
 - **Verified probes**: Planet/Waspy pitch/band probes remain aligned with the original RMS/centroid envelopes; B3 long-note RMS matches original at 0.1/1/2/3/3.9 s (native 1276/786/339/134/48 vs original 1263/701/310/121/44).
+- **Open parity items**: mono/portamento articulation still differs on `GABBERXG3.mid` channel 1; WaspySyn filter-EG attack on `JazzJackrabbit_CDDeckstar_XG.mid`; channel-7 GS SysEx transpose/effects in `YS4DW_8820.MID`; transpose, pitch-LFO and mixed effects in `Yasutaka Nakata - Xgroove (XG).mid`.
 
 ### Remaining deltas / verification notes
 

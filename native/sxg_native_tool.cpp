@@ -325,6 +325,9 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
                     bank_lsb[i] = 0;
                     program[i] = 0;
                 }
+                if (info.kind != sxg::SysExKind::GsReset) {
+                    bank_msb[9] = 0x7F;
+                }
             }
         }
     }
