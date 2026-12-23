@@ -37,6 +37,24 @@ cmake --build build-win64 --config Release
 
 ```
 
+## CI builds
+
+[`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) builds and tests the Windows targets with MSVC on GitHub Actions:
+
+- `windows-x86` (`cmake -A Win32`, `-DSXG_BUILD_TESTS=ON`) builds `sxg_native_play.exe`, `sxg_native_tool.exe`, `syxg50_clap.clap`, `sxg_original_play.exe`, `sxg_vst_play.exe`, and the Catch2 tests. The original-driver player requires MSVC x86 for its inline assembly shims.
+- `windows-x64` (`cmake -A x64`, `-DSXG_BUILD_TESTS=ON`) builds the native CLI tools, CLAP plugin, and tests. The 32-bit-only original-driver and VST harnesses are skipped by the root `CMakeLists.txt`.
+- Each job runs `ctest`, smoke-tests `--help`, and uploads `syxg50-windows-x86.zip` / `syxg50-windows-x64.zip` containing the binaries, `config.ini`, and `LICENSE.md`. No original driver binaries or ROM tables are packaged.
+- Pushes to `master` (and manual `workflow_dispatch` runs) publish or update the `nightly` GitHub release with checksums. Pull requests build and test only.
+
+### Linux and macOS support (not yet wired into CI)
+
+The portable engine already has compile-time backends for ALSA and CoreAudio/CoreMIDI, but these changes are needed before adding Linux/macOS jobs:
+
+- **`CMakeLists.txt`**: gate `add_subdirectory(original)` on `WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4`. The `original/` sources include `<windows.h>` and MSVC x86 inline assembly; as written, any 32-bit Linux configure would try to build them and fail.
+- **Linux**: install `cmake`, `ninja-build`, `g++`, `pkg-config`, and `libasound2-dev` (`libasound2-dev:i386` with `-m32` and multilib for 32-bit) so `find_package(ALSA)` enables real audio/MIDI; without ALSA the tools compile with silent audio and no live MIDI input. `sxg_original_play` and `sxg_vst_play` remain Windows-only.
+- **macOS**: the native audio/MIDI backends link `AudioToolbox`, `CoreAudio`, and `CoreMIDI`. The CLAP target currently builds a flat `syxg50_clap.clap`; a proper macOS CLAP bundle (`Contents/MacOS`, `Info.plist`, optionally ad-hoc signing) is still needed, matching the reference workflow's `cpp/clap/Info.plist.in` approach.
+- **Packaging/tests**: publish Linux `.tar.gz` and macOS archives, and run `ctest` (plus cross-architecture tests under QEMU if 32-bit/ARM Linux builds are added).
+
 ## Reverse-engineering inputs
 
 <strong>NO COPYRIGHTED WAVEROMS OR SYSTEM FILES ARE TO BE COMMITED IN THIS REPO</strong>
@@ -65,6 +83,9 @@ Bot-friendly research dump all located in [`docs/`](docs/README.md).
 ## Notes
 
 There are most certainly going to be inaccuracies with this reverse-engineered attempt, but there will be best attempts at retaining the overall spirit of what is supposed to be a black-box reverse-engineering of a wonderful MIDI synthesizer.  Find something, say something.
+
+**Linux and macOS support:** The portable native engine is designed to be multiplatform, with ALSA and CoreAudio/CoreMIDI backends, but CI currently builds and tests Windows only. Linux and macOS are planned for a later stage; the exact remaining changes (Windows-only `original/` CMake guard, ALSA multilib dependencies, and macOS CLAP bundle packaging) are listed in [CI builds](#ci-builds). The `sxg_original_play` and `sxg_vst_play` harnesses are Windows-only.
+
 
 Of course, this repository only exists thanks to significant advancements in AI-assisted development, as well as other resources available over the years:
 
