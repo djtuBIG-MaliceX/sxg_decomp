@@ -102,7 +102,7 @@ fully wired into normal playback.
 | Variation simple families `01..0B`, `14..16`, `41..4E` plus fallback `12`/`1A..4E` | PARTIAL | Portable fallback kernels wired; unknown type numbers now select the simple fallback instead of disabling; parameter maps approximate. |
 | Variation kernels `0C/0D`, `0E..11`, `13`, `17`, `18`, `19` | PARTIAL | Ported kernels selected; detailed edit-parameter mapping and exact parity are incomplete. Remaining types use the approximate simple fallback. |
 | Variation connection/part routing | PARTIAL | Insertion connection/part gating implemented; full system/insertion chain behavior and part effect-disable semantics are incomplete. |
-| Variation control depths (MW/Bend/CAT/AC1/AC2) | PARTIAL | Parsed and computed for the simple variation state; not fully applied across all kernels. |
+| Variation control depths (MW/Bend/CAT/AC1/AC2) | PARTIAL | Parsed and combined across routed parts by summing active controller contributions (instead of diluting by 16); applied to simple delay/modulation families, but not yet every ported kernel. |
 | Effect bypass masks/returns/pan | DONE | Dynamic slice masks, return levels, pans, sends, and effect-to-effect routing are generated in `update_effect_config`. |
 
 ### Voice, drum, polyphony, and controller behavior
@@ -204,6 +204,9 @@ This section supersedes older status cells below where they conflict.
 - **QS300 4B bulk capture**: Yamaha `43 0n 4B` bulk and parameter-change
   forms are classified as XG bulk dumps, and `NativeEngine` retains the raw
   payload/address through `qs300_bulk()`; live voice import remains separate.
+- **Variation control-depth summation**: simple variation modulation now sums
+  active MW/Bend/CAT/AC1/AC2 control-depth contributions across routed parts
+  rather than averaging over all 16 parts; default zero-control behavior unchanged.
 - **GS effect pre-LPF**: reverb (`40 01 32`) and chorus (`40 01 39`)
   pre-LPF values apply a one-pole low-pass to the corresponding effect send
   slices (`EffectConfig::pre_lpf1/2`); 0 stays bypass. Character (`40 01 31`)

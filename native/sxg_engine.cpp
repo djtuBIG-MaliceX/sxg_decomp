@@ -3776,9 +3776,10 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
         put_u32(*voice, 60, pitch_rate_from_word(word, params_.rate_hz));
     }
     // Combine MW / Bend / CAT / AC1 / AC2 variation control depths with the
-    // matching per-part controller state. Average over routed parts.
+    // matching per-part controller state. System/insertion variation controls
+    // sum across routed parts (unmodulated parts contribute zero, rather than
+    // diluting an active controller by 1/16).
     float control_sum = 0.0f;
-    int control_count = 0;
     const XgEffectState& var_fx = xg_effects_[2];
     for (int ch = 0; ch < 16; ++ch) {
         if (var_fx.connection == 0 && var_fx.part != 127 &&
@@ -3796,11 +3797,9 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
         for (int i = 0; i < 5; ++i) {
             control_sum += (static_cast<float>(var_fx.control_depth[static_cast<size_t>(i)]) / 64.0f) * vals[i];
         }
-        ++control_count;
     }
-    var_simple_.control[0] = control_count > 0
-        ? std::max(-1.0f, std::min(1.0f, control_sum / static_cast<float>(control_count)))
-        : 0.0f;
+    var_simple_.control[0] =
+        std::max(-1.0f, std::min(1.0f, control_sum));
     var_simple_.sample_rate = params_.rate_hz;
     const int ml = master_l * static_cast<int>(master_volume_) / 127;
     const int mr = master_r * static_cast<int>(master_volume_) / 127;
