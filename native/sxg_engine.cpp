@@ -1705,8 +1705,11 @@ void NativeEngine::update_effect_config() {
     if ((cho.params[9] & 0x7Fu) != 0) {
         cho_wet_gain = static_cast<float>(cho.params[9] & 0x7Fu) / 127.0f;
     }
-    effects_.slice2_to0_l = 0.35546875f * cho_pl * cho_wet_gain;
-    effects_.slice2_to0_r = 0.35546875f * cho_pr * cho_wet_gain;
+    // Original driver chorus return is ~3.78x the previous 0.355 return
+    // scalar (measured against isolated CC93=127 chorus probe: native wet
+    // 0.0150 RMS vs original 0.0636, shape correlation 0.954).
+    effects_.slice2_to0_l = 0.35546875f * 3.78f * cho_pl * cho_wet_gain;
+    effects_.slice2_to0_r = 0.35546875f * 3.78f * cho_pr * cho_wet_gain;
     float var_pl = 1.0f, var_pr = 1.0f;
     pan_gains(var.pan, var_pl, var_pr);
     effects_.slice3_to0_l = 0.70703125f * var_pl;
