@@ -4210,7 +4210,15 @@ void NativeEngine::note_off_part(int channel, int note) {
             oldest_instance = id;
         }
     }
-    if (!have_instance) return;
+    if (!have_instance) {
+        if (mono_resume_current && mono_resume_note >= 0 && mono_resume_velocity > 0) {
+            mono_retriggering_ = true;
+            note_on_part(channel, mono_resume_note, mono_resume_velocity,
+                         part.bank_msb, part.bank_lsb, part.program);
+            mono_retriggering_ = false;
+        }
+        return;
+    }
     for (int i = 0; i < 512; ++i) {
         if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
              (1u << (i & 31))) == 0) continue;
