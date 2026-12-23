@@ -264,6 +264,7 @@ private:
     void reset_controllers_part(int channel);
     void release_voice(int index, int channel);
     void release_voice_mono(int index, int channel);
+    void retune_mono_voice(int index, int channel, int new_note, int velocity);
     void refresh_voice_pitch(int channel);
     void apply_rpn_nrpn(int channel);
     const DrumSetupOverride* drum_setup_for(int channel, int note) const;

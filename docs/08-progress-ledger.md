@@ -330,7 +330,8 @@ This section supersedes older status cells below where they conflict.
 - **WaspySyn probe**: `JazzJackrabbit_CDDeckstar_XG.mid` isolated WaspySyn attack probe correlation `0.989`, high-band/centroid envelopes aligned with original; full-track RMS `0.362` vs `0.322` remains a mix-level delta.
 - **Xgroove probe**: full-mix RMS now `0.2108` vs original `0.2036`. Transpose (`+2` master, part note shifts including part 7 `+12`, part 2 `-12`, part 11 `+5`), detune, Phaser1 variation, and channel-4 MW-LFO vibrato were exercised. Isolated `08 04 20 1f` MW-LFO part probe shows native and original vibrato oscillating over the same frequency bins and rate.
 - **Mono restore velocity fix**: mono Note Off retrigger now uses `part+219` semantics, i.e. the most recent real note-on velocity, rather than the saved velocity of the restored key. Isolated mono-restore probe amplitude improved from native `0.200` vs original `0.078` to `0.087` vs `0.078`. Full `GABBERXG3.mid` channel-1 note/timing articulation still remains open.
-- **Open parity items**: mono/portamento articulation still differs on `GABBERXG3.mid` channel 1 (remaining note-selection/phrasing behavior after the velocity fix).
+- **Mono portamento legato**: with CC65 portamento enabled in mono mode, overlapping notes now retune the active mono voice (both on new Note On and Note Off held-note restore) instead of releasing and respawning, preserving envelope/amplitude and gliding pitch. Isolated full-pre probe: native RMS `0.33/0.324/0.263` at 0.6/0.8/1.2 s vs original `0.403/0.398/0.402`; pitch tracks `26.9 -> 247.6 -> 26.9 Hz` in both. `GABBERXG3` channel-1 RMS improved `0.1888 -> 0.2411` vs original `0.3692`.
+- **Open parity items**: mono/portamento amplitude decay during held-note restore still differs on `GABBERXG3.mid` channel 1.
 
 ### Remaining deltas / verification notes
 

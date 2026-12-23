@@ -2686,6 +2686,32 @@ void NativeEngine::release_voice_mono(int index, int channel) {
     voice_sostenuto_captured_[static_cast<size_t>(index)] = 0;
 }
 
+void NativeEngine::retune_mono_voice(int index, int channel, int new_note,
+                                     int velocity) {
+    if (index < 0 || index >= 512 || channel < 0 || channel >= 16) return;
+    const int old_note = voice_note_[static_cast<size_t>(index)];
+    if (old_note < 0 || old_note >= 128 || new_note < 0 || new_note >= 128) return;
+    const PartState& part = parts_[static_cast<size_t>(channel)];
+    const int delta = (new_note - old_note) * 100;
+    const int old_abs = static_cast<int>(voice_base_pitch_cents_[static_cast<size_t>(index)]) +
+        part_pitch_offset_cents(part) +
+        static_cast<int>(part.note_shift) * 100 +
+        transpose_semitones_ * 100 + master_tune_cents_ +
+        part_aftertouch_pitch_cents(part, old_note);
+    voice_base_pitch_cents_[static_cast<size_t>(index)] =
+        static_cast<int16_t>(static_cast<int>(voice_base_pitch_cents_[static_cast<size_t>(index)]) + delta);
+    voice_note_[static_cast<size_t>(index)] = static_cast<int16_t>(new_note);
+    voice_velocity_[static_cast<size_t>(index)] = static_cast<uint8_t>(velocity & 0x7F);
+    if (part.portamento != 0 && part.portamento_time > 0) {
+        voice_porta_cents_[static_cast<size_t>(index)] = static_cast<float>(old_abs);
+        voice_porta_remaining_[static_cast<size_t>(index)] = static_cast<float>(delta < 0 ? -delta : delta);
+        voice_porta_rate_[static_cast<size_t>(index)] =
+            portamento_cents_per_sec(static_cast<int>(part.portamento_time), output_rate_hz_);
+    } else {
+        voice_porta_remaining_[static_cast<size_t>(index)] = 0.0f;
+    }
+}
+
 void NativeEngine::release_voice(int index, int channel) {
     if (index < 0 || index >= 512 ||
         channel < 0 || channel >= 16) {
@@ -3667,6 +3693,27 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         }
     }
     if (!is_drum && part.mono_poly == 0) {
+        bool have_active = false;
+        if (part.portamento != 0 && part.portamento_time > 0 && !mono_retriggering_) {
+            for (int i = 0; i < polyphony_; ++i) {
+                if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+                     (1u << (i & 31))) == 0) continue;
+                if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
+                if (voice_note_[static_cast<size_t>(i)] < 0) continue;
+                have_active = true;
+            }
+            if (have_active) {
+                for (int i = 0; i < polyphony_; ++i) {
+                    if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+                         (1u << (i & 31))) == 0) continue;
+                    if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
+                    if (voice_note_[static_cast<size_t>(i)] < 0) continue;
+                    retune_mono_voice(i, channel, note, velocity);
+                }
+                part_last_note_[static_cast<size_t>(channel)] = static_cast<int8_t>(note);
+                return true;
+            }
+        }
         for (int i = 0; i < polyphony_; ++i) {
             if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
                  (1u << (i & 31))) == 0) continue;
@@ -4208,6 +4255,23 @@ void NativeEngine::note_off_part(int channel, int note) {
         if (!have_instance || id < oldest_instance) {
             have_instance = true;
             oldest_instance = id;
+        }
+    }
+    if (mono_resume_current && mono_resume_note >= 0 && part.portamento != 0 &&
+        part.portamento_time > 0) {
+        bool retuned = false;
+        for (int i = 0; i < 512; ++i) {
+            if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+                 (1u << (i & 31))) == 0) continue;
+            if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
+            if (voice_note_[static_cast<size_t>(i)] != note) continue;
+            retune_mono_voice(i, channel, mono_resume_note, mono_resume_velocity);
+            retuned = true;
+        }
+        if (retuned) {
+            part_last_note_[static_cast<size_t>(channel)] =
+                static_cast<int8_t>(mono_resume_note);
+            return;
         }
     }
     if (!have_instance) {
