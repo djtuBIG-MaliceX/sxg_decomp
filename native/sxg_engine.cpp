@@ -1442,12 +1442,21 @@ void NativeEngine::update_effect_config() {
     }
     if (rev_on && rev_has_params) {
         const float rt = static_cast<float>(rev.params[0] & 0x7Fu);
-        if (rt > 0.0f) {
+        if (rt > 0.0f && rev.gs_reverb_macro < 0) {
             const float norm = std::min(1.0f, rt / 69.0f);
             reverb_.cbc74 = 0.90f + 0.090f * norm;
             reverb_.cbc9c = 0.90f + 0.090f * norm;
             reverb_.cbcd0 = 0.90f + 0.090f * norm;
             reverb_.cbd00 = 0.90f + 0.090f * norm;
+        } else if (rt > 0.0f && rev.gs_reverb_macro >= 0) {
+            // GS time edits only nudge the captured macro preset's main
+            // feedback; the old 0.90..0.99 rebuild over-brightened and
+            // over-lengthened GS plate tails (MIRROR 1.20x -> 0.93x).
+            const float delta = (rt >= 64.0f)
+                ? (rt - 64.0f) * 0.00010f
+                : (rt - 64.0f) * 0.00014f;
+            reverb_.cbc74 += delta;
+            if (reverb_.cbc74 > 0.995f) reverb_.cbc74 = 0.995f;
         }
         const float diffusion = static_cast<float>(rev.params[1] & 0x7Fu) / 10.0f;
         if (diffusion > 0.0f) {
