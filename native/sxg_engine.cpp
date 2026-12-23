@@ -749,7 +749,8 @@ int part_pitch_offset_cents(const PartState& p) {
     const int delta = static_cast<int>(p.pitch_bend) - 8192;
     const int bend = (delta * static_cast<int>(p.pitch_bend_range) * 100) / 8192;
     return bend + static_cast<int>(p.fine_tune_cents) +
-           static_cast<int>(p.coarse_tune_semitones) * 100;
+           static_cast<int>(p.coarse_tune_semitones) * 100 +
+           static_cast<int>(p.detune);
 }
 
 int part_aftertouch_pitch_cents(const PartState& p, int note) {
@@ -1237,11 +1238,29 @@ void NativeEngine::reset_xg_effects() {
     reset_effect_dsp();
 }
 
+namespace {
+// XG Effect1 reverb Type MSB/LSB -> driver internal reverb type index
+// (verified against the original driver: Hall 1/2 -> 1/2, Room 1/2/3 ->
+// 3/4/5, Stage 1/2 -> 6/7, Plate -> 8; MSB 0 and >=5 disable the effect).
+int xg_reverb_internal_type(uint8_t msb, uint8_t lsb) {
+    switch (msb) {
+        case 0x01: return lsb == 1 ? 2 : 1;
+        case 0x02: return lsb == 1 ? 4 : (lsb == 2 ? 5 : 3);
+        case 0x03: return lsb == 1 ? 7 : 6;
+        case 0x04: return 8;
+        default: return 0;
+    }
+}
+}  // namespace
+
 void NativeEngine::update_effect_config() {
     const XgEffectState& rev = xg_effects_[0];
     const XgEffectState& cho = xg_effects_[1];
     const XgEffectState& var = xg_effects_[2];
-    const bool rev_on = rev.type_msb >= 1 && rev.type_msb <= 0x13;
+    const int reverb_internal_type = rev.gs_reverb_macro >= 0
+        ? (rev.gs_reverb_macro <= 5 ? 100 + rev.gs_reverb_macro : 0)
+        : xg_reverb_internal_type(rev.type_msb, rev.type_lsb);
+    const bool rev_on = reverb_internal_type > 0;
     bool cho_on = false;
     effects_.kernel_slice2 = nullptr;
     effects_.kernel_context2 = nullptr;
@@ -1359,6 +1378,21 @@ void NativeEngine::update_effect_config() {
                 effects_.kernel_context3 = &var_24de3_;
                 break;
             default:
+                // Remaining XG variation type numbers use the portable
+                // approximate family rather than silently disabling the
+                // effect (covers type 0x12 and 0x1A..0x4E fallbacks).
+                if (var_msb >= 0x01 && var_msb <= 0x4E) {
+                    var_on = true;
+                    var_simple_.type_msb = var.type_msb;
+                    var_simple_.type_lsb = var.type_lsb;
+                    for (size_t i = 0; i < var.params.size(); ++i) {
+                        var_simple_.params[i] = static_cast<uint8_t>(var.params[i] & 0x7Fu);
+                    }
+                    var_simple_.sample_rate = params_.rate_hz;
+                    effects_.kernel_slice3 = &render_variation_simple_kernel;
+                    effects_.kernel_context3 = &var_simple_;
+                    var_simple_selected = true;
+                }
                 break;
         }
     }
@@ -1367,15 +1401,30 @@ void NativeEngine::update_effect_config() {
     // Apply the original driver's reverb/chorus type coefficient builders
     // only when the selected type changes; live edit parameters afterwards
     // must not be overwritten by a type preset.
-    const int reverb_preset_type = rev_on ? static_cast<int>(rev.type_msb) : 0;
+    const int reverb_preset_type = rev_on ? reverb_internal_type : 0;
     if (reverb_preset_type != applied_reverb_type_) {
-        if (reverb_preset_type > 0 && reverb_preset_type < 20) {
+        if (reverb_preset_type >= 100 && reverb_preset_type <= 105) {
+            apply_reverb_gs_macro_preset(reverb_, reverb_preset_type - 100);
+        } else if (reverb_preset_type > 0 && reverb_preset_type < 20) {
             apply_reverb_type_preset(reverb_, reverb_preset_type);
         } else {
             init_default_reverb_state(reverb_);
             if (!reverb_buffer_.empty()) reverb_.buffer = reverb_buffer_.data();
         }
+        // Output tap coefficients in the original driver are the type's
+        // base values scaled by reverb return level / 64.  The preset tables
+        // contain the level-64 base values.
+        reverb_output_base_ = {reverb_.cbcd4, reverb_.cbcd8,
+                               reverb_.cbd04, reverb_.cbd08};
         applied_reverb_type_ = reverb_preset_type;
+    }
+    {
+        const float rev_scale_calc = rev.return_level == 0 ? 0.0f
+            : static_cast<float>(rev.return_level) / 64.0f;
+        reverb_.cbcd4 = reverb_output_base_[0] * rev_scale_calc;
+        reverb_.cbcd8 = reverb_output_base_[1] * rev_scale_calc;
+        reverb_.cbd04 = reverb_output_base_[2] * rev_scale_calc;
+        reverb_.cbd08 = reverb_output_base_[3] * rev_scale_calc;
     }
     const int chorus_preset_type = cho_on ? cho_type : 0;
     if (chorus_preset_type != applied_chorus_type_) {
@@ -1444,15 +1493,9 @@ void NativeEngine::update_effect_config() {
     xg_effects_[0].active = rev_on;
     xg_effects_[1].active = cho_on;
     xg_effects_[2].active = var_on;
-    // Return level 64 is unity for the default driver scaling. Scale the
-    // slice mix gains linearly around that point.
-    const float rev_scale = rev.return_level == 0 ? 0.0f
-        : static_cast<float>(rev.return_level) / 64.0f;
-    // The portable kernels run on normalized float ring slices while the
-    // driver's send scalars are applied to the original 1/32-scaled bus.
-    // Calibrated against the original wet/dry ratios: CC91=127 gives .59
-    // vs original .64; CC93=127 gives .37 vs original .37.
-    effects_.slice1_gain = -0.03125f * rev_scale * 48.0f;
+    // Reverb return level is applied inside the kernel output taps above;
+    // the slice mixer adds the kernel output at unity like sub_250E0.
+    effects_.slice1_gain = 1.0f;
     const float cho_scale = cho.return_level == 0 ? 0.0f
         : static_cast<float>(cho.return_level) / 64.0f;
     effects_.slice2_l = -0.03125f * cho_scale * 48.0f;
@@ -1511,13 +1554,6 @@ void NativeEngine::update_effect_config() {
     effects_.slice2_to1_r = effects_.slice2_to1_l;
     if (!cho_to_rev) mask |= 0x80u;
     effects_.disable_mask = mask;
-    if (std::getenv("SXG_DEBUG_FX") != nullptr) {
-        std::fprintf(stderr, "FX rev=%d cho=%d var=%d mask=%x k2=%p s2=%g/%g to0=%g/%g\n",
-                     int(rev_on), int(cho_on), int(var_on), mask,
-                     reinterpret_cast<void*>(effects_.kernel_slice2),
-                     effects_.slice2_l, effects_.slice2_r,
-                     effects_.slice2_to0_l, effects_.slice2_to0_r);
-    }
 }
 
 void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, size_t len) {
@@ -1577,14 +1613,17 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
         if (lo == 0x00 && len >= 2) {
             xg_effects_[0].type_msb = data[0] & 0x7F;
             xg_effects_[0].type_lsb = data[1] & 0x7F;
+            xg_effects_[0].gs_reverb_macro = -1;
             effect_changed = true;
         } else if (lo >= 0x02 && lo <= 0x0B) {
             xg_effects_[0].params[lo - 0x02] = data[0] & 0x7F;
             effect_changed = true;
         } else if (lo == 0x0C) {
             xg_effects_[0].return_level = data[0] & 0x7F;
+            effect_changed = true;
         } else if (lo == 0x0D) {
             xg_effects_[0].pan = data[0] & 0x7F;
+            effect_changed = true;
         } else if (lo >= 0x10 && lo <= 0x15) {
             xg_effects_[0].params[10 + (lo - 0x10)] = data[0] & 0x7F;
             effect_changed = true;
@@ -1598,10 +1637,13 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
             effect_changed = true;
         } else if (lo == 0x2C) {
             xg_effects_[1].return_level = data[0] & 0x7F;
+            effect_changed = true;
         } else if (lo == 0x2D) {
             xg_effects_[1].pan = data[0] & 0x7F;
+            effect_changed = true;
         } else if (lo == 0x2E) {
             xg_effects_[1].send_to_reverb = data[0] & 0x7F;
+            effect_changed = true;
         } else if (lo >= 0x30 && lo <= 0x35) {
             xg_effects_[1].params[10 + (lo - 0x30)] = data[0] & 0x7F;
             effect_changed = true;
@@ -1632,19 +1674,26 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
             }
         } else if (lo == 0x56) {
             xg_effects_[2].return_level = data[0] & 0x7F;
+            effect_changed = true;
         } else if (lo == 0x57) {
             xg_effects_[2].pan = data[0] & 0x7F;
+            effect_changed = true;
         } else if (lo == 0x58) {
             xg_effects_[2].send_to_reverb = data[0] & 0x7F;
+            effect_changed = true;
         } else if (lo == 0x59) {
             xg_effects_[2].send_to_chorus = data[0] & 0x7F;
+            effect_changed = true;
         } else if (lo == 0x5A) {
             xg_effects_[2].connection = data[0] & 0x7F;
+            effect_changed = true;
         } else if (lo == 0x5B) {
             xg_effects_[2].part = data[0] & 0x7F;
+            effect_changed = true;
         } else if (lo >= 0x5C && lo <= 0x60) {
             xg_effects_[2].control_depth[lo - 0x5C] =
                 static_cast<int8_t>(static_cast<int>(data[0] & 0x7F) - 64);
+            effect_changed = true;
         } else if (lo >= 0x70 && lo <= 0x75) {
             xg_effects_[2].params[10 + (lo - 0x70)] = data[0] & 0x7F;
             effect_changed = true;
@@ -1777,9 +1826,14 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
         const uint8_t value = data[0] & 0x7F;
         switch (lo) {
             case 0x30: { // REVERB MACRO: 0 Room1,1 Room2,2 Room3,3 Hall1,4 Hall2,5 Plate,6 Delay,7 Pan Delay
-                static constexpr uint8_t kReverbMacroToXg[8] = {3, 4, 5, 1, 2, 8, 9, 12};
-                xg_effects_[0].type_msb = kReverbMacroToXg[value & 7u];
-                xg_effects_[0].type_lsb = 0;
+                // The original driver maps GS macros 0..5 onto XG reverb
+                // types; macro 6/7 (delay types) leave the reverb block off.
+                static constexpr uint8_t kReverbMacroMsb[8] = {2, 2, 2, 1, 1, 4, 0, 0};
+                static constexpr uint8_t kReverbMacroLsb[8] = {0, 1, 2, 0, 1, 0, 0, 0};
+                xg_effects_[0].type_msb = kReverbMacroMsb[value & 7u];
+                xg_effects_[0].type_lsb = kReverbMacroLsb[value & 7u];
+                xg_effects_[0].gs_reverb_macro = static_cast<int8_t>(value & 7u);
+                xg_effects_[0].params.fill(0);
                 reset_effect_dsp();
                 update_effect_config();
                 break;
@@ -1818,9 +1872,6 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
         const uint8_t channel = kGsPartToChannel[mid & 0x0Fu];
         PartState& p = parts_[static_cast<size_t>(channel)];
         const uint8_t value = data[0] & 0x7F;
-        if (std::getenv("SXG_DEBUG_GS") != nullptr) {
-            std::fprintf(stderr, "GS part ch=%u lo=%02x val=%u\n", channel, lo, value);
-        }
         switch (lo) {
             case 0x00: p.program = value; p.sysex_program_locked = true; break; // TONE NUMBER
             case 0x01: p.program = value; break; // P.C. VALUE
@@ -2225,10 +2276,23 @@ void NativeEngine::all_notes_off() {
     reset_voices();
 }
 
+int NativeEngine::resolve_part(int midi_channel) const {
+    if (midi_channel < 0 || midi_channel >= 16) return midi_channel;
+    // XG/GS Multi Part Rx Channel: parts listen on their assigned MIDI
+    // channel. Defaults are identity (part i -> channel i).
+    for (size_t p = 0; p < parts_.size(); ++p) {
+        if (parts_[p].rcv_channel == static_cast<uint8_t>(midi_channel)) {
+            return static_cast<int>(p);
+        }
+    }
+    return midi_channel;
+}
+
 void NativeEngine::all_notes_off(int channel) {
     if (channel < 0 || channel >= 16) {
         return;
     }
+    channel = resolve_part(channel);
     const PartState& p = parts_[static_cast<size_t>(channel)];
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] != channel ||
@@ -2253,6 +2317,7 @@ void NativeEngine::all_sound_off(int channel) {
     if (channel < 0 || channel >= 16) {
         return;
     }
+    channel = resolve_part(channel);
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] == channel) {
             deactivate_index(i);
@@ -2287,6 +2352,7 @@ void NativeEngine::reset_controllers(int channel) {
     if (channel < 0 || channel >= 16) {
         return;
     }
+    channel = resolve_part(channel);
     parts_[static_cast<size_t>(channel)].apply_cc(121, 0);
     // Releasing Hold1/Sostenuto can release notes that were waiting on them.
     for (int i = 0; i < 512; ++i) {
@@ -2381,22 +2447,6 @@ void NativeEngine::advance_eg_tick() {
         filter_eg_advance(filter_eg_[static_cast<size_t>(i)], part);
         pitch_eg_advance(pitch_eg_[static_cast<size_t>(i)], part);
         apply_voice_eg(i, ch);
-        if (std::getenv("SXG_DEBUG_EG") != nullptr) {
-            const auto& fe = filter_eg_[static_cast<size_t>(i)];
-            VoiceParamState* v = params_.voices[static_cast<size_t>(i)];
-            const PartState& pp = parts_[static_cast<size_t>(ch)];
-            float f136=0,f140=0; if(v){std::memcpy(&f136, v->bytes.data()+136, 4); std::memcpy(&f140, v->bytes.data()+140, 4);}
-            std::fprintf(stderr, "EG idx=%d ch=%d br=%d frame=%llu stage=%u lvl=%d tgt=%d rate=%d flags=%08x f64=%08x f264=%08x f268=%08x f332=%08x f272=%08x f68=%08x f72=%08x f124=%08x f76=%u f80=%u f84=%u f104=%u f108=%u f112=%u f116=%u f128=%08x f132=%08x f136=%g f140=%g\n",
-                         i, ch, int(pp.brightness),
-                         static_cast<unsigned long long>(render_frame_),
-                         fe.stage, fe.level, fe.target, fe.rate,
-                         v ? get_u32(*v,24):0, v ? get_u32(*v,64):0, v ? get_u32(*v,264):0,
-                         v ? get_u32(*v,268):0, v ? get_u32(*v,332):0, v ? get_u32(*v,272):0,
-                         v ? get_u32(*v,68):0, v ? get_u32(*v,72):0,
-                         v ? get_u32(*v,124):0, v?get_u32(*v,76):0, v?get_u32(*v,80):0, v?get_u32(*v,84):0,
-                         v?get_u32(*v,104):0, v?get_u32(*v,108):0, v?get_u32(*v,112):0, v?get_u32(*v,116):0,
-                         v?get_u32(*v,128):0, v?get_u32(*v,132):0, f136, f140);
-        }
     }
     eg_frames_until_tick_ += static_cast<int32_t>(
         eg_tick_schedule_[(++eg_tick_index_) & 15u]);
@@ -2681,6 +2731,7 @@ void NativeEngine::control_change(int channel, int cc, int value) {
     if (channel < 0 || channel >= 16) {
         return;
     }
+    channel = resolve_part(channel);
     const uint8_t v = static_cast<uint8_t>(
         value < 0 ? 0 : (value > 127 ? 127 : value));
     PartState& p = parts_[static_cast<size_t>(channel)];
@@ -2826,6 +2877,7 @@ void NativeEngine::program_change(int channel, int program) {
     if (channel < 0 || channel >= 16) {
         return;
     }
+    channel = resolve_part(channel);
     PartState& p = parts_[static_cast<size_t>(channel)];
     if (p.xg_raw[0x32] == 0) return;
     if ((p.xg_raw[0x40] == 0)) {
@@ -2843,6 +2895,7 @@ void NativeEngine::pitch_bend(int channel, int lsb, int msb) {
     if (channel < 0 || channel >= 16) {
         return;
     }
+    channel = resolve_part(channel);
     if (parts_[static_cast<size_t>(channel)].xg_raw[0x30] == 0) return;
     parts_[static_cast<size_t>(channel)].apply_pitch_bend(
         static_cast<uint8_t>(lsb), static_cast<uint8_t>(msb));
@@ -2853,6 +2906,7 @@ void NativeEngine::channel_pressure(int channel, int value) {
     if (channel < 0 || channel >= 16) {
         return;
     }
+    channel = resolve_part(channel);
     if (parts_[static_cast<size_t>(channel)].xg_raw[0x31] == 0) return;
     parts_[static_cast<size_t>(channel)].channel_pressure =
         static_cast<uint8_t>(value < 0 ? 0 : (value > 127 ? 127 : value));
@@ -2865,6 +2919,7 @@ void NativeEngine::poly_aftertouch(int channel, int note, int value) {
     if (channel < 0 || channel >= 16 || note < 0 || note > 127) {
         return;
     }
+    channel = resolve_part(channel);
     if (parts_[static_cast<size_t>(channel)].xg_raw[0x34] == 0) return;
     parts_[static_cast<size_t>(channel)].poly_pressure[static_cast<size_t>(note)] =
         static_cast<uint8_t>(value < 0 ? 0 : (value > 127 ? 127 : value));
@@ -2877,6 +2932,7 @@ int NativeEngine::release_time(int channel) const {
     if (channel < 0 || channel >= 16) {
         return 64;
     }
+    channel = resolve_part(channel);
     return parts_[static_cast<size_t>(channel)].release_time;
 }
 
@@ -2884,6 +2940,7 @@ int NativeEngine::reverb_send(int channel) const {
     if (channel < 0 || channel >= 16) {
         return 40;
     }
+    channel = resolve_part(channel);
     return parts_[static_cast<size_t>(channel)].reverb_send;
 }
 
@@ -2897,6 +2954,7 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
         channel < 0 || channel >= 16) {
         return false;
     }
+    channel = resolve_part(channel);
     PartState& part = parts_[static_cast<size_t>(channel)];
     if (part.xg_raw[0x35] == 0) {
         return false; // Rcv NOTE MESSAGE off
@@ -2921,6 +2979,17 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
         velocity < static_cast<int>(part.velocity_limit_low) ||
         velocity > static_cast<int>(part.velocity_limit_high)) {
         return false;
+    }
+    // XG Velocity Sense Depth/Offset (Multi Part bytes 0x0C/0x0D).
+    {
+        const int depth = static_cast<int>(part.velocity_sense_depth);
+        const int offset = static_cast<int>(part.velocity_sense_offset);
+        if (depth != 64 || offset != 64) {
+            int adjusted = ((velocity * depth) >> 6) + offset - 64;
+            if (adjusted <= 0) return false;
+            if (adjusted > 127) adjusted = 127;
+            velocity = adjusted;
+        }
     }
     // XG: Bank MSB 127 selects the drum table on any channel; the default
     // drum channel (part_mode != 0) starts there and becomes melodic if its
@@ -2988,9 +3057,22 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
         }
     }
 
-    // GS SINGLE assignment (and normal drum retrigger): a fresh note of the
-    // same key on a drum part cuts the previous instance of that key.
-    if (is_drum) {
+    // RPN/CC Mono Mode (CC126): monophonic parts release the previous note
+    // before starting the new one. Poly mode (default) keeps full polyphony.
+    if (!is_drum && part.mono_poly == 0) {
+        for (int i = 0; i < polyphony_; ++i) {
+            if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+                 (1u << (i & 31))) == 0) continue;
+            if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
+            if (voice_note_[static_cast<size_t>(i)] < 0) continue;
+            release_voice(i, channel);
+        }
+    }
+
+    // GS SINGLE assignment: only GS/TG300B rhythm parts explicitly set to
+    // Assign Mode 0 (SINGLE) cut the previous instance of the same key.
+    // XG drum retriggers layer (verified with repeated kick-note probes).
+    if (is_drum && voice_mode_ == 0 && part.assign_mode == 0) {
         for (int i = 0; i < polyphony_; ++i) {
             if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
                  (1u << (i & 31))) == 0) continue;
@@ -3155,11 +3237,24 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
         const int element_tune = elem != nullptr
             ? static_cast<int>(elem[14]) - 64
             : 0;
+        // sub_3BE91: element byte 15 selects the pitch key-scale table
+        // {100%, 50%, 20%, 10%, 5%, 0%} around element byte 16's center
+        // key.  This is what makes SFX patches (Seashore, Synth Drum,
+        // Helicopter, Gunshot, etc.) track less than normal instruments.
+        static constexpr int kPitchKeyScale[6] = {100, 50, 20, 10, 5, 0};
+        int key_cents = note * 100;
+        if (elem != nullptr) {
+            const int center = static_cast<int>(elem[16]);
+            const int idx = static_cast<int>(elem[15]);
+            const int pct = idx >= 5 ? 0 : kPitchKeyScale[idx & 7];
+            key_cents = center * 100 + (note - center) * pct;
+        }
         int pitch_cents =
             is_drum
                 ? drum_pitch_cents
-                : 100 * (note + (elem != nullptr ? static_cast<int>(elem[13]) - 64 : 0) -
-                         static_cast<int>(rec->base_key_candidate)) +
+                : key_cents +
+                      100 * ((elem != nullptr ? static_cast<int>(elem[13]) - 64 : 0) -
+                             static_cast<int>(rec->base_key_candidate)) +
                       static_cast<int>(static_cast<int8_t>(rec->tone_candidate)) +
                       element_tune;
         if (drum_override != nullptr) {
@@ -3360,17 +3455,6 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
         } else {
             voice_delayed_decay_pending_[static_cast<size_t>(voice_index)] = 0;
         }
-        if (std::getenv("SXG_DEBUG_EG") != nullptr) {
-            std::fprintf(stderr,
-                "SPAWN idx=%d ch=%d note=%d drum=%d flags=%08x f68=%08x f72=%08x f260=%08x f24=%08x "
-                "pos=%08x end=%08x anc=%08x f60=%08x f76=%08x f292=%08x f268=%08x f332=%08x\n",
-                voice_index, channel, note, is_drum ? 1 : 0,
-                get_u32(*voice, 24), get_u32(*voice, 68), get_u32(*voice, 72),
-                get_u32(*voice, 260), get_u32(*voice, 24),
-                get_u32(*voice, 32), get_u32(*voice, 44), get_u32(*voice, 48),
-                get_u32(*voice, 60), get_u32(*voice, 76), get_u32(*voice, 292),
-                get_u32(*voice, 268), get_u32(*voice, 332));
-        }
         voice_release_base_[static_cast<size_t>(voice_index)] =
             is_drum ? static_cast<uint8_t>(drum_release_base)
                     : (elem != nullptr ? elem[72] : 0);
@@ -3433,6 +3517,7 @@ void NativeEngine::note_off(int channel, int note) {
     if (channel < 0 || channel >= 16) {
         return;
     }
+    channel = resolve_part(channel);
     const PartState& part = parts_[static_cast<size_t>(channel)];
     if (part.xg_raw[0x35] == 0) return;
     bool drum_force_release = false;

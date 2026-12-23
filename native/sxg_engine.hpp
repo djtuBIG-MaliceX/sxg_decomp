@@ -37,6 +37,7 @@ struct XgEffectState {
     uint8_t connection = 0;
     uint8_t part = 127;
     std::array<int8_t, 5> control_depth{{0, 0, 0, 0, 0}};
+    int8_t gs_reverb_macro = -1;
     bool active = false;
 };
 
@@ -225,7 +226,9 @@ private:
     int32_t eg_frames_until_tick_ = 0;
     int applied_reverb_type_ = -1;
     int applied_chorus_type_ = -1;
+    std::array<float, 4> reverb_output_base_{};
 
+    int resolve_part(int midi_channel) const;
     void release_voice(int index, int channel);
     void refresh_voice_pitch(int channel);
     void apply_rpn_nrpn(int channel);

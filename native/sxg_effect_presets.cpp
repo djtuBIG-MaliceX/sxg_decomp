@@ -2746,4 +2746,6 @@ void apply_chorus_type_preset(Effect21e4cState& s, Effect21af4State& s4, int typ
     }
 }
 
+#include "sxg_gs_reverb_presets.inc"
+
 }  // namespace sxg

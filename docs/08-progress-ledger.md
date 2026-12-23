@@ -77,7 +77,7 @@ fully wired into normal playback.
 | XG Native Parameter Change `43 1n 4C addr data` | DONE | Address dispatch for System, Effect1, Multi Part, Drum Setup below. Legacy `0x49`/`0x48` forms are classified as bulk dump/parameter but not fully implemented. |
 | XG System `00 00 00/04/06/7D/7E/7F` | DONE | Master tune (nibble-packed), master volume, transpose, drum setup reset, XG System On, All Parameter Reset. |
 | XG Effect1 `02 01 xx` | PARTIAL | Reverb/chorus/variation type MSB/LSB, main params, return, pan, sends, variation connection/part, MW/bend/CAT/AC control depths parsed. Many individual effect edit parameters and pre-LPF fields are not mapped to DSP state. |
-| XG Multi Part `08 nn xx` | PARTIAL | Implemented: element reserve, bank/program, receive channel storage, mono/poly storage, key assign storage, part mode, note shift, detune storage, volume, velocity sense storage, pan, note/velocity limits, dry level storage, sends, vibrato rate/depth/delay, brightness/resonance, attack/decay/release, bend range, scale tuning, portamento, send/receive switches (some). Missing live application of detune, velocity-sense depth/offset, dry level, vibrato delay, assign mode, mono/poly allocation, key assign, and receive-channel routing. |
+| XG Multi Part `08 nn xx` | PARTIAL | Implemented: element reserve, bank/program, receive-channel routing, mono/poly, key assign storage, part mode, note shift, detune (applied in cents), volume, velocity-sense depth/offset (applied to note velocity), pan, note/velocity limits, dry-level storage, sends, vibrato rate/depth/delay, brightness/resonance, attack/decay/release, bend range, scale tuning, portamento, send/receive switches (some). Dry level is stored but the original driver ignores its SysEx update in probes; vibrato delay, assign mode, and key-assign voice behavior remain incomplete. |
 | XG Multi Part bulk dump | DONE | `08 nn xx` contiguous 0x70-byte records fed to the multipart handler; fields are still subject to the PARTIAL multipart gaps above. |
 | XG Drum Setup `30/31 rr xx` | DONE | Pitch coarse/fine, level, alt group, pan, sends, key assign storage, Rcv Note On/Off, filter cutoff/resonance, attack/decay/decay2; applied in `note_on` for drum voices. |
 | XG bulk dump `4C` (System/Effect1/Multi Part/Drum Setup) | PARTIAL | System/Effect1/Multi Part generic bulk paths implemented; QS300 user-voice (`4B`) and TG300-specific data are not stored. |
@@ -95,11 +95,11 @@ fully wired into normal playback.
 | Feature | Status | Notes |
 |---|---|---|
 | Reverb kernel `sub_216F4` | DONE | Ported and wired; default state and type presets 1–19 loaded from `sxg_effect_presets.cpp`. |
-| Reverb type/return/pan/send/SysEx params | PARTIAL | XG/GS type selection, return, pan, send-to-reverb, time/diffusion/init-delay/wet edit subset implemented. Remaining: many effect-edit parameters, exact return/wet calibration (MIRROR is still ~2x wet; GS level probe shows native changes where original tail barely changes). |
+| Reverb type/return/pan/send/SysEx params | PARTIAL | XG Type MSB/LSB -> internal preset mapping (Hall 1/2, Room 1/2/3, Stage 1/2, Plate) and GS macro presets captured from the driver; return level now scales the kernel output taps, and reverb/chorus parameter updates refresh the effect config. Residual: captured GS presets use macro defaults; GS time/character parameter rebuild is approximate; MIRROR is still ~1.37x RMS (dry MIRROR ~1.21x). |
 | Chorus kernels `sub_21AF4`/`sub_21E4C` | DONE | Both ported and selected by type/macro; presets 1–20 loaded. |
 | Chorus parameters/return/pan/send-to-reverb | PARTIAL | Rate/depth/delay edit mapping and return/pan/send-to-reverb wired; feedback and remaining edit fields are not mapped; exact parity not fully verified. |
-| Variation simple families `01..0B`, `14..16`, `41..4E` | PARTIAL | Portable fallback kernels wired; parameter maps approximate. |
-| Variation kernels `0C/0D`, `0E..11`, `13`, `17`, `18`, `19` | PARTIAL | Ported kernels selected; detailed edit-parameter mapping and exact parity are incomplete. Missing type `12` and 1A+ types. |
+| Variation simple families `01..0B`, `14..16`, `41..4E` plus fallback `12`/`1A..4E` | PARTIAL | Portable fallback kernels wired; unknown type numbers now select the simple fallback instead of disabling; parameter maps approximate. |
+| Variation kernels `0C/0D`, `0E..11`, `13`, `17`, `18`, `19` | PARTIAL | Ported kernels selected; detailed edit-parameter mapping and exact parity are incomplete. Remaining types use the approximate simple fallback. |
 | Variation connection/part routing | PARTIAL | Insertion connection/part gating implemented; full system/insertion chain behavior and part effect-disable semantics are incomplete. |
 | Variation control depths (MW/Bend/CAT/AC1/AC2) | PARTIAL | Parsed and computed for the simple variation state; not fully applied across all kernels. |
 | Effect bypass masks/returns/pan | DONE | Dynamic slice masks, return levels, pans, sends, and effect-to-effect routing are generated in `update_effect_config`. |
@@ -112,13 +112,14 @@ fully wired into normal playback.
 | Normal prevoices and drum kits | PARTIAL | Dynamic prevoice/element/sample and drum-set lookup implemented; not exhaustively validated over all 676 voices/21 kits. |
 | One/two-element voices | DONE | `note_on` selects up to two matching elements and spawns a voice per element. |
 | Element reserve / part priority / stealing | PARTIAL | 512-voice pool and reserved steal candidate implemented; exact original part/priority tie-breaking is not fully validated. |
-| Velocity depth/offset | MISSING | Values are stored from SysEx but the synthesis gain path uses only element velocity curves/attenuation. |
+| Velocity depth/offset | DONE | Applied to incoming note velocity before element range selection/voice gain; verified velocity-sense probes against original (depth 0/64/127 and offset 0/64/127). |
 | Note/velocity limits and element key/velocity ranges | DONE | Enforced in `note_on`. |
+| Pitch keytracking (element 15/16) | DONE | Element byte 15 selects {100,50,20,10,5,0}% key scaling around byte 16 center; verified against original for SFX programs (e.g. PC 122/123, 118/119, 125/126/127). |
 | Multi-part part mode / drum-channel map | PARTIAL | XG Bank MSB 127 and GS section-0 drum map work; GS/XG drum reset/mode interactions partly tested. |
-| Mono/poly, key assign, assign mode | PARTIAL | Stored; mono allocation and GS assign mode/key-assign voice behavior are not implemented beyond same-key drum retrigger. |
-| Receive channel routing (`rcv_channel`) | MISSING | Stored from XG/GS SysEx but note/CC dispatch still keys off the MIDI channel directly. |
-| Detune | MISSING | Stored from multipart SysEx but not included in voice pitch. |
-| Dry level | MISSING | Stored but not applied to voice/effect mix. |
+| Mono/poly, key assign, assign mode | PARTIAL | CC126 mono mode releases prior notes on the part and CC127 restores poly allocation; GS assign-mode/key-assign voice behavior remains incomplete. |
+| Receive channel routing (`rcv_channel`) | PARTIAL | Public MIDI note/CC/bend/aftertouch/reset paths resolve the part whose Rx Channel matches the MIDI channel; a single matching part is selected (no multi-part broadcast). |
+| Detune | DONE | Stored from multipart SysEx and included in voice pitch offset in cents. |
+| Dry level | REFERENCE ONLY | Stored from multipart SysEx; original-driver probe showed no response to the tested dry-level write, so native intentionally matches original rather than forcing dry attenuation. |
 | Portamento | DONE | On/off/time/control and start-pitch glide implemented; exact time curve may still differ. |
 | Filter EG / Pitch EG work-item machines | DONE | 432/448-frame tick schedule, live cutoff/pitch writes and release/attack/decay stages implemented; Puyo/Alundra comparisons improved substantially. |
 | AWM amplitude envelope / delayed decay | PARTIAL | Delayed stage-1 decay from element 71/74 and CC75; drum delayed decay from descriptor 15/CC75. NRPN active decay updates delayed rate for drums. Residual timing/spectral deltas remain. |
@@ -134,23 +135,25 @@ fully wired into normal playback.
 |---|---|
 | XG default-channel-10 note | Native matches original RMS/decay (drum, not piano); bank initialization verified. |
 | XG short drums: one-shots 36/38 vs sustaining 29/71/72 | One-shots ignore short Note Off and decay naturally; 29/71/72 release at rate 80; native envelope follows original in the short-note probes. |
+| SFX keytracking probes (PC 118/119/122/123/125/126/127) | Native spectral-centroid trajectories now follow original (e.g. PC123: 2485/3217/3505/4037/4829 vs 2353/3172/3360/3843/4629) instead of chromatic tracking. |
+| Velocity Sense probes (depth/offset 0/64/127) | Native [0,334,1277] matches original [0,325,1245]. |
 | GS program-32 short drum probe | Descriptor 14/15 nonzero → one-shot ignores Note Off; native/original RMS trajectories match closely. |
-| `PuyoPuyo2_AreaC_XG.mid` | Native/original RMS ratio 0.95, 0.5 s envelope correlation 0.949, spectral correlation 0.963. |
-| `Alundra_TheVillageOfInoa.mid` | RMS ratio 0.97, envelope correlation 0.938, spectral correlation 0.939. |
-| `GM/mm2.mid` | RMS ratio 0.91, envelope correlation 0.981, spectral correlation 0.956 (after the `sxg_native_play.cpp` PlaybackState syntax fix). |
-| `nrpndecay.mid` | RMS ratio 0.87, envelope correlation 0.996, spectral correlation 0.736 — residual filter/spectral mismatch. |
-| `MIRROR.MID` | RMS ratio 2.02, envelope correlation 0.811, spectral correlation 0.847 — GS routing/bend/drum channels work, but reverb wet level/timbre remains too high (dry channel comparison is much closer). |
+| `PuyoPuyo2_AreaC_XG.mid` | Native/original RMS ratio 0.95, envelope correlation 0.953, spectral correlation 0.966. |
+| `Alundra_TheVillageOfInoa.mid` | RMS ratio 0.95, envelope correlation 0.963, spectral correlation 0.950. |
+| `GM/mm2.mid` | RMS ratio 0.91, envelope correlation 0.983, spectral correlation 0.962. |
+| `nrpndecay.mid` | RMS ratio 0.90, envelope correlation 0.993, spectral correlation 0.750 — residual filter/spectral mismatch. |
+| `MIRROR.MID` | RMS ratio 1.37, envelope correlation 0.869, spectral correlation 0.879 (was 2.02/0.811/0.847) — GS routing/bend/drum channels and reverb macro presets work; dry MIRROR is still ~1.21x and reverb parameter rebuild/time/character remains approximate. |
 | Builds | Native all targets (`sxg_native_tool`, `sxg_native_play`, `syxg50_clap`) and 32-bit original/VST player targets build successfully after the latest changes. |
 
 ### Highest-priority remaining gaps
 
-1. **Reverb wet/return calibration and GS macro parity** (MIRROR ~2x wet; verify return-level law/type mapping against original driver).
+1. **Reverb residual wet/return and GS parameter rebuild** (MIRROR 1.37x RMS, dry MIRROR 1.21x; GS time/character parameter coefficients remain approximate).
 2. **NRPN decay spectral/filter parity** (`nrpndecay.mid` envelope is close; spectral content differs).
-3. **Multi-part live fields**: detune, velocity-sense depth/offset, dry level, vibrato delay, receive-channel routing, assign-mode/mono/key-assign behavior.
+3. **Multi-part remaining live fields**: vibrato delay, receive-channel routing, assign-mode/key-assign behavior; velocity sense/detune/mono implemented.
 4. **Reverb/chorus edit parameter coverage** (remaining 16-parameter fields and pre-LPF/character mapping).
-5. **Variation coverage**: type `0x12`/1A+ families, detailed parameter maps, full connection/system routing and control-depth application.
+5. **Variation coverage**: detailed parameter maps, full connection/system routing and control-depth application; remaining type numbers now use the fallback.
 6. **GS/TG300B completeness**: GS tone-map/bank remap, assign modes, TG300-specific parameters; QS300 bulk dump.
-7. **Cleanup polish**: remove any remaining ad-hoc debug env paths after parity work is closed.
+7. **Cleanup residual**: native engine ad-hoc debug hooks removed; original reference tool retains its diagnostic env switches.
 
 ## Latest verified update (2026-12-23)
 
