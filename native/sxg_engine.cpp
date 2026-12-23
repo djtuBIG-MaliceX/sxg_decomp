@@ -15,6 +15,19 @@ namespace sxg {
 namespace {
 // Original CC91 send-level table (byte_4F418). The voice field at +104 is
 // this byte scaled by 8.
+// sub_3A883 key-on delay table (byte_503C8), indexed by MIDI note.  The
+// driver applies the delayed element-74 amplitude target after this countdown.
+constexpr uint8_t kKeyOnDelayTable[128] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 150, 5, 5, 5, 5, 8, 5,
+    5, 5, 5, 8, 5, 10, 10, 5, 5, 20, 5, 23, 5, 20, 28, 18,
+    15, 70, 13, 103, 70, 118, 5, 40, 5, 75, 48, 125, 5, 8, 5, 10,
+    10, 18, 30, 15, 20, 5, 5, 5, 10, 5, 8, 5, 5, 5, 8, 8,
+    5, 60, 5, 20, 83, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+};
+
 constexpr uint8_t kSendLevel[128] = {
     255, 112, 96, 87, 80, 75, 71, 67, 64, 61, 59, 57, 55, 53, 51, 49,
     48, 47, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 33,
@@ -2101,7 +2114,7 @@ void NativeEngine::deactivate_index(int index) {
     voice_delayed_decay_pending_[static_cast<size_t>(index)] = 0;
     voice_delayed_decay_target_[static_cast<size_t>(index)] = 0;
     voice_delayed_decay_rate_[static_cast<size_t>(index)] = 0;
-    voice_last_sample_pos_[static_cast<size_t>(index)] = 0;
+    voice_delayed_decay_frames_[static_cast<size_t>(index)] = 0;
 }
 
 void NativeEngine::release_voice(int index, int channel) {
@@ -3209,12 +3222,14 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
                 static_cast<uint8_t>(2 * level);
             voice_delayed_decay_target_[static_cast<size_t>(voice_index)] =
                 static_cast<uint8_t>(-2 * (static_cast<int>(elem[74]) + 1));
+            const uint8_t delay_units =
+                (note >= 0 && note < 128) ? kKeyOnDelayTable[note] : 0;
+            voice_delayed_decay_frames_[static_cast<size_t>(voice_index)] =
+                static_cast<int32_t>(delay_units) * 600 * params_.rate_hz / 44100;
             voice_delayed_decay_pending_[static_cast<size_t>(voice_index)] = 1;
-            voice_last_sample_pos_[static_cast<size_t>(voice_index)] =
-                get_u32(*voice, 32);
         } else {
             voice_delayed_decay_pending_[static_cast<size_t>(voice_index)] = 0;
-            voice_last_sample_pos_[static_cast<size_t>(voice_index)] = 0;
+            voice_delayed_decay_frames_[static_cast<size_t>(voice_index)] = 0;
         }
         if (std::getenv("SXG_DEBUG_EG") != nullptr) {
             std::fprintf(stderr, "SPAWN idx=%d flags=%08x f68=%08x f72=%08x f260=%08x f24=%08x\n",
@@ -3429,8 +3444,8 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
         VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
         if (voice == nullptr) continue;
         if (voice_delayed_decay_pending_[static_cast<size_t>(i)] != 0) {
-            const uint32_t pos = get_u32(*voice, 32);
-            if (pos < voice_last_sample_pos_[static_cast<size_t>(i)] &&
+            voice_delayed_decay_frames_[static_cast<size_t>(i)] -= frames;
+            if (voice_delayed_decay_frames_[static_cast<size_t>(i)] <= 0 &&
                 voice_is_drum_[static_cast<size_t>(i)] == 0 &&
                 params_.tables != nullptr) {
                 const uint8_t rate_byte =
@@ -3447,7 +3462,6 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
                 }
                 voice_delayed_decay_pending_[static_cast<size_t>(i)] = 0;
             }
-            voice_last_sample_pos_[static_cast<size_t>(i)] = pos;
         }
         if ((get_u32(*voice, 24) & 0x20000u) != 0) {
             deactivate_index(i);
