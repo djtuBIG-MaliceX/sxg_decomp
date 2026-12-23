@@ -35,6 +35,7 @@ struct Options {
     std::string backend = "auto";
     int rate = 44100;
     int block_frames = 512;
+    int polyphony = 512;
     double tail_seconds = 2.0;
     double duration_seconds = -1.0;
     bool start_logging = false;
@@ -54,6 +55,7 @@ int usage() {
         << "  --meta PATH        metadata table (default: sxgbin41.tbl)\n"
         << "  --wave PATH        wave table (default: sxgwave4.tbl)\n"
         << "  --rate HZ          11025, 22050 or 44100 (default: 44100)\n"
+        << "  --poly N           polyphony, 24..512 (default: 512)\n"
         << "  --block FRAMES     render block size, 64..4096 (default: 512)\n"
         << "  --tail SEC         seconds after last MIDI event (default: 2)\n"
         << "  --duration SEC     stop after SEC seconds (default: full song + tail;\n"
@@ -128,6 +130,10 @@ bool parse_args(int argc, char** argv, Options& opt) {
             const char* v = need_value("--rate");
             if (!v) return false;
             opt.rate = std::stoi(v);
+        } else if (arg == "--poly") {
+            const char* v = need_value("--poly");
+            if (!v) return false;
+            opt.polyphony = std::stoi(v);
         } else if (arg == "--block") {
             const char* v = need_value("--block");
             if (!v) return false;
@@ -168,6 +174,7 @@ bool parse_args(int argc, char** argv, Options& opt) {
         std::cerr << "error: unsupported sample rate " << opt.rate << "\n";
         return false;
     }
+    opt.polyphony = std::max(24, std::min(512, opt.polyphony));
     opt.block_frames = std::max(64, std::min(4096, opt.block_frames));
     return true;
 }
@@ -275,6 +282,7 @@ int run_playback(const Options& opt) {
     sxg::NativeEngine engine;
     engine.configure(param_tables, static_tables, wave, &meta);
     engine.set_sample_rate(opt.rate);
+    engine.set_polyphony(opt.polyphony);
 
     sxg::SmfFile smf;
     std::vector<int64_t> event_frames;
@@ -439,9 +447,8 @@ int run_playback(const Options& opt) {
         }
 
         engine.render_block(n, block.data(), 4);
-        if (!audio->submit(block.data(), n)) {
+        while (!audio->submit(block.data(), n)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            continue;
         }
         if (logging) {
             logger.write(block.data(), n);

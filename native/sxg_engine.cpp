@@ -1756,6 +1756,21 @@ void NativeEngine::set_sample_rate(int rate_hz) {
     }
 }
 
+void NativeEngine::set_polyphony(int voices) {
+    if (voices < 24) {
+        voices = 24;
+    } else if (voices > 512) {
+        voices = 512;
+    }
+    polyphony_ = voices;
+    for (int i = polyphony_; i < 512; ++i) {
+        if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+             (1u << (i & 31))) != 0) {
+            deactivate_index(i);
+        }
+    }
+}
+
 void NativeEngine::deactivate_index(int index) {
     if (index < 0 || index >= 512) {
         return;
@@ -2379,7 +2394,7 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
 
     auto spawn_voice = [&](const uint8_t* elem, const SampleRecord* rec) -> bool {
         int voice_index = -1;
-        for (int i = 0; i < 512; ++i) {
+        for (int i = 0; i < polyphony_; ++i) {
             const uint32_t mask = params_.active_mask[static_cast<size_t>(i >> 5)];
             if ((mask & (1u << (i & 31))) == 0) {
                 voice_index = i;
@@ -2387,7 +2402,7 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
             }
         }
         if (voice_index < 0) {
-            voice_index = select_steal_candidate(params_);
+            voice_index = select_steal_candidate(params_, polyphony_);
             if (voice_index < 0) {
                 voice_index = 0;
             } else {

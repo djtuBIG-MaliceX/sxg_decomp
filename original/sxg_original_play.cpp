@@ -35,7 +35,7 @@ struct Options {
     std::string wav_path;
     std::string backend = "auto";
     int rate = 44100;
-    int block_frames = 256;
+    int block_frames = 512;
     int polyphony = 512;
     int cpu_limit = 90;
     bool reverb = true;
@@ -64,7 +64,7 @@ int usage() {
         << "  --poly N           polyphony, 24..512 (default: 512)\n"
         << "  --cpuload N        CPU limit, 40..90 (default: 90)\n"
         << "  --no-reverb / --no-chorus / --no-variation\n"
-        << "  --block FRAMES     render block size, 64..4096 (default: 256)\n"
+        << "  --block FRAMES     render block size, 64..4096 (default: 512)\n"
         << "  --tail SEC         seconds after last MIDI event (default: 2)\n"
         << "  --duration SEC     stop after SEC seconds\n"
         << "  --backend NAME     auto, waveout, audioqueue, alsa or null\n"
@@ -423,9 +423,10 @@ int run_playback(const Options& opt) {
         }
 
         engine.render(block.data(), n);
-        if (audio && !audio->submit(block.data(), n)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            continue;
+        if (audio) {
+            while (!audio->submit(block.data(), n)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
         }
         if (logging) {
             logger.write(block.data(), n);

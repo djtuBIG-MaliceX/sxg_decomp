@@ -250,6 +250,8 @@ Options:
   device. `--list-midi` lists available inputs and `--midi-device N` selects
   one (default: first device).
 - `--rate` selects 11025, 22050, or 44100 Hz (default 44100).
+- `--poly N` sets the native engine voice limit (24–512, default 512).
+- `--block FRAMES` sets the render block size (default 512).
 - `--backend auto|waveout|audioqueue|alsa|null` selects the output. `auto`
   uses WinMM `waveOut` on Windows, AudioQueue/CoreAudio on macOS, and ALSA on
   Linux when available, falling back to the silent realtime null backend.
@@ -302,6 +304,139 @@ This path was validated byte-for-byte against `tools/sxg_render.py` on a full
 `Grounseed_Ending_XG.mid` 44.1 kHz render: both produced identical SHA-256
 `b284c47c156aea070a5f8fd33f18bfc8dc0b2fb4337266b55dee47cf9894c91a`
 (5,648,122 stereo frames).
+
+### VST playback/render tool (`sxg_vst_play`, 32-bit)
+
+`build-win32/sxg_vst_play.exe` loads the 32-bit S-YXG50 VST DLL
+(`D:/Apps/Audio/Vstplugins/ROMpler/S-YXG50/S-YXG50.dll`, SHA-256
+`0a34eea43c56d2776c212a2378046437b14c1a710cd72efd7b02d0d1cf7cea5d`).
+It supports realtime playback just like `sxg_original_play` and
+`sxg_native_play`, plus an offline WAV-render mode:
+
+```bash
+# realtime playback with WAV logging on start (W toggles, Q/Esc stops)
+build-win32/sxg_vst_play.exe --vst "D:/Apps/.../S-YXG50.dll" \
+  --poly 512 --start-logging --wav out.vst.wav song.mid
+
+# offline reference render for byte comparisons
+build-win32/sxg_vst_play.exe --offline --vst "D:/Apps/.../S-YXG50.dll" \
+  --block 512 --poly 512 --quantize --wav out.vst.wav song.mid
+```
+
+Realtime options mirror the other players: `--backend auto|waveout|audioqueue|alsa|null`,
+`--offline`, `--start-logging`, `--quiet`, `--list-midi`, `--midi-device N`, and
+running without a MIDI file opens a live MIDI input. `--quantize` delivers
+each file block's events at delta 0, matching `sxg_original_play`'s
+block-start dispatch for direct comparisons.
+
+The DLL has one PE export, `main` (RVA `0x3610`, VA `0x10003610`), with the
+standard VST 2 signature `AEffect* __cdecl main(audioMasterCallback)`. It calls
+`audioMaster(1, ...)` (version), constructs the 0x104-byte `CPlugin`
+(`sub_10003280`), runs `sub_100032D0` -> `sub_10002920` -> wrapper object
+`sub_10030280` (`0x58` bytes, vtable `0x1004E110`), and returns the embedded
+`AEffect` at `CPlugin+0x20`.
+
+The returned `AEffect` has `magic='VstP'`, zero inputs, two outputs, flags
+`0x131`, `dispatcher=0x10001000`, `process=0x100010A0`, and
+`processReplacing=0x100010C0`.
+
+Initialization (`sub_100032D0` / `sub_10002920` / `sub_10030330`):
+
+- Constructs the 0x6A9C-byte engine object (`vtable 0x1004E138`).
+- `sub_10017DE0(engine+4, mode)` selects the process/quality mode; default
+  `syxgvst.ini` mode is `2` (XGlite debug overrides use 3, 7, or 11).
+- Loads `SXGBIN41.TBL` (raw) and the wave file named at metadata+0x10
+  (`SXGWAVE4.TBL`), decrypting the wave in place with the same byte-wise XOR
+  `0x5C` transform as driver command 30 (`sub_10032B80`). The VST directory
+  files have the same SHA-256 hashes as the project ROM files.
+- Sets the wave pointer through engine vtable+0x28 (`sub_10003940`), parses
+  the 17 metadata sections through vtable+0x04 (`sub_10003870` ->
+  `sub_100043D0`, equivalent to driver command 17/0x14), sets the default
+  wrapper settings (reverb/chorus/variation enabled, polyphony byte `32`,
+  master gain index `101` where table `0x1004DF10` maps `101` to `1.0`), and
+  runs engine vtable+0x0C (`sub_100038A0`, engine+24=32) and vtable+0x08
+  (`sub_10003880` -> `sub_10005360`).
+- `sxg_vst_play` overrides that startup polyphony to `--poly` (default 128)
+  by reaching `CPlugin` (`AEffect-0x20`), its wrapper (`CPlugin+0xB0`), and
+  the synth engine (`wrapper+8`), then calling engine vtable+0x0C and
+  updating wrapper byte `+0xD` when the value fits in 8 bits. Values remain
+  configurable in 24..512.
+
+MIDI/event queue path:
+
+- VST `effProcessEvents` (dispatcher opcode 25) is handled by
+  `sub_10001A90` -> `sub_10003260`, which stores the `VstEvents*` pointer at
+  `CPlugin+0xE0`. `processReplacing` consumes events in array order in its
+  internal block loop: `VstMidiEvent` -> wrapper+0x08 (`sub_100305F0`) ->
+  engine vtable+0x10 (`sub_10003700`); `VstSysexEvent` -> wrapper+0x0C
+  (`sub_10030630`) -> engine vtable+0x14 (`sub_10003790`).
+- The VST host therefore must preserve the chronological interleaving of
+  short MIDI and SysEx events and keep the `VstEvents`/event backing buffers
+  alive through `processReplacing` (the plugin stores the pointer and consumes
+  it later in the render call).
+- The original driver queue is confirmed in `sxgapi32.dll` `recMessage`:
+  message 2 -> `sub_10001540` -> command 17/0x60 (`sub_30374` appends short
+  events), message 3 -> `sub_10001560` -> command 17/0x61 (`sub_303BB` appends
+  SysEx pointers), and message 4 -> `sub_10001510` -> command 17/0x00
+  (`sub_30504` drains/ticks) then command 7 rendering. `sxg_original_play`
+  uses those exact commands (`push_short`, `push_long`, `drain`, `cmd(7)`),
+  preserving interleaved event order. If the driver's 0x2800-byte ring is
+  full (return 67), the player drains the queued prefix and retries the event
+  so ordering is never broken by overflow.
+
+Initial comparison notes: a single note rendered by the VST and original
+player matches at a fixed ~170-sample latency and ~5% level difference
+(per-channel correlation 0.96; 0.996 after lag alignment). F-Zero quantized
+to block-start dispatch still shows spectral differences, which is expected
+while the VST's gain index (101) and effect defaults differ from
+`sxg_original_play` defaults (polyphony 512, cpuload 90); use `--poly 512` on
+both VST and original to remove the polyphony difference.
+
+### Original-player polyphony initialization (verified)
+
+The original player now issues the normal API open sequence commands `24`
+(active stream) and `22` (`dword_573A0 = 1`, disable timing-based CPU
+limiting) during `OriginalEngine::configure`. Without command 22, `sub_1731C`
+recalculates `engine+0x6E0B8` from timing statistics and can clamp playback to
+the constructor's 32-voice value; this was the cause of notes cutting off at
+32 even though `--poly 512` had been sent through command 17/0x30.
+
+The XG per-part element reserves are initialized by the existing command
+17/0x20 reset path (`sub_3366B -> sub_39B5E -> sub_399BD(3) -> sub_398B0(3)`),
+using table `byte_516F0`: drum parts (`0, 16, 32, 48`) reserve `0`, melodic
+parts reserve `2`. A runtime dump after initialization confirmed those values.
+Command 17/0x30's `word_E8CAC` remains the configurable voice-pool target
+(`sub_3342B`), so `--poly` still changes allocation behavior.
+
+Verification after the change (44.1 kHz, block 512):
+
+- Dense 40-note same-channel test: original `--poly 32` RMS `1062.9`;
+  original `--poly 512` RMS `1130.4`; VST `--poly 512` RMS `1154.8`.
+- `LegendofHeroes4_Intro_XG.mid`, original vs VST at `--poly 512`: aligned
+  correlation `0.8776` at lag 172 samples; RMS `9947.4` vs `10461.1`.
+
+### Default effect type initialization (verified)
+
+The VST engine starts with all three XG effect type bytes set to `1`
+(`core+0x10..0x12 = 01 01 01`). The driver constructor `sub_2069C` only sets
+the reverb type to `1`; chorus and variation type bytes remain `0`. Therefore
+sending command 14/`0x1B` or `0x1C` enable flags alone leaves
+`sub_1632B(1/2)` returning `0` and `sub_20587` marking chorus/variation as
+bypassed (`dword_CBBA4` bit 1/2 set).
+
+`OriginalEngine::configure` now sends command 14 subcommand `9` with packed
+`0x01010001` when effects are enabled, matching the VST default types before
+sending the individual `0x1A/0x1B/0x1C` enables. Verified state after
+configure: `dword_CB909=0x00010101`, `byte_CBBAC=1`, `byte_CBBAD=1`,
+`dword_CBBAE=0x01010101`, `dword_CBBA4=0x380` (chorus/variation bypass bits
+cleared).
+
+`JazzJackrabbit_XMAS94_Level1XGv100a.mid`, original vs VST at 44.1 kHz /
+block 512 / poly 512:
+
+- before: original RMS `11366.3`, spectral correlation `0.8912`
+- after: original RMS `12689.1`, spectral correlation `0.9628`
+- VST reference RMS `14333.5`
 
 Examples:
 

@@ -1,5 +1,7 @@
 #include "sxg_midi_in.hpp"
 
+#include <array>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -72,8 +74,15 @@ class WinMidiInput final : public MidiInput {
 public:
     ~WinMidiInput() override {
         if (handle_ != nullptr) {
+            closing_.store(true);
             midiInStop(handle_);
             midiInReset(handle_);
+            for (auto& b : long_buffers_) {
+                if (b.prepared) {
+                    midiInUnprepareHeader(handle_, &b.hdr, sizeof(MIDIHDR));
+                    b.prepared = false;
+                }
+            }
             midiInClose(handle_);
             handle_ = nullptr;
         }
@@ -89,11 +98,29 @@ public:
             handle_ = nullptr;
             return false;
         }
+        for (auto& b : long_buffers_) {
+            b.data.assign(kLongBufferBytes, 0);
+            b.hdr = MIDIHDR{};
+            b.hdr.lpData = reinterpret_cast<LPSTR>(b.data.data());
+            b.hdr.dwBufferLength = static_cast<DWORD>(b.data.size());
+            const MMRESULT prep = midiInPrepareHeader(handle_, &b.hdr, sizeof(MIDIHDR));
+            if (prep != MMSYSERR_NOERROR) {
+                error = "midiInPrepareHeader failed (code " + std::to_string(prep) + ")";
+                close();
+                return false;
+            }
+            b.prepared = true;
+            const MMRESULT add = midiInAddBuffer(handle_, &b.hdr, sizeof(MIDIHDR));
+            if (add != MMSYSERR_NOERROR) {
+                error = "midiInAddBuffer failed (code " + std::to_string(add) + ")";
+                close();
+                return false;
+            }
+        }
         const MMRESULT start = midiInStart(handle_);
         if (start != MMSYSERR_NOERROR) {
             error = "midiInStart failed (code " + std::to_string(start) + ")";
-            midiInClose(handle_);
-            handle_ = nullptr;
+            close();
             return false;
         }
         return true;
@@ -110,10 +137,57 @@ public:
     const char* backend_name() const override { return "winmm"; }
 
 private:
+    static constexpr size_t kLongBufferCount = 4;
+    static constexpr size_t kLongBufferBytes = 4096;
+
+    struct LongBuffer {
+        MIDIHDR hdr{};
+        std::vector<uint8_t> data;
+        bool prepared = false;
+    };
+
+    void close() {
+        if (handle_ == nullptr) return;
+        closing_.store(true);
+        midiInStop(handle_);
+        midiInReset(handle_);
+        for (auto& b : long_buffers_) {
+            if (b.prepared) {
+                midiInUnprepareHeader(handle_, &b.hdr, sizeof(MIDIHDR));
+                b.prepared = false;
+            }
+        }
+        midiInClose(handle_);
+        handle_ = nullptr;
+    }
+
     static void CALLBACK callback(HMIDIIN, UINT msg, DWORD_PTR instance,
                                   DWORD_PTR param1, DWORD_PTR) {
         auto* self = reinterpret_cast<WinMidiInput*>(instance);
-        if (self == nullptr || msg != MIM_DATA) {
+        if (self == nullptr) {
+            return;
+        }
+        if (msg == MIM_LONGDATA || msg == MIM_LONGERROR) {
+            auto* hdr = reinterpret_cast<MIDIHDR*>(param1);
+            if (hdr == nullptr) {
+                return;
+            }
+            const size_t n = static_cast<size_t>(hdr->dwBytesRecorded);
+            if (msg == MIM_LONGDATA && n > 0 && hdr->lpData != nullptr) {
+                MidiInMessage m;
+                m.bytes.assign(reinterpret_cast<const uint8_t*>(hdr->lpData),
+                               reinterpret_cast<const uint8_t*>(hdr->lpData) + n);
+                std::lock_guard<std::mutex> lock(self->mutex_);
+                self->queue_.push_back(std::move(m));
+            }
+            if (!self->closing_.load() && hdr->lpData != nullptr) {
+                hdr->dwBytesRecorded = 0;
+                hdr->dwFlags &= ~MHDR_DONE;
+                midiInAddBuffer(self->handle_, hdr, sizeof(MIDIHDR));
+            }
+            return;
+        }
+        if (msg != MIM_DATA) {
             return;
         }
         const uint8_t status = static_cast<uint8_t>(param1 & 0xFFu);
@@ -131,8 +205,10 @@ private:
     }
 
     HMIDIIN handle_ = nullptr;
+    std::atomic<bool> closing_{false};
     std::mutex mutex_;
     std::vector<MidiInMessage> queue_;
+    std::array<LongBuffer, kLongBufferCount> long_buffers_{};
 };
 
 #elif defined(__APPLE__)

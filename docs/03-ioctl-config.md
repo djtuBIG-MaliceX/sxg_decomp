@@ -80,9 +80,9 @@ recovered from `sub_15B50` and the `sub_15EE8` jump table at VA `0x16107`.
 | 19 | `0x1854D(engine, code_a, code_b)` | Map quality codes to sample-rate pair and call `sub_18488` | Verified |
 | 20 | `0x17E79(engine, descriptor)` | Render/parameter query using a 6-DWORD descriptor | Verified structurally |
 | 21 | `0x2FB77(arg1, arg2)` | Calls `sub_2F9AB`; if `arg2 != 0`, `sub_2F96C` + `sub_2F9E6` | Partially mapped |
-| 22 | `0x173A5(1)` | `dword_573A0 = 1` | Verified |
-| 23 | `0x173A5(0)` | `dword_573A0 = 0` | Verified |
-| 24 | `0x15914(1)` | Sets/checks `dword_57378` flag; returns 1 on first set | Verified |
+| 22 | `0x173A5(1)` | `dword_573A0 = 1`: disables the CPU-load timing/limiter. While set, `sub_1731C` skips timing-based polyphony calculation and forces `engine+0x6E0B8 = 512`. Part of the normal `recMessage` message 0 open sequence; without it the engine recalculates polyphony from timing statistics and can clamp to the startup value 32. | Verified |
+| 23 | `0x173A5(0)` | `dword_573A0 = 0`: re-enables CPU-load timing/limiting | Verified |
+| 24 | `0x15914(1)` | Sets/checks the active-stream flag `dword_57378`; returns 1 on first set. First step in the normal `recMessage` message 0 open sequence. | Verified |
 | 25 | inline | Clears `dword_57378`; returns 1 | Verified |
 | 26 | `0x3028A(arg1, arg2)` | Parse/dispatch instrument/sample descriptor (`arg2[0]==1 → sub_31724`, `==2 → sub_3024C`); `sub_3024C` calls sample loader `sub_30BD6` | Partially mapped |
 | 27 | `0x2FBA1(arg)` | Thunk → `sub_30B1F(arg)` | Handler address verified |
@@ -105,8 +105,8 @@ recovered from `sub_15B50` and the `sub_15EE8` jump table at VA `0x16107`.
 | `0x00` | `rdtsc` / `sub_30504` | Measure/track CPU timing |
 | `0x05` | clears `word_EB4B0/B4/B8` | Reset timing/CPU counters |
 | `0x14` | `sub_31AD9(arg2)` | Parse 100-byte metadata header (`sxgbin21/41.tbl`) into 17 section pointers |
-| `0x20` | `sub_3366B`, `sub_30AF2` | Engine reset/init (voice/sample state) |
-| `0x30` | `word_E8CAC = arg2` | Set global engine word |
+| `0x20` | `sub_3366B`, `sub_30AF2` | Engine/XG reset and init. `sub_3366B` -> `sub_39B5E(0)` resets XG state, then `sub_399BD(3)` -> `sub_398B0(3)` initializes per-part element reserves from the XG default table `byte_516F0` (drum parts 0/16/32/48 = 0, melodic parts = 2; totals clamped to 512 by `sub_3CBED`). `sub_30AF2` resets the event/work state. |
+| `0x30` | `word_E8CAC = arg2` | Set the voice-pool polyphony target. `sub_30504` calls `sub_3342B(word_E8CAC)` on each drain to grow/shrink the active voice-slot pool (clamped to 512). This is separate from `engine+0x6E0B8`, the render/voice-stealing limit maintained by `sub_1731C`. |
 | `0x40` | `sub_32BC0` | Engine reset (calls `sub_3571E`) |
 | `0x50` | `sub_31826` | Set global pointer `dword_EB780 = &unk_EB788` |
 | `0x51` | `nullsub_8` | Shutdown/no-op |
@@ -121,6 +121,14 @@ verified cases include:
 
 - `code = 5`: `sub_178F9(value, 1)` — CPU load setting; called from
   `sub_15BD3` with the `cpuload` config value.
+- `code = 0x398`: `sub_18149(engine, value, 1)` — sets effect mode
+  `dword_CBBA8` (and engine+0x6E0F0 bit 31). With `dword_CBBA8=1`, command 14
+  subcommands `9..28` dispatch through `sub_2076B`; `0x1A/0x1B/0x1C` are
+  decimal 26/27/28. Note that enabling chorus/variation does not set their
+  effect types: `sub_20587` still bypasses them while
+  `byte_CB90A/byte_CB90B` remain 0 (`sub_1632B` returns 0). Command 14
+  subcommand 9 calls `sub_20494(0xFF, packed)`; packed `0x01010001` sets
+  reverb/chorus/variation types to 1.
 - `code = 6`: `sub_1618F(value, 0)`, `sub_3058C()`, `sub_18010(0,0,0)` —
   format/engine reconfiguration path.
 - `code = 0x387`: `sub_1789E(0)`; `code = 0x386` returns/clears a status field;
@@ -128,6 +136,22 @@ verified cases include:
 - `code = 0x38E/0x38F/0x390`: `sub_17715(4/5/6)` statistics.
 - `code = 0x3DE`: copies build string `"Nov 27 2001 11:26:52"`.
 - `code = 0x3D4/0x3D5/0x3D6`: stores two values and calls `sub_16708`.
+
+## Original playback initialization requirements
+
+The normal API open path (`sxgapi32.dll` `recMessage` message 0) sends commands
+`24` and `22` before configuring the sample rate. `sxg_original_play` must do
+the same after engine reset:
+
+- Command `24` marks the stream active.
+- Command `22` sets `dword_573A0 = 1`, disabling the timing-based CPU limiter.
+- Without command `22`, `sub_17BEE` calls `sub_1731C` while voices are active;
+  `sub_1731C` computes `engine+0x6E0B8` from performance-counter statistics and
+  can clamp it back to the constructor's startup value of 32, producing
+  premature voice stealing even when command 17/0x30 requested 512.
+- The per-channel XG element reserves are already initialized by command
+  17/0x20 (`sub_399BD(3)` -> `sub_398B0(3)`); they do not need a separate
+  initialization step.
 
 ## `sxgapi32.dll` API mapping
 

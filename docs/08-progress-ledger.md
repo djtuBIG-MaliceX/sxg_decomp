@@ -73,6 +73,20 @@ This section supersedes older status cells below where they conflict.
   both waveOut smoke runs complete near real-time with rc=0. The 32-bit loader
   also initializes the driver lock pointer that the Unicorn harness had hidden
   by mapping page zero.
+- **Original-player filter parity**: `OriginalEngine::configure` now calls
+  driver command `4/3` to set the engine filter-enable bit (`engine+0x6E0F0`
+  bit 27). Without it, CC74 brightness and CC71 resonance updated cached part
+  state but never reached the voice filter; enabling it brings isolated Rhodes
+  and saw-lead CC74/CC71 tests and F-Zero much closer to the VST reference.
+  `OriginalEngine::render` also pads partial command-7 blocks to 16 frames,
+  matching the normal API's partial-block behavior.
+- **VST reference entrypoint / event queue**: `S-YXG50.dll` export `main`
+  (`0x10003610`) returns the embedded `AEffect`; `sxg_vst_play` (32-bit)
+  exercises it offline, keeping short MIDI + SysEx events in chronological
+  order and backing storage alive through `processReplacing`. `sxgapi32.dll`
+  `recMessage` message 2/3/4 confirms the original driver uses command
+  17/0x60/0x61 enqueue and command 17/0x00 drain + command 7 render; the
+  original player already uses this queue, now with drain/retry on ring-full.
 
 ### Remaining deltas / verification notes
 

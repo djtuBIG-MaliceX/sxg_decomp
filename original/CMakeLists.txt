@@ -19,6 +19,25 @@ add_executable(sxg_original_play
     ../native/sxg_smf.cpp
     ../native/sxg_sysex.cpp
 )
+add_executable(sxg_vst_play
+    sxg_vst_play.cpp
+    ../native/sxg_audio.cpp
+    ../native/sxg_midi_in.cpp
+    ../native/sxg_console_key.cpp
+    ../native/sxg_wav.cpp
+    ../native/sxg_smf.cpp
+)
+if(WIN32)
+    target_link_libraries(sxg_vst_play PRIVATE winmm)
+endif()
+target_include_directories(sxg_vst_play PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../native
+)
+target_compile_options(sxg_vst_play PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/W3>
+    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -O2>
+)
 target_include_directories(sxg_original_play PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/../native

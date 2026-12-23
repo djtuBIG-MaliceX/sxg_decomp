@@ -234,11 +234,17 @@ void steal_voice(VoiceParamEngine& engine, int voice_index) {
     deactivate_voice(engine, voice_index);
 }
 
-int select_steal_candidate(const VoiceParamEngine& engine) {
+int select_steal_candidate(const VoiceParamEngine& engine, int limit) {
+    if (limit < 1) {
+        limit = 1;
+    }
+    if (limit > 512) {
+        limit = 512;
+    }
     int result = -1;
     uint32_t bit = 1;
     int group = 0;
-    for (int i = 0; i < 512; ++i) {
+    for (int i = 0; i < limit; ++i) {
         if (bit == 0) {
             ++group;
             bit = 1;

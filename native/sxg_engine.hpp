@@ -68,6 +68,8 @@ public:
     void reset_voices();
     void set_metadata(const Metadata* metadata) { metadata_ = metadata; }
     void set_sample_rate(int rate_hz);
+    void set_polyphony(int voices);
+    int polyphony() const { return polyphony_; }
     bool note_on(int channel, int note, int velocity,
                  int bank_msb = 0, int bank_lsb = 0, int program = 0);
     void note_off(int channel, int note);
@@ -117,6 +119,7 @@ private:
     dsp::EffectState effect_state_{};
     EffectConfig effects_{};
     std::array<XgEffectState, 3> xg_effects_{};  // 0 reverb, 1 chorus, 2 variation
+    int polyphony_ = 512;
     uint8_t master_volume_ = 127;
     int master_tune_cents_ = 0;
     int transpose_semitones_ = 0;

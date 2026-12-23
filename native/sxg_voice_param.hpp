@@ -40,7 +40,7 @@ void start_voice(VoiceParamEngine& engine, int voice_index);
 void deactivate_voice(VoiceParamEngine& engine, int voice_index);
 void remove_spare_voice(VoiceParamEngine& engine, int pool_index);
 void steal_voice(VoiceParamEngine& engine, int voice_index);
-int select_steal_candidate(const VoiceParamEngine& engine);
+int select_steal_candidate(const VoiceParamEngine& engine, int limit = 512);
 int release_voice(VoiceParamEngine& engine, int value);
 
 // Applies sub_16DE4(encoded, value). `voice_start` is invoked for the

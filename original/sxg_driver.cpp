@@ -426,7 +426,16 @@ void OriginalEngine::push_short(uint8_t status, uint8_t d1, uint8_t d2) {
     const uint32_t packed = static_cast<uint32_t>(status) |
                             (static_cast<uint32_t>(d1) << 8) |
                             (static_cast<uint32_t>(d2) << 16);
-    cmd17(0x60, packed);
+    int rc = cmd17(0x60, packed);
+    if (rc == 67) {
+        // Driver ring full: drain the queued prefix, then append this event so
+        // event order (including interleaved SysEx) is preserved.
+        drain();
+        rc = cmd17(0x60, packed);
+    }
+    if (rc != 0) {
+        throw std::runtime_error("driver MIDI queue rejected short event");
+    }
 }
 
 void OriginalEngine::send_short(uint8_t status, uint8_t d1, uint8_t d2) {
@@ -447,7 +456,15 @@ void OriginalEngine::push_long(const std::vector<uint8_t>& data) {
     std::memcpy(long_hdr_.data() + 4, &len, 4);
     const uint32_t hdr = static_cast<uint32_t>(
         reinterpret_cast<uintptr_t>(long_hdr_.data()));
-    cmd17(0x61, hdr);
+    int rc = cmd17(0x61, hdr);
+    if (rc == 67) {
+        // Preserve ordering when the driver's 0x2800-byte event ring is full.
+        drain();
+        rc = cmd17(0x61, hdr);
+    }
+    if (rc != 0) {
+        throw std::runtime_error("driver MIDI queue rejected SysEx event");
+    }
 }
 
 void OriginalEngine::send_long(const std::vector<uint8_t>& data) {
@@ -488,11 +505,31 @@ void OriginalEngine::configure(const std::string& metadata_path,
     for (int sub : {0x20, 0x40, 0x50, 0x05}) {
         cmd17(sub, 0);
     }
+    // Match the normal user-mode API open sequence (recMessage message 0):
+    // command 24 marks the stream active, and command 22 disables the
+    // dynamic CPU-load limiter (dword_573A0). Without command 22 the engine
+    // recalculates polyphony from timing statistics and can clamp it to the
+    // startup value (32).
+    cmd(24, 0, 0);
+    cmd(22, 0, 0);
     if (rate_hz != 22050) {
         cmd(5, static_cast<uint32_t>(rate_hz), 0);
     }
     const bool effects_on = reverb || chorus || variation;
     cmd(4, 0x398, effects_on ? 1u : 0u);
+    // Enable the per-voice filter stage.  sub_1826A case 3 sets bit 27 in
+    // engine+0x6E0F0; without this, the normal startup path skips all
+    // cutoff/resonance updates, including CC74/CC71.
+    cmd(4, 3, 1);
+    // VST startup state has all three effect types armed (type 1) with the
+    // default parameters initialized by sub_2069C. The driver constructor
+    // leaves chorus/variation types at 0, so enabling command 14/0x1B or
+    // 14/0x1C alone leaves sub_1632B returning 0 and the effect bypassed.
+    // Packed value: reverb=1 (bits 24..31), chorus=1 (bits 16..23),
+    // variation=1 (bits 0..7).
+    if (effects_on) {
+        cmd(14, 9, 0x01010001u);
+    }
     cmd(14, 0x1A, reverb ? 1u : 0u);
     cmd(14, 0x1B, chorus ? 1u : 0u);
     cmd(14, 0x1C, variation ? 1u : 0u);
@@ -510,6 +547,16 @@ void OriginalEngine::render(int16_t* pcm, int frames) {
     // Without this per-block command-17(0), work-item state transitions that
     // apply NRPN-derived decay/release values are never ticked.
     drain();
+    const int padded = (frames + 15) & ~15;
+    if (padded != frames) {
+        std::vector<int16_t> tmp(static_cast<size_t>(padded) * 2, 0);
+        const uint32_t tmp_ptr = static_cast<uint32_t>(
+            reinterpret_cast<uintptr_t>(tmp.data()));
+        cmd(7, tmp_ptr, static_cast<uint32_t>(padded));
+        std::memcpy(pcm, tmp.data(),
+                    static_cast<size_t>(frames) * 2 * sizeof(int16_t));
+        return;
+    }
     const uint32_t ptr = static_cast<uint32_t>(
         reinterpret_cast<uintptr_t>(pcm));
     cmd(7, ptr, static_cast<uint32_t>(frames));
