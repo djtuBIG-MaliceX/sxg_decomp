@@ -4002,24 +4002,7 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
             }
             voice_porta_cents_[static_cast<size_t>(i)] = current;
         }
-        float vib_cents = 0.0f;
-        float& lfo_delay = voice_lfo_delay_[static_cast<size_t>(i)];
-        if (lfo_delay > 0.0f) {
-            lfo_delay -= block_seconds;
-            if (lfo_delay < 0.0f) lfo_delay = 0.0f;
-        }
-        if (voice_is_drum_[static_cast<size_t>(i)] == 0 &&
-            lfo_delay <= 0.0f &&
-            part.modulation != 0 && part.vibrato_depth != 0) {
-            const float rate_hz = 1.0f + (static_cast<float>(part.vibrato_rate) / 127.0f) * 9.0f;
-            float& phase = voice_lfo_phase_[static_cast<size_t>(i)];
-            phase += static_cast<float>(6.28318530718 * rate_hz) * block_seconds;
-            if (phase > 6.28318530718f) phase -= 6.28318530718f;
-            const float depth = (static_cast<float>(part.modulation) / 127.0f) *
-                                (static_cast<float>(part.vibrato_depth) / 64.0f) * 25.0f;
-            vib_cents = static_cast<float>(std::sin(phase)) * depth;
-        }
-        const int total = static_cast<int>(std::lround(current + vib_cents));
+        const int total = static_cast<int>(std::lround(current));
         const uint16_t word = pitch_word_from_cents(total);
         put_u32(*voice, 340, word);
         put_u32(*voice, 60, pitch_rate_from_word(word, params_.rate_hz));
@@ -4111,6 +4094,48 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
                 }
             }
         }
+    }
+    // Apply MW/LFO vibrato after the EG-tick refresh above, otherwise the
+    // EG refresh resets field 60 to the unmodulated pitch every tick and the
+    // LFO disappears from the rendered voice.
+    for (int i = 0; i < 512; ++i) {
+        if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+             (1u << (i & 31))) == 0) continue;
+        const int ch = voice_channel_[static_cast<size_t>(i)];
+        if (ch < 0 || ch >= 16) continue;
+        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
+        if (voice == nullptr) continue;
+        const PartState& part = parts_[static_cast<size_t>(ch)];
+        float& lfo_delay = voice_lfo_delay_[static_cast<size_t>(i)];
+        if (lfo_delay > 0.0f) {
+            lfo_delay -= block_seconds;
+            if (lfo_delay < 0.0f) lfo_delay = 0.0f;
+        }
+        if (voice_is_drum_[static_cast<size_t>(i)] != 0 ||
+            lfo_delay > 0.0f ||
+            part.modulation == 0 || part.vibrato_depth == 0) {
+            continue;
+        }
+        const float rate_hz = 1.0f + (static_cast<float>(part.vibrato_rate) / 127.0f) * 9.0f;
+        float& phase = voice_lfo_phase_[static_cast<size_t>(i)];
+        phase += static_cast<float>(6.28318530718 * rate_hz) * block_seconds;
+        if (phase > 6.28318530718f) phase -= 6.28318530718f;
+        const float depth = (static_cast<float>(part.modulation) / 127.0f) *
+                            (static_cast<float>(part.vibrato_depth) / 64.0f) * 25.0f;
+        const float vib_cents = static_cast<float>(std::sin(phase)) * depth;
+        int base = static_cast<int>(voice_base_pitch_cents_[static_cast<size_t>(i)]) +
+                   (static_cast<int>(pitch_eg_[static_cast<size_t>(i)].level) >> 2) +
+                   part_pitch_offset_cents(part) +
+                   static_cast<int>(part.note_shift) * 100 +
+                   transpose_semitones_ * 100 + master_tune_cents_ +
+                   part_aftertouch_pitch_cents(part, voice_note_[static_cast<size_t>(i)]);
+        const float current = voice_porta_remaining_[static_cast<size_t>(i)] > 0.0f
+            ? voice_porta_cents_[static_cast<size_t>(i)]
+            : static_cast<float>(base);
+        const int total = static_cast<int>(std::lround(current + vib_cents));
+        const uint16_t word = pitch_word_from_cents(total);
+        put_u32(*voice, 340, word);
+        put_u32(*voice, 60, pitch_rate_from_word(word, params_.rate_hz));
     }
     const int mix_ratio = output_rate_hz_ == 44100 ? 3 : 4;
     const int output_ratio = ratio > 0 ? ratio : 4;
