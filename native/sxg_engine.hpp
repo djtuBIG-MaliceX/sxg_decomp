@@ -214,6 +214,7 @@ private:
     std::array<uint8_t, 512> voice_held_sostenuto_{};
     std::array<uint8_t, 512> voice_sostenuto_captured_{};
     std::array<int8_t, 16> part_last_note_{};
+    std::array<uint8_t, 16> part_last_velocity_{};
     std::array<std::array<uint8_t, 8>, 16> mono_notes_{};
     std::array<std::array<uint8_t, 8>, 16> mono_notes_vel_{};
     std::array<uint8_t, 16> mono_note_count_{};

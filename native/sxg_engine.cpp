@@ -2764,6 +2764,7 @@ void NativeEngine::all_notes_off_part(int channel) {
     }
     mono_note_count_[static_cast<size_t>(channel)] = 0;
     part_last_note_[static_cast<size_t>(channel)] = -1;
+    part_last_velocity_[static_cast<size_t>(channel)] = 0;
     const PartState& p = parts_[static_cast<size_t>(channel)];
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] != channel ||
@@ -2795,6 +2796,7 @@ void NativeEngine::all_sound_off_part(int channel) {
     }
     mono_note_count_[static_cast<size_t>(channel)] = 0;
     part_last_note_[static_cast<size_t>(channel)] = -1;
+    part_last_velocity_[static_cast<size_t>(channel)] = 0;
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] == channel) {
             deactivate_index(i);
@@ -3632,6 +3634,10 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
     // before starting the new one. Poly mode (default) keeps full polyphony.
     // Held notes are kept in an 8-entry stack so Note Off can restore the
     // highest still-held key, matching sub_3A263's mono retrigger path.
+    if (!mono_retriggering_) {
+        part_last_velocity_[static_cast<size_t>(channel)] =
+            static_cast<uint8_t>(velocity);
+    }
     if (!is_drum && part.mono_poly == 0 && !mono_retriggering_) {
         auto& notes = mono_notes_[static_cast<size_t>(channel)];
         auto& vels = mono_notes_vel_[static_cast<size_t>(channel)];
@@ -4164,9 +4170,13 @@ void NativeEngine::note_off_part(int channel, int note) {
                 const int candidate = static_cast<int>(notes[static_cast<size_t>(k)]);
                 if (candidate > mono_resume_note) {
                     mono_resume_note = candidate;
-                    mono_resume_velocity = static_cast<int>(vels[static_cast<size_t>(k)]);
                 }
             }
+            // Original sub_3A263 restores with part+219, the most recent
+            // note-on velocity, rather than the velocity saved for the
+            // restored key.
+            mono_resume_velocity =
+                static_cast<int>(part_last_velocity_[static_cast<size_t>(channel)]);
         }
     }
     bool drum_force_release = false;
