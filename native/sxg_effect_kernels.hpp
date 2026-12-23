@@ -23,6 +23,22 @@ struct Effect23b30State {
 
 void render_effect_23b30(float* data, int frames, Effect23b30State& state);
 
+// sub_2442C: Guitar Amp Simulator (variation family 2 indices 5..7).
+struct Effect2442cState {
+    float cc010 = 0, cc014 = 0, cc018 = 0;
+    float cc01c = 0, cc020 = 0, cc024 = 0, cc028 = 0, cc02c = 0, cc030 = 0;
+    float cc04c = 0, cc050 = 0, cc058 = 0;
+
+    float cbd6c = 0, cbd70 = 0, cbd74 = 0, cbd78 = 0, cbd7c = 0;
+    float cbd80 = 0, cbd84 = 0, cbd88 = 0, cbd90 = 0;
+    float cbdc4 = 0, cbdd4 = 0, cbde0 = 0, cbdec = 0, cbdf8 = 0, cbdfc = 0;
+    float cbe00 = 0, cbe04 = 0, cbe08 = 0, cbe0c = 0, cbe10 = 0;
+    float cbe3c = 0, cbe40 = 0, cbe44 = 0, cbe48 = 0, cbe4c = 0, cbe50 = 0;
+    float cbe54 = 0, cbe58 = 0, cbe5c = 0, cbe60 = 0, cbe64 = 0, cbe68 = 0;
+    float cbe6c = 0, cbe78 = 0, cbe7c = 0, cbe84 = 0, cbea8 = 0, cbeac = 0;
+};
+void render_effect_2442c(float* ring, int frames, Effect2442cState& state);
+
 // sub_23A94: interleaved S16 buffer -> float effect chunk -> sub_23B30 -> S16.
 void render_effect_23a94(int16_t* buffer, float* chunk, int frames,
                          Effect23b30State& state);

@@ -12,6 +12,41 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## Effect-engine parity update (2026-12-24)
+
+- **Effect driver port (DONE for the tested corpus):** `native/sxg_effect_driver.*`
+  and `native/sxg_effect_sync.*` now port the original driver's effect
+  coefficient memory/builders and connection-mode-1 routing targets. Reverb
+  builders `sub_19723`/`sub_19A39`, chorus builders `sub_1A2FD`/`sub_1A59A`,
+  and the variation builders used by the nominated/AWM files are wired into
+  `NativeEngine`; XG Effect1/2/3 type/parameter/return/pan/send edits update
+  the same coefficient state as the original driver. Routing now uses the
+  driver's pan/attenuation/gain tables (`0x50108`/`0x4FA60`/`0x50008`) rather
+  than the previous immediate `e1fd` approximations.
+- **Nominated-file validation (30 s, VST reference):** F-Zero (`amp sim`)
+  final native/VST RMS `0.949`, env `0.955`, spec `0.996` (was `1.021/0.952/0.994`);
+  Mario (`flanger`) `0.926/0.979/0.994` (was `1.119/0.967/0.995`);
+  sd3-dreambeyondabird (`amp sim`) `0.831/0.904/0.995` (was `0.912/0.939/0.993`);
+  Xgroove `0.758/0.920/0.951` (was `0.772/0.914/0.928`);
+  AB Legacy `0.870/0.838/0.983` (was `0.827/0.836/0.982`). Full tables,
+  original-vs-VST discrepancies, and residual notes are in
+  [`09-effect-parity-validation.md`](09-effect-parity-validation.md).
+- **AWM corpus validation (33 unique files, 30 s):** native/VST median RMS
+  `0.929`, envelope `0.981`, spectral `0.997`; native/original median RMS
+  `0.990`, envelope `0.966`, spectral `0.996`; original/VST median RMS `0.950`,
+  envelope `0.963`, spectral `0.998`. Outliers: `ELECTRIC` envelope
+  `0.747/0.781` (native/VST vs original/VST), `CAFEJUNG` `0.889/0.873`,
+  `EPIC_6&` `0.915/0.956`; original/VST spectral discrepancies are largest in
+  `MOZART` (`0.687`) and `STRAUSS` (`0.927`) while native/VST is `0.999`.
+- **Known gaps:** the driver's startup coefficient-smoothing ramp (~0.6–1.0 s)
+  is not implemented; some variation types outside the tested corpus still
+  have stub builders; the secondary `sub_28320`/`sub_211F9` coefficient
+  bookkeeping path is not ported; AB Legacy retains a stereo/kernel residual.
+- **CLI/portability:** all three player CLIs now support `--list-devices`
+  (non-null stereo audio outputs plus MIDI inputs); input MIDI `--list-midi`
+  remains. Nightly CI now builds/tests Linux x86_64 (ALSA) and Intel macOS
+  (CoreAudio/CoreMIDI) alongside Windows.
+
 ## Native engine implementation audit (2026-12-23)
 
 This is the current audited status of the portable `native/` engine against
@@ -40,7 +75,7 @@ fully wired into normal playback.
 | CC71 Resonance / CC74 Brightness | DONE | Active melodic filter recomputed; drum voices now recompute cutoff and filter type from descriptor[12] + CC74/CC71 using the driver `sub_16DE4` cutoff/type clamping (`word+106`, cutoff cap 2048/1920 rule). Verified against original drum voice dumps and audio probes. |
 | CC72 Release / CC73 Attack / CC75 Decay | DONE | Part times stored; envelope/EG rates and active drum decay refreshed. NRPN 01 64 active-drum delayed-rate update added. Residual timing/spectral parity noted below. |
 | CC76/77/78 Vibrato Rate/Depth/Delay | PARTIAL | Rate/depth drive the vibrato LFO; vibrato delay now gates LFO onset (approximate non-default timing). |
-| CC91 Reverb / CC93 Chorus / CC94 Variation Send | PARTIAL | Voice sends, effect routing, and 33.075 kHz internal effect clock are wired; reverb decay length now tracks original x87/VST. Original default mode-2 fixed-point effect kernel timbre/long-note tail remains a residual delta. |
+| CC91 Reverb / CC93 Chorus / CC94 Variation Send | DONE | Voice sends, effect routing, 33.075 kHz internal effect clock, and driver-table connection-mode-1 returns/sends are wired; reverb/chorus/variation builders are ported for the tested corpus. Residuals: startup smoothing ramp, unported variation types, and mode-2 fixed-point timbre/tail deltas noted in `09-effect-parity-validation.md`. |
 | CC96/97 Increment/Decrement | DONE | RPN/NRPN data entry increment/decrement. |
 | CC98/99 NRPN LSB/MSB | DONE | Latching NRPN state and part/drum NRPN dispatch; receiving either byte clears the RPN selector so CC6/38 cannot apply a stale RPN. |
 | CC100/101 RPN LSB/MSB | DONE | Pitch bend range, fine tune, coarse tune, and null selection; receiving either byte clears the NRPN selector. Both RPN nibbles must be populated before CC6/38 applies. |
@@ -76,7 +111,7 @@ fully wired into normal playback.
 | GM Mode On (`7E 7F 09 01`) / GM2 reset (`09 02/03`) | PARTIAL | Reset dispatched; GM2-specific behavior is not fully distinct from GM reset. |
 | XG Native Parameter Change `43 1n 4C addr data` | DONE | Address dispatch for System, Effect1, Multi Part, Drum Setup below. Legacy `0x49`/`0x48` forms are classified as bulk dump/parameter but not fully implemented. |
 | XG System `00 00 00/04/06/7D/7E/7F` | DONE | Master tune (nibble-packed), master volume, transpose, drum setup reset, XG System On, All Parameter Reset. |
-| XG Effect1 `02 01 xx` | PARTIAL | Reverb/chorus/variation type MSB/LSB, main params, return, pan, sends, variation connection/part, MW/bend/CAT/AC control depths parsed. Variation dispatch now follows driver `sub_1632B` type_lsb/type_msb families and wires all ported variation kernels (`23944`, `2367C`, `23308`, `22E80`, `22994`, `22518`, `2225C`, `220F8`, `24798`, `2499C`); remaining unported families still use the portable fallback. Wired variation kernels now receive summed MW/bend/CAT/AC control depths as wet-drive modulation, while the fallback family applies them internally; variation edit parameters remain mapped only for the fallback family. Reverb HPF/LPF drive send pre-filters; reverb RevDelay/Density/ER-RevBal/Feedback and chorus Feedback are mapped; GS 35/3B feedback addresses corrected to the XG feedback slots. Chorus return scalar calibrated to original/VST (~3.78x the previous scalar; isolated CC93=127 probe now native RMS 0.0600 vs original 0.0569, LR difference 0.0806 vs 0.0769). Readback/response of remaining chorus EQ fields and exact driver coefficient curves remain approximate. |
+| XG Effect1 `02 01 xx` | DONE | Reverb/chorus/variation type MSB/LSB, parameters, return/pan/sends, variation connection/part and control depths are parsed and applied to the ported EffectDriver builders. Reverb builders `sub_19723`/`sub_19A39`, chorus builders `sub_1A2FD`/`sub_1A59A`, and the variation builders exercised by the nominated/AWM corpus are wired with driver routing targets. Remaining unported variation families use the portable fallback; see `09-effect-parity-validation.md`. |
 | XG Multi EQ `02 40 00..14` | IGNORED (parity) | Original S-YXG50 WDM driver ignores MULTI EQ writes; probe with EQ type/gains was bit-identical to no-EQ. Native intentionally ignores this optional block to match the driver. |
 | XG Multi Part `08 nn xx` | PARTIAL | Implemented: element reserve, bank/program, receive-channel routing, mono/poly, key assign storage, part mode, note shift, detune (applied in cents), volume, velocity-sense depth/offset (applied to note velocity), pan, note/velocity limits, dry-level storage, sends, vibrato rate/depth/delay, brightness/resonance, attack/decay/release, bend pitch control, scale tuning, portamento, receive switches, and the MW/Bend/CAT/PAT/AC1/AC2 direct pitch/filter/amplitude matrix including AC1/AC2 controller assignment. Verified against original probes for MW pitch (+24 st), Bend Pitch Control (+12 st), AC1 pitch, and MW amplitude control curve (0..127). CC1 vibrato is now applied after the EG-tick pitch refresh, so it is no longer cleared before voice rendering (isolated CC1 probe delta 0.045 vs original 0.0445); LFO modulation-depth matrix fields remain approximate. Dry level is stored but the original driver ignores its SysEx update in probes; GS assign-mode/key-assign voice behavior remains partial. |
 | XG Multi Part bulk dump | DONE | `08 nn xx` contiguous 0x70-byte records fed to the multipart handler; fields are still subject to the PARTIAL multipart gaps above. |
@@ -97,9 +132,9 @@ fully wired into normal playback.
 | Feature | Status | Notes |
 |---|---|---|
 | Reverb kernel `sub_216F4` | DONE | Ported and wired; default state and type presets 1–19 loaded from `sxg_effect_presets.cpp`. |
-| Reverb type/return/pan/send/SysEx params | PARTIAL | XG Type MSB/LSB -> internal preset mapping (Hall 1/2, Room 1/2/3, Stage 1/2, Plate) and GS macro presets captured from the driver; return level now scales the kernel output taps, reverb dry/wet edit parameter (param 9) now survives pan assignment, and reverb/chorus parameter updates refresh the effect config. Residual: captured GS presets use macro defaults and character remains approximate; GS time now nudges only the preset main feedback (the old 0.90..0.99 rewrite over-lengthened plate tails); MIRROR mono RMS ratio is ~0.914 (stereo 0.929) after GS drum setup and GS time fixes (was 1.37x). |
+| Reverb type/return/pan/send/SysEx params | DONE (XG) / PARTIAL (GS macro) | XG reverb types 1–18 builders are ported from `sub_19723`/`sub_19A39` and synced into the driver reverb kernel; return/pan taps use the driver table formulas. GS macro presets remain the captured portable presets; character remains approximate. |
 | Chorus kernels `sub_21AF4`/`sub_21E4C` | DONE | Both ported and selected by type/macro; presets 1–20 loaded. |
-| Chorus parameters/return/pan/send-to-reverb | PARTIAL | Rate/depth/delay edit mapping, dry/wet edit parameter (param 9), and return/pan/send-to-reverb wired; feedback and remaining edit fields are not mapped; exact parity not fully verified. Original GS chorus feedback probe (values 0/8/32/64/127) showed only a small tail change (RMS 0.00283 -> 0.00250), so feedback mapping requires a careful kernel-coefficient match rather than a broad gain curve. |
+| Chorus parameters/return/pan/send-to-reverb | DONE (XG) / PARTIAL (GS macro) | Chorus types 1–8/15 builders are ported from `sub_1A2FD`/`sub_1A59A` and synced; return/pan and send-to-reverb routing use the driver targets. GS macro character remains approximate. |
 | Variation simple families `01..0B`, `14..16`, `41..4E` plus fallback `12`/`1A..4E` | PARTIAL | Portable fallback kernels wired; unknown type numbers now select the simple fallback instead of disabling; parameter maps approximate. |
 | Variation kernels `0C/0D`, `0E..11`, `13`, `17`, `18`, `19` | PARTIAL | Ported kernels selected; detailed edit-parameter mapping and exact parity are incomplete. Remaining types use the approximate simple fallback. |
 | Variation connection/part routing | PARTIAL | Insertion connection/part gating implemented; full system/insertion chain behavior and part effect-disable semantics are incomplete. |

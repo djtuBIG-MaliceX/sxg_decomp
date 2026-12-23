@@ -46,6 +46,84 @@ float wave_from_value(float v) {
 
 }  // namespace
 
+namespace {
+inline float clamp32767(float x) {
+    if (x >= 32767.0f) return 32767.0f;
+    if (x <= -32767.0f) return -32767.0f;
+    return x;
+}
+}  // namespace
+
+void render_effect_2442c(float* ring, int frames, Effect2442cState& s) {
+    if (frames == 0) return;
+    float* data = ring + 6144;
+    for (int i = 0; i < frames; ++i, data += 2) {
+        const float in_l = data[0];
+        const float in_r = data[1];
+        const float v6 = fadd(fmul(in_l, s.cbd6c), fmul(in_r, s.cbd70));
+        const float out_l = s.cc04c;
+        const float out_r = s.cc050;
+        s.cc04c = in_l;
+        s.cc050 = in_r;
+        data[0] = out_l;
+        data[1] = out_r;
+
+        const float v10 = fadd(fadd(fmul(s.cbd74, s.cc010), fmul(s.cbd78, v6)),
+                               fmul(s.cbd7c, s.cc014));
+        const float v14 = fadd(fadd(fmul(s.cbd80, s.cc014), fmul(s.cbd84, v10)),
+                               fmul(s.cbd88, s.cc018));
+        s.cc010 = v6;
+        s.cc014 = v10;
+        s.cc018 = v14;
+
+        float x = clamp32767(fmul(v14, s.cbd90));
+        float b = fmul(s.cbdfc, x);
+        const float y1 = clamp32767(fmul(s.cbdc4, x));
+        b = fadd(b, fmul(s.cbe00, y1));
+        const float y2 = clamp32767(fmul(s.cbdd4, y1));
+        b = fadd(b, fmul(s.cbe04, y2));
+        const float y3 = clamp32767(fmul(s.cbde0, y2));
+        b = fadd(b, fmul(s.cbe08, y3));
+        const float y4 = clamp32767(fmul(s.cbdec, y3));
+        b = fadd(b, fmul(s.cbe0c, y4));
+        const float y5 = clamp32767(fmul(s.cbdf8, y4));
+        b = fadd(b, fmul(s.cbe10, y5));
+
+        const float z = fmul(b, s.cbe3c);
+        const float old01c = s.cc01c;
+        const float old020 = s.cc020;
+        const float old024 = s.cc024;
+        const float old028 = s.cc028;
+        const float old02c = s.cc02c;
+        const float old030 = s.cc030;
+        const float w = fadd(fadd(fmul(s.cbe40, old01c), fmul(s.cbe44, z)),
+                             fmul(s.cbe48, old020));
+        s.cc01c = z;
+
+        float q = fadd(fmul(s.cbe50, old028), fmul(s.cbe54, old024));
+        q = fadd(q, fmul(s.cbe58, old020));
+        q = fadd(q, fmul(s.cbe5c, w));
+        q = fadd(q, fmul(s.cbe4c, old02c));
+        s.cc020 = w;
+        s.cc024 = old020;
+        s.cc02c = old028;
+
+        const float r = fadd(fadd(fmul(s.cbe60, old028), fmul(s.cbe64, q)),
+                             fmul(s.cbe68, old030));
+        s.cc028 = q;
+        s.cc030 = r;
+
+        const float wet_l = fmul(fadd(fmul(s.cbe78, r), fmul(s.cbe6c, in_l)), s.cc058);
+        const float wet_r = fmul(fadd(fmul(s.cbe84, r), fmul(s.cbe7c, in_r)), s.cc058);
+        s.cc04c = wet_l;
+        s.cc050 = wet_r;
+
+        float level = fadd(fmul(s.cc058, s.cbeac), s.cbea8);
+        if (level >= 1.0f) level = 1.0f;
+        s.cc058 = level;
+    }
+}
+
 void render_effect_23b30(float* data, int frames, Effect23b30State& s) {
     for (int i = 0; i < frames; ++i, data += 2) {
         const float in_l = data[0];

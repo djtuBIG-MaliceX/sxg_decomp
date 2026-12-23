@@ -7,6 +7,7 @@
 #include "sxg_reverb.hpp"
 #include "sxg_variation.hpp"
 #include "sxg_effect_kernels.hpp"
+#include "sxg_effect_driver.hpp"
 #include "sxg_tables.hpp"
 #include "sxg_voice.hpp"
 #include "sxg_voice_param.hpp"
@@ -29,6 +30,10 @@ struct SimpleAmpState {
 struct XgEffectState {
     uint8_t type_msb = 0;
     uint8_t type_lsb = 0;
+    // Internal driver identifiers after XG type-table conversion.
+    uint8_t internal_type = 0;
+    uint8_t var_family = 0;
+    uint8_t var_index = 0;
     std::array<uint16_t, 16> params{};
     uint8_t return_level = 64;
     uint8_t pan = 64;
@@ -194,6 +199,7 @@ private:
     Effect2367cState var_2367c_{};
     Effect23b30State var_23b30_{};
     Effect23fa6State var_23fa6_{};
+    Effect2442cState var_2442c_{};
     SimpleAmpState var_amp_{};
     std::vector<float> ring_;
     std::vector<float> temp_;
@@ -260,6 +266,13 @@ private:
     int applied_reverb_character_ = -1;
     int applied_chorus_type_ = -1;
     std::array<float, 4> reverb_output_base_{};
+    EffectDriver effect_driver_{};
+    bool effect_driver_initialized_ = false;
+    int effect_driver_rate_code_ = -1;
+    int applied_reverb_driver_type_ = -1;
+    int applied_chorus_driver_type_ = -1;
+    int applied_var_driver_family_ = -1;
+    int applied_var_driver_index_ = -1;
 
     int resolve_part(int midi_channel) const;
     std::vector<int> resolve_parts(int midi_channel) const;

@@ -1,0 +1,129 @@
+# Effect driver port and MIDI parity validation (2026-12-24)
+
+This note records the effect-engine parity work and the 30-second parity sweep
+over the five nominated MIDI files and the Yamaha `Awm_songs/` corpus. The VST
+S-YXG50 render (`sxg_vst_play --quantize`) is the accuracy reference whenever
+the original driver and VST disagree; original-versus-VST deltas are recorded
+below before interpreting native residuals.
+
+## Comparison method
+
+- Rate 44.1 kHz, block 512, polyphony 512.
+- Original driver: `sxg_original_play --offline --rate 44100 --block 512 --poly 512 --wav ... --start-logging song.mid`.
+- VST reference: `sxg_vst_play --offline --rate 44100 --block 512 --poly 512 --quantize --wav ... song.mid`.
+- Native: `sxg_native_tool native-render sxgbin41.tbl sxgwave4.tbl song.mid out.wav 44100`.
+- Metrics are computed over the first 30 seconds: global RMS ratio (`A/B`),
+  envelope correlation on 50 ms windows (`envc`), spectral-profile cosine
+  similarity (`specC`), and L/R correlation + side/mid RMS ratio. `LRcorr=a/b`
+  and `side/mid=a/b` list `A/B` for the two files in that comparison.
+
+## Effect driver port (native)
+
+`native/sxg_effect_driver.{hpp,cpp}` and `native/sxg_effect_sync.{hpp,cpp}` now
+port the original driver's effect coefficient memory and builders used by the
+native engine:
+
+- Effect-3 routing targets for connection mode 1 (`sub_38882`): table-derived
+  returns/sends for variation return/pan/send-to-reverb/send-to-chorus and the
+  chorus send-to-reverb target, including the `0x50108` pan curve, `0x4FA60`
+  attenuation table and `0x50008` gain table. This replaces the previous
+  immediate `e1fd` routing approximations (which under-sent reverb and
+  over-sent chorus for the amp/flanger/delay presets).
+- Chorus builders `sub_1A2FD`/`sub_1A59A` (internal chorus types 1–8, 15),
+  including the driver `sub_1E980` template-ID correction and the long-delay
+  base offsets for chorus types 7/8/14/20.
+- Reverb builders `sub_19723`/`sub_19A39` (internal reverb types 1–12 and
+  13–18), including the driver's `sub_1F0F9`, `sub_1F064`, `sub_1EB6C`,
+  `sub_1EF4F`, and `sub_1F3C6` filter-coefficient generators.
+- Existing variation builders (amp simulator `sub_1D85F`, flanger/modulation
+  `sub_1AB44`, echo/gate/reverse-gate families, etc.) are now synchronised
+  from the shared driver coefficient memory rather than from hand-tuned state.
+- Reverb/chorus/variation coefficients and routing scalars are loaded from the
+  driver engine; XG effect1/2/3 parameter edits now update the same builders
+  the original driver uses.
+
+Known remaining model limits:
+
+- The original driver's startup coefficient smoothing ramp (about 0.6–1.0 s
+  before effect sends/returns reach their steady-state targets) is not
+  modelled; the native engine jumps directly to steady state. This mainly
+  affects short effect probes and the first second of songs.
+- Some variation types outside the target/AWM corpus still use stub builders
+  (`sxg_effect_driver.cpp` marks them as unimplemented); their kernels are
+  not yet parity-validated.
+- Original driver `sub_28320`/`sub_211F9` secondary coefficient bookkeeping is
+  not yet ported; the audio paths exercised by the test corpus only need the
+  main builder outputs and `CBEB8` routing/offset table, which are ported.
+- The stereo width / residual timbre deltas below remain open for specific
+  effect combinations (notably the AB Legacy variation preset).
+
+## Five nominated MIDI files (30 s metrics)
+
+`nat` = baseline native engine before this effect-driver pass; `final` = this
+build. Ratios are `native/oracle`; `orig/vst` is shown to make reference
+discrepancies explicit.
+
+| File | native | vs VST rms / envc / specC | vs original rms / envc / specC | LRcorr (native / VST) | side-mid (native / VST) | orig vs VST rms / envc / specC |
+|---|---|---|---|---|---|---|
+| `F-Zero_GX_Intro.mid` | nat | 1.021 / 0.952 / 0.994 | 1.053 / 0.949 / 0.995 | 0.830 / 0.894 | 0.306 / 0.237 | 0.970 / 0.967 / 0.999 |
+| | final | 0.949 / 0.955 / 0.996 | 0.978 / 0.953 / 0.995 | 0.893 / 0.894 | 0.239 / 0.237 | |
+| `MarioParty3_RulesGMXG.mid` | nat | 1.119 / 0.967 / 0.995 | 1.187 / 0.955 / 0.998 | 0.804 / 0.756 | 0.354 / 0.416 | 0.942 / 0.909 / 0.995 |
+| | final | 0.926 / 0.979 / 0.994 | 0.982 / 0.951 / 0.998 | 0.798 / 0.756 | 0.364 / 0.416 | |
+| `sd3-dreambeyondabird-midi2.mid` | nat | 0.912 / 0.939 / 0.993 | 0.950 / 0.961 / 0.993 | 0.441 / 0.449 | 0.623 / 0.617 | 0.960 / 0.946 / 0.998 |
+| | final | 0.831 / 0.904 / 0.995 | 0.866 / 0.936 / 0.994 | 0.538 / 0.449 | 0.548 / 0.617 | |
+| `Yasutaka Nakata - Xgroove (XG).mid` | nat | 0.772 / 0.914 / 0.928 | 0.945 / 0.938 / 0.947 | 0.803 / 0.592 | 0.341 / 0.505 | 0.818 / 0.910 / 0.990 |
+| | final | 0.758 / 0.920 / 0.951 | 0.928 / 0.939 / 0.966 | 0.719 / 0.592 | 0.414 / 0.505 | |
+| `AB_Legacy.MID` | nat | 0.827 / 0.836 / 0.982 | 0.878 / 0.894 / 0.983 | 0.391 / 0.619 | 0.661 / 0.487 | 0.942 / 0.894 / 0.986 |
+| | final | 0.870 / 0.838 / 0.983 | 0.923 / 0.893 / 0.982 | 0.332 / 0.619 | 0.708 / 0.487 | |
+
+Observations:
+
+- Amplifier/variation routing now matches the original driver's steady-state
+  target values for F-Zero, Mario, sd3-dreambeyondabird, Xgroove and AB Legacy;
+  F-Zero, Mario and Xgroove stay within about 0.93–0.98 RMS of the original and
+  show clear spectrum/stereo improvements over the baseline.
+- `sd3` has a residual spectral/envelope difference versus VST and a residual
+  stereo-width difference; the latter is partly a driver-vs-VST difference
+  (original/VST side-mid ratios 0.621 / 0.617, native 0.548). Its RMS remains
+  lower than both references despite the closer routing.
+- `AB_Legacy.MID` remains the largest variation residual: variation coefficients
+  match the driver collector exactly, so the remaining delta is in its
+  variation kernel/routing combination; its native stereo width is wider than
+  both original and VST.
+- Original-vs-VST deltas are significant in places and are the first comparison
+  to check for any future regression: especially Xgroove level (orig/VST RMS
+  0.818), sd3 high-frequency balance (high-band energy ratio 2.73), AB Legacy
+  stereo width (side/mid 0.573 vs 0.487), and Mario dynamics (envc 0.909).
+
+## `Awm_songs/` corpus (33 unique files, 30 s windows)
+
+The directory contains 33 unique MIDI files (case-insensitive globbing in this
+repository sees 66 names). All 33 were rendered with native, original-driver,
+and VST players and compared over the first 30 seconds.
+
+Summary (median / mean across 33 files):
+
+| Comparison | RMS ratio | Envelope corr | Spectral corr |
+|---|---:|---:|---:|
+| native / VST | 0.929 / 0.936 | 0.981 / 0.969 | 0.997 / 0.995 |
+| native / original | 0.990 / 0.986 | 0.966 / 0.957 | 0.996 / 0.980 |
+| original / VST | 0.950 / 0.951 | 0.963 / 0.950 | 0.998 / 0.982 |
+
+- 22/33 files have native/VST RMS within 0.90–1.10; 29/33 envelope
+  correlation >= 0.95; 27/33 spectral cosine >= 0.99.
+- Native median RMS is about 7% below VST while original median RMS is about 5%
+  below VST, so the native/original median RMS ratio is close to unity (0.99).
+- Lowest native/VST envelope correlations: `ELECTRIC` 0.747 (orig/VST 0.781),
+  `CAFEJUNG` 0.889 (0.873), `EPIC_6&` 0.915 (0.956), `CAROUSEL` 0.942
+  (0.954), `DEGROOVE` 0.964 (0.964).
+- Lowest native/VST RMS ratios: `STRAUSS` 0.848, `MOZART` 0.853, `CAFEJUNG`
+  0.866, `DECKTHE` 0.868, `CL45XG` 0.874, `FAROLILO` 0.879, `CHINA` 0.879,
+  `CAROUSEL` 0.881.
+- Largest original-vs-VST reference deltas: `MOZART` spectral cosine 0.687
+  (native/VST 0.999), `STRAUSS` 0.927 (native/VST 0.999), `BAGPIPE` 0.949
+  (native/VST 0.976), `GALACTIC` 0.965 (native/VST 0.986). These are recorded
+  as original-vs-VST discrepancies; the VST render remains the reference target
+  for native work.
+- `ELECTRIC` is the clearest remaining envelope mismatch shared by both native
+  and original versus VST (native/VST 0.747, original/VST 0.781); it should be
+  the first targeted file when revisiting voice/effect envelope timing.
