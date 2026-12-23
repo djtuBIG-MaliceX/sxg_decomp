@@ -2018,7 +2018,13 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
                     if (pos + 1 < len) {
                         const uint8_t b2 = data[pos + 1] & 0x7F;
                         const int raw = ((value & 0x0F) << 4) | (b2 & 0x0F);
-                        p.detune = static_cast<int16_t>(raw >= 128 ? raw - 256 : raw);
+                        // XG multipart detune is a 14-bit nibble-packed
+                        // value centered at 0x80, in 0.1 Hz units at A3
+                        // (220 Hz): 00 00..0F 0F maps -12.8..+12.7 Hz.
+                        const int tenths = raw - 0x80;
+                        const double ratio = 1.0 + (static_cast<double>(tenths) / 10.0) / 220.0;
+                        p.detune = static_cast<int16_t>(
+                            std::llround(1200.0 * std::log2(ratio)));
                         ++pos;
                     }
                     break;
