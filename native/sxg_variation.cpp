@@ -684,9 +684,9 @@ void render_variation_simple(float* ring, int frames,
         const float p_depth = simple_param(s, 1);
         const float p_fb = simple_param(s, 2);
         const float p_delay = simple_param(s, 3);
-        const float wet = type == 0x45 ? simple_clamp(simple_param(s, 6) / 127.0f, 0.0f, 1.0f)
-                          : simple_clamp(simple_param(s, 8) / 127.0f, 0.0f, 1.0f);
-        const float dry = type == 0x44 ? 1.0f - wet : 1.0f - wet;
+        // DRY/WET is XG parameter 10 (address 0x54 == params[9]).
+        const float wet = simple_clamp(simple_param(s, 9) / 127.0f, 0.0f, 1.0f);
+        const float dry = 1.0f - wet;
         const float depth_ms = (type == 0x43 ? 0.15f + p_depth * 0.035f
                                : type == 0x42 ? 0.8f + p_depth * 0.11f
                                : type == 0x44 ? 1.2f + p_depth * 0.10f
@@ -699,10 +699,9 @@ void render_variation_simple(float* ring, int frames,
         const float feedback = simple_clamp((p_fb - 64.0f) / 64.0f, -0.9f, 0.9f) *
                                (type == 0x43 ? 0.9f : 0.45f);
         const float delta = 2.0f * kSimplePi * freq / rate;
-        const bool mono_input = simple_param(s, 9) < 1.0f;
         for (int f = 0; f < frames; ++f) {
             const float in_l = buf[2 * f];
-            const float in_r = mono_input ? in_l : buf[2 * f + 1];
+            const float in_r = buf[2 * f + 1];
             const float lfo_l = std::sin(s.lfo_phase);
             const float lfo_r = type == 0x44
                 ? std::sin(s.lfo_phase + 2.0f * kSimplePi / 3.0f)
@@ -822,16 +821,27 @@ void render_variation_simple(float* ring, int frames,
     if (type == 0x49 || type == 0x4A || type == 0x4B) {
         const float drive_raw = simple_param(s, 0);
         const float drive = 1.0f + (drive_raw / 127.0f) *
-                                   (type == 0x49 ? 30.0f : type == 0x4A ? 8.0f : 12.0f) +
+                                   (type == 0x49 ? 30.0f : type == 0x4A ? 8.0f : 0.6f) +
                             fx_mod * 3.0f;
         const int lpf_index = type == 0x4B ? 2 : 3;
         const int out_index = type == 0x4B ? 3 : 4;
-        const int wet_index = type == 0x4B ? 4 : 8;
-        const int edge_index = type == 0x4B ? 5 : 9;
+        // XG DRY/WET is parameter 10 (params[9]); EDGE is optional param 11
+        // (address 0x70 == params[10]).
+        const int wet_index = 9;
+        const int edge_index = 10;
+        if (type == 0x4B && simple_param(s, 1) <= 0.0f) {
+            return;  // AMP TYPE = OFF bypasses the simulator.
+        }
         const float fc = simple_cutoff_hz(simple_param(s, lpf_index));
         const float lp_alpha = 1.0f - std::exp(-2.0f * kSimplePi * fc / rate);
-        const float out_gain = simple_clamp(simple_param(s, out_index) / 127.0f,
+        const float out_norm = simple_clamp(simple_param(s, out_index) / 127.0f,
                                             0.0f, 1.0f);
+        // Output Level follows the driver's steep post-distortion gain curve;
+        // a linear 0..1 trim left the amp simulator far quieter than original.
+        // Amp Simulator is a wet-only return at its XG defaults, so its
+        // output level setting maps to a large post-distortion gain.
+        const float out_gain = (type == 0x4B ? 5000.0f : 14.0f) *
+                               out_norm * out_norm;
         const float wet = simple_clamp(simple_param(s, wet_index) / 127.0f,
                                        0.0f, 1.0f);
         const float edge = simple_clamp(simple_param(s, edge_index) / 127.0f,
@@ -839,8 +849,9 @@ void render_variation_simple(float* ring, int frames,
         for (int f = 0; f < frames; ++f) {
             const float in_l = buf[2 * f];
             const float in_r = buf[2 * f + 1];
-            float l = in_l * drive;
-            float r = in_r * drive;
+            const float amp_trim = type == 0x4B ? 0.3f : 1.0f;
+            float l = in_l * drive * amp_trim;
+            float r = in_r * drive * amp_trim;
             if (type == 0x4B) {
                 const int amp_type = static_cast<int>(simple_param(s, 1));
                 if (amp_type == 3) { l += 0.15f * s.lp_l; r += 0.15f * s.lp_r; }
@@ -852,8 +863,13 @@ void render_variation_simple(float* ring, int frames,
             s.lp_r += lp_alpha * (r - s.lp_r);
             const float yl = s.lp_l * out_gain;
             const float yr = s.lp_r * out_gain;
-            buf[2 * f] = in_l * (1.0f - wet) + yl * wet;
-            buf[2 * f + 1] = in_r * (1.0f - wet) + yr * wet;
+            if (type == 0x4B) {
+                buf[2 * f] = yl;
+                buf[2 * f + 1] = yr;
+            } else {
+                buf[2 * f] = in_l * (1.0f - wet) + yl * wet;
+                buf[2 * f + 1] = in_r * (1.0f - wet) + yr * wet;
+            }
         }
         return;
     }

@@ -77,10 +77,10 @@ void PartState::reset_midi() {
     pitch_bend_range = 2;
     fine_tune_cents = 0;
     coarse_tune_semitones = 0;
-    rpn_msb = 127;
-    rpn_lsb = 127;
-    nrpn_msb = 127;
-    nrpn_lsb = 127;
+    rpn_msb = -1;
+    rpn_lsb = -1;
+    nrpn_msb = -1;
+    nrpn_lsb = -1;
     data_entry = 0;
     poly_pressure.fill(0);
 }
@@ -126,10 +126,34 @@ void PartState::apply_cc(uint8_t cc, uint8_t value) {
         case 94: variation_send = value; break;
         case 96: if (data_entry < 0x3FFF) ++data_entry; break;
         case 97: if (data_entry > 0) --data_entry; break;
-        case 98: nrpn_lsb = value; break;
-        case 99: nrpn_msb = value; break;
-        case 100: rpn_lsb = value; break;
-        case 101: rpn_msb = value; break;
+        case 98:
+            if (rpn_msb >= 0 || rpn_lsb >= 0) {
+                rpn_msb = rpn_lsb = -1;
+                nrpn_msb = nrpn_lsb = -1;
+            }
+            nrpn_lsb = value;
+            break;
+        case 99:
+            if (rpn_msb >= 0 || rpn_lsb >= 0) {
+                rpn_msb = rpn_lsb = -1;
+                nrpn_msb = nrpn_lsb = -1;
+            }
+            nrpn_msb = value;
+            break;
+        case 100:
+            if (nrpn_msb >= 0 || nrpn_lsb >= 0) {
+                nrpn_msb = nrpn_lsb = -1;
+                rpn_msb = rpn_lsb = -1;
+            }
+            rpn_lsb = value;
+            break;
+        case 101:
+            if (nrpn_msb >= 0 || nrpn_lsb >= 0) {
+                nrpn_msb = nrpn_lsb = -1;
+                rpn_msb = rpn_lsb = -1;
+            }
+            rpn_msb = value;
+            break;
         case 120: // All Sound Off
             break;
         case 121: // Reset All Controllers
@@ -164,7 +188,7 @@ void PartState::apply_cc(uint8_t cc, uint8_t value) {
 
 void PartState::apply_registered_parameter() {
     const int msb = static_cast<int>((data_entry >> 7) & 0x7Fu);
-    if (rpn_msb == 0) {
+    if (rpn_msb >= 0 && rpn_lsb >= 0) {
         if (rpn_lsb == 0) {
             pitch_bend_range = static_cast<uint8_t>(
                 msb < 0 ? 0 : (msb > 24 ? 24 : msb));
@@ -181,7 +205,7 @@ void PartState::apply_registered_parameter() {
             if (coarse > 24) coarse = 24;
             coarse_tune_semitones = static_cast<int8_t>(coarse);
         }
-    } else if (nrpn_msb == 1) {
+    } else if (nrpn_msb >= 0 && nrpn_lsb >= 0 && nrpn_msb == 1) {
         switch (nrpn_lsb) {
             case 0x08: vibrato_rate = static_cast<uint8_t>(msb); break;
             case 0x09: vibrato_depth = static_cast<uint8_t>(msb); break;

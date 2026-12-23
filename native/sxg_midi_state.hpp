@@ -58,10 +58,13 @@ struct PartState {
     uint8_t pitch_bend_range = 2;
     int16_t fine_tune_cents = 0;
     int8_t coarse_tune_semitones = 0;
-    uint8_t rpn_msb = 127;
-    uint8_t rpn_lsb = 127;
-    uint8_t nrpn_msb = 127;
-    uint8_t nrpn_lsb = 127;
+    // -1 means the selector nibble is cleared.  Receiving an RPN or NRPN
+    // selector byte clears the other selector so CC6/CC38 cannot keep
+    // applying a stale RPN/NRPN; both nibbles must be populated again.
+    int16_t rpn_msb = -1;
+    int16_t rpn_lsb = -1;
+    int16_t nrpn_msb = -1;
+    int16_t nrpn_lsb = -1;
     uint16_t data_entry = 0;
     std::array<uint8_t, 128> poly_pressure{};
 

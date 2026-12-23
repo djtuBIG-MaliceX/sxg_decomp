@@ -1784,8 +1784,15 @@ void NativeEngine::update_effect_config() {
     // 1/32 send scaling so their wet path remains audible at normal returns.
     float var_makeup = 1.0f;
     if (var_simple_selected) {
-        if (var_msb == 0x49 || var_msb == 0x4A || var_msb == 0x4B) {
+        if (var_msb == 0x4B) {
+            // Amp Simulator is a wet-only, post-distortion gain stage; run it
+            // at the driver send scalar so its saturator sees the real level.
+            var_makeup = 1.0f;
+        } else if (var_msb == 0x49 || var_msb == 0x4A) {
             var_makeup = 80.0f;
+        } else if ((var_msb >= 0x0C && var_msb <= 0x13) ||
+                   (var_msb >= 0x41 && var_msb <= 0x44)) {
+            var_makeup = 200.0f;
         } else if (var_msb <= 0x0B || (var_msb >= 0x14 && var_msb <= 0x16)) {
             var_makeup = 12.0f;
         } else {
@@ -2789,6 +2796,29 @@ void NativeEngine::all_notes_off_part(int channel) {
             voice_note_[static_cast<size_t>(i)] < 0) {
             continue;
         }
+        const int note = voice_note_[static_cast<size_t>(i)];
+        if (voice_is_drum_[static_cast<size_t>(i)] != 0) {
+            // Match Note Off: one-shot percussion ignores release unless the
+            // XG drum setup explicitly sets Rcv Note Off=1.  All Notes Off
+            // must not truncate those samples either.
+            bool force_release = false;
+            if (note >= 0 && note < 128) {
+                const DrumSetupOverride* d = drum_setup_for(channel, note);
+                if (d != nullptr && (d->mask & (1u << 11)) != 0) {
+                    if (d->rcv_note_off == 0) {
+                        continue;
+                    }
+                    force_release = true;
+                }
+            }
+            if (!force_release) {
+                const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
+                if (desc == nullptr || desc[14] != 0 || desc[15] != 0) {
+                    voice_note_[static_cast<size_t>(i)] = -1;
+                    continue;
+                }
+            }
+        }
         voice_note_[static_cast<size_t>(i)] = -1;
         const bool sustain = p.sustain != 0;
         const bool sostenuto =
@@ -3236,7 +3266,8 @@ void NativeEngine::apply_rpn_nrpn(int channel) {
     // Part-level RPN/NRPN values are applied by PartState. Drum Setup NRPNs
     // use MSB 0x14..0x1F with LSB = drum note number.
     PartState& p = parts_[static_cast<size_t>(channel)];
-    if (channel == 9 && p.nrpn_msb >= 0x14 && p.nrpn_msb <= 0x1F) {
+    if (channel == 9 && p.nrpn_msb >= 0x14 && p.nrpn_msb <= 0x1F &&
+        p.nrpn_lsb >= 0) {
         const int note = p.nrpn_lsb & 0x7F;
         const uint8_t value =
             static_cast<uint8_t>((p.data_entry >> 7) & 0x7Fu);
@@ -3650,6 +3681,11 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         }
     }
 
+    // The XG portamento starting pitch is the last real Note On, including
+    // after the previous note has been released. Capture it before recording
+    // this Note On so newly spawned voices glide from the previous key.
+    const int portamento_source_note =
+        static_cast<int>(part_last_pressed_note_[static_cast<size_t>(channel)]);
     // RPN/CC Mono Mode (CC126): monophonic parts release the previous note
     // before starting the new one. Poly mode (default) keeps full polyphony.
     // Held notes are kept in an 8-entry stack so Note Off can restore the
@@ -3813,6 +3849,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             filter_eg_[static_cast<size_t>(voice_index)] = FilterEgState{};
             pitch_eg_[static_cast<size_t>(voice_index)] = PitchEgState{};
         }
+        bool drum_zero_start = false;
         if (is_drum) {
             const uint32_t scale = envelope_rate_scale(params_.rate_hz);
             const uint32_t drum_env_rate =
@@ -3833,30 +3870,53 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             } else {
                 vf &= ~0x4000u;
             }
-            if (drum_descriptor != nullptr && drum_descriptor[13] < 94 &&
-                part.attack_time <= 64) {
-                vf = (vf & ~3u) | 1u;
-                put_u32(*voice, 332, 0x07F80000u);
-                put_u32(*voice, 336, 1u);
-                put_u32(*voice, 268, drum_env_rate);
-                put_u32(*voice, 288, drum_env_rate);
-            }
-            // CC73 above 64 imposes the driver's attack-time curve on drum
-            // voices (kAttackCurve[delta], minimum index 16); lower values
-            // leave the descriptor/template attack stage unchanged.
-            if (part.attack_time > 64) {
-                const int delta = static_cast<int>(part.attack_time) - 64;
+            // sub_3C187/sub_3C52C: convert the descriptor attack byte and
+            // part CC73 into the drum envelope attack value. Values above
+            // 64 use kAttackCurve and are capped by descriptor/2+33; lower
+            // values add the CC73 reduction before the +33 offset. The
+            // result is doubled, clamped to at least 32, and 127 maps to the
+            // negative (template/delayed) path.
+            int desc_attack =
+                drum_descriptor != nullptr ? static_cast<int>(drum_descriptor[13]) : 0;
+            if (desc_attack > 94) desc_attack = 94;
+            const int a4 = desc_attack >> 1;
+            const int delta = static_cast<int>(part.attack_time) - 64;
+            int attack_c7;
+            if (delta > 0) {
+                const int cap = a4 + 33;
                 int attack = kAttackCurve[delta < 64 ? delta : 63];
-                if (attack < 16) attack = 16;
-                const int c7 = 2 * attack;
+                if (attack > cap) attack = cap;
+                attack_c7 = 2 * attack;
+            } else {
+                int attack = 2 * a4;
+                if (attack < 94) {
+                    attack -= delta;
+                    if (attack > 94) attack = 94;
+                }
+                attack_c7 = attack + 33;
+            }
+            if (attack_c7 < 4) attack_c7 = 4;
+            if (attack_c7 < 32) attack_c7 = 32;
+            if (attack_c7 == 127) attack_c7 = -1;
+            if (attack_c7 >= 128) attack_c7 = 126 - attack_c7;
+            if (attack_c7 >= 0) {
                 const uint32_t attack_rate =
                     scale * params_.tables->table47ec0[
-                        static_cast<size_t>(c7) & 0x7Fu];
+                        static_cast<size_t>(attack_c7) & 0x7Fu];
                 put_u32(*voice, 268, attack_rate);
                 put_u32(*voice, 288, attack_rate);
+                put_u32(*voice, 276, 0u);         // sub_357FB 1217(0xFF): target 0
+                put_u32(*voice, 280, 4u << 19);   // stage-1 target 4
+                put_u32(*voice, 292, drum_env_rate);
                 put_u32(*voice, 332, 0x07F80000u);
                 put_u32(*voice, 336, 1u);
                 vf = (vf & ~3u) | 1u;
+            } else {
+                // Negative attack path: one-shot template starts at zero
+                // and decays toward the 4-stage target before delayed decay.
+                put_u32(*voice, 332, 0x03FF0000u);
+                put_u32(*voice, 336, 2u);
+                drum_zero_start = true;
             }
             put_u32(*voice, 24, vf);
             if (drum_override != nullptr && drum_override->mask != 0) {
@@ -4059,7 +4119,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         if (!is_drum && part.portamento != 0 && part.portamento_time > 0) {
             int src_note = part.portamento_control != 0xFF
                 ? static_cast<int>(part.portamento_control)
-                : static_cast<int>(part_last_pressed_note_[static_cast<size_t>(channel)]);
+                : portamento_source_note;
             if (src_note >= 0 && src_note != note) {
                 const int delta = (src_note - note) * 100;
                 start_pitch_cents = total_pitch_cents + delta;
@@ -4101,11 +4161,9 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             }
         }
         start_voice(params_, voice_index);
-        if (is_drum) {
-            // Drum voices begin their amplitude envelope at zero; start_voice
-            // seeds field64 from the generic template envelope value, which
-            // would otherwise leave a one-shot drum decaying for seconds and
-            // leaking polyphony slots.
+        if (is_drum && drum_zero_start) {
+            // Negative attack path starts the one-shot drum envelope at zero;
+            // positive CC73 paths seed field64 from field332 (0x07f80000).
             put_u32(*voice, 64, 0u);
         }
         if (!is_drum && elem != nullptr && params_.tables != nullptr) {
@@ -4511,20 +4569,26 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
         VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
         if (voice == nullptr) continue;
         const PartState& part = parts_[static_cast<size_t>(ch)];
+        if (voice_is_drum_[static_cast<size_t>(i)] != 0) continue;
+        // The per-note LFO phase timebase runs continuously from note-on,
+        // independent of CC1 depth or vibrato delay.  Otherwise notes that
+        // begin while modulation is zero would all start in phase when CC1
+        // is raised later instead of keeping their note-on-relative phases.
+        const float rate_hz = 1.0f + (static_cast<float>(part.vibrato_rate) / 127.0f) * 9.0f;
+        float& phase = voice_lfo_phase_[static_cast<size_t>(i)];
+        phase += static_cast<float>(6.28318530718 * rate_hz) * block_seconds;
+        if (phase > 6.28318530718f) {
+            phase = std::fmod(phase, 6.28318530718f);
+        }
         float& lfo_delay = voice_lfo_delay_[static_cast<size_t>(i)];
         if (lfo_delay > 0.0f) {
             lfo_delay -= block_seconds;
             if (lfo_delay < 0.0f) lfo_delay = 0.0f;
         }
-        if (voice_is_drum_[static_cast<size_t>(i)] != 0 ||
-            lfo_delay > 0.0f ||
+        if (lfo_delay > 0.0f ||
             part.modulation == 0 || part.vibrato_depth == 0) {
             continue;
         }
-        const float rate_hz = 1.0f + (static_cast<float>(part.vibrato_rate) / 127.0f) * 9.0f;
-        float& phase = voice_lfo_phase_[static_cast<size_t>(i)];
-        phase += static_cast<float>(6.28318530718 * rate_hz) * block_seconds;
-        if (phase > 6.28318530718f) phase -= 6.28318530718f;
         const float depth = (static_cast<float>(part.modulation) / 127.0f) *
                             (static_cast<float>(part.vibrato_depth) / 64.0f) * 25.0f;
         const float vib_cents = static_cast<float>(std::sin(phase)) * depth;
