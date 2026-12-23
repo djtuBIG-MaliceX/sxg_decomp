@@ -157,6 +157,10 @@ private:
     EffectConfig effects_{};
     std::array<XgEffectState, 3> xg_effects_{};  // 0 reverb, 1 chorus, 2 variation
     int polyphony_ = 512;
+    int output_rate_hz_ = 44100;
+    bool variation_simple_selected_ = false;
+    float variation_send_l_ = -1.0f;
+    float variation_send_r_ = -1.0f;
     uint8_t master_volume_ = 127;
     int master_tune_cents_ = 0;
     int transpose_semitones_ = 0;

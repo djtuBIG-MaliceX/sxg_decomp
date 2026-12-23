@@ -259,14 +259,17 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
     const auto times = sxg::timing_map(smf);
     std::vector<int16_t> pcm;
     pcm.reserve(static_cast<size_t>(rate) * 60 * 2);
-    std::vector<int16_t> block(256 * 2);
+    std::vector<int16_t> block(512 * 2);
     int64_t rendered = 0;
     auto render_to = [&](int64_t target) {
-        while (rendered < target) {
-            const int n = static_cast<int>(std::min<int64_t>(256, target - rendered));
-            engine.render_block(n, block.data(), 4);
-            pcm.insert(pcm.end(), block.begin(), block.begin() + n * 2);
-            rendered += n;
+        // Voice processing runs 128-sample internal chunks (384 internal
+        // frames per 512 output frames at 44.1 kHz), so render only complete
+        // 512-frame blocks while MIDI events remain. Events are applied at
+        // block boundaries like the driver's event-drain schedule.
+        while (rendered + 512 <= target) {
+            engine.render_block(512, block.data(), 4);
+            pcm.insert(pcm.end(), block.begin(), block.begin() + 512 * 2);
+            rendered += 512;
         }
     };
     int bank_msb[16] = {};
@@ -325,7 +328,14 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
             }
         }
     }
-    render_to(rendered + static_cast<int64_t>(rate) * 2);
+    const int64_t final_target = rendered + static_cast<int64_t>(rate) * 2;
+    render_to(final_target);
+    if (rendered < final_target) {
+        const int n = static_cast<int>(final_target - rendered);
+        engine.render_block(n, block.data(), 4);
+        pcm.insert(pcm.end(), block.begin(), block.begin() + n * 2);
+        rendered += n;
+    }
     std::ofstream out(out_path, std::ios::binary);
     write_wav_header(out, static_cast<uint32_t>(pcm.size() / 2),
                      static_cast<uint32_t>(rate));

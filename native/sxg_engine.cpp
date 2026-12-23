@@ -890,7 +890,7 @@ void init_note_template(VoiceParamState& v, uint32_t rate_scale,
                         int velocity, const ParamTables& tables) {
     v.bytes.fill(0);
     const struct { int off; uint32_t value; } fields[] = {
-        {24, 0x000C00C2u}, {60, 0x000073B0u}, {64, 0x03FF0000u},
+        {24, 0x000800C2u}, {60, 0x000073B0u}, {64, 0x03FF0000u},
         {68, 0x07C00000u}, {72, 0x07C00000u}, {76, 0x00000120u},
         {80, 0x00000040u}, {84, 0x00000040u}, {104, 0x000000D8u},
         {112, 0x000007F8u}, {116, 0x000007F8u}, {120, 0x000007FFu},
@@ -1032,7 +1032,7 @@ bool drum_lookup(const Metadata& meta, int program, int note,
 
 uint32_t envelope_rate_scale(int rate_hz) {
     // dword_6E0DC after command 5 configuration in the original engine.
-    if (rate_hz == 44100) {
+    if (rate_hz == 44100 || rate_hz == 33075) {
         return 170u;
     }
     if (rate_hz == 11025) {
@@ -1294,13 +1294,35 @@ void NativeEngine::update_effect_config() {
     // Apply XG chorus edit parameters when present. Parameter 1 is LFO
     // frequency, 2 is PM depth, 4 is delay offset, 9 is dry/wet, 10 is mono/
     // stereo input. Values are mapped to the ported chorus kernel state.
+    effects_.cho_eq_low_gain = 1.0f;
+    effects_.cho_eq_high_gain = 1.0f;
+    effects_.cho_eq_low_alpha = 0.08f;
+    effects_.cho_eq_high_alpha = 0.45f;
     bool cho_has_params = false;
     for (uint16_t v : cho.params) {
         if ((v & 0x7Fu) != 0) { cho_has_params = true; break; }
     }
     if (cho_on && cho_has_params) {
+        const float lg = static_cast<float>(cho.params[6] & 0x7Fu);
+        const float hg = static_cast<float>(cho.params[8] & 0x7Fu);
+        if (lg > 0.0f) {
+            effects_.cho_eq_low_gain = std::max(
+                0.25f, std::min(1.75f, 1.0f + (lg - 64.0f) * 0.012f));
+            effects_.cho_eq_low_alpha = std::max(
+                0.02f, std::min(0.30f,
+                    (static_cast<float>(cho.params[5] & 0x7Fu) - 8.0f) / 100.0f));
+        }
+        if (hg > 0.0f) {
+            effects_.cho_eq_high_gain = std::max(
+                0.25f, std::min(1.75f, 1.0f + (hg - 64.0f) * 0.012f));
+            effects_.cho_eq_high_alpha = std::max(
+                0.15f, std::min(0.85f,
+                    0.25f + (static_cast<float>(cho.params[7] & 0x7Fu) - 28.0f) / 44.0f));
+        }
+    }
+    if (cho_on && cho_has_params) {
         auto apply_cho_params = [&](auto& cs) {
-            const float rate_hz = params_.rate_hz > 0 ? static_cast<float>(params_.rate_hz) : 44100.0f;
+            const float rate_hz = output_rate_hz_ > 0 ? static_cast<float>(output_rate_hz_) : 44100.0f;
             const float lfo_param = static_cast<float>(cho.params[0] & 0x7Fu);
             const float lfo_hz = 0.05f * std::pow(800.0f, lfo_param / 127.0f);
             cs.cbbdc = std::max(0.000001f, lfo_hz * 8.0f / rate_hz);
@@ -1316,6 +1338,11 @@ void NativeEngine::update_effect_config() {
             cs.cbee0 = cs.cbedc + 1;
             cs.cbef0 = static_cast<int32_t>(base_samples);
             cs.cbef4 = cs.cbef0 + 1;
+            const float feedback = static_cast<float>(cho.params[2] & 0x7Fu);
+            if (feedback > 0.0f) {
+                cs.cbcf8 = std::max(0.5f, std::min(
+                    1.5f, 1.0f + (feedback - 64.0f) * 0.003f));
+            }
         };
         if (cho_type == 4 || cho_type == 5 || cho_type == 6 || cho_type == 0xD) {
             apply_cho_params(chorus_21af4_);
@@ -1327,73 +1354,90 @@ void NativeEngine::update_effect_config() {
     bool var_simple_selected = false;
     effects_.kernel_slice3 = nullptr;
     effects_.kernel_context3 = nullptr;
-    const int var_msb = var.type_msb;
-    const bool var_simple_family =
-        (var_msb >= 0x01 && var_msb <= 0x0B) ||
-        (var_msb >= 0x14 && var_msb <= 0x16) ||
-        (var_msb >= 0x41 && var_msb <= 0x4E);
-    if (var_simple_family) {
-        if (!(var_msb == 0x4E && var.type_lsb == 0x40)) {
+    const int var_msb = var.type_msb & 0x7F;
+    const int var_lsb = var.type_lsb & 0x7F;
+    // Match the driver's sub_1632B variation dispatch: type_lsb selects the
+    // dispatch family and type_msb selects the kernel.
+    bool var_wired = false;
+    if (var_lsb == 0) {
+        switch (var_msb) {
+            case 0x01:
+                var_on = var_wired = true;
+                effects_.kernel_slice3 = &render_variation_kernel;
+                effects_.kernel_context3 = &var_23944_;
+                break;
+            case 0x02: case 0x03: case 0x04: case 0x08:
+            case 0x09: case 0x14: case 0x16:
+                var_on = var_wired = true;
+                effects_.kernel_slice3 = &kernel_2367c;
+                effects_.kernel_context3 = &var_2367c_;
+                break;
+            case 0x05: case 0x06: case 0x07: case 0x15:
+                var_on = var_wired = true;
+                effects_.kernel_slice3 = &kernel_23308;
+                effects_.kernel_context3 = &var_23308_;
+                break;
+            case 0x0A:
+                var_on = var_wired = true;
+                effects_.kernel_slice3 = &kernel_22e80;
+                effects_.kernel_context3 = &var_22e80_;
+                break;
+            case 0x0B:
+                var_on = var_wired = true;
+                effects_.kernel_slice3 = &kernel_22994;
+                effects_.kernel_context3 = &var_22994_;
+                break;
+            case 0x0C: case 0x0D:
+                var_on = var_wired = true;
+                effects_.kernel_slice3 = &kernel_22518;
+                effects_.kernel_context3 = &var_22518_;
+                break;
+            case 0x0E: case 0x0F: case 0x10: case 0x11:
+                var_on = var_wired = true;
+                effects_.kernel_slice3 = &render_variation_2225c_kernel;
+                effects_.kernel_context3 = &var_2225c_;
+                break;
+            case 0x13:
+                var_on = var_wired = true;
+                effects_.kernel_slice3 = &render_variation_220f8_kernel;
+                effects_.kernel_context3 = &var_220f8_;
+                break;
+            default:
+                break;
+        }
+    } else if (var_lsb == 2 && var_msb == 0x08) {
+        var_on = var_wired = true;
+        effects_.kernel_slice3 = &render_variation_24798_kernel;
+        effects_.kernel_context3 = &var_24798_;
+    } else if (var_lsb == 3 &&
+               ((var_msb >= 0x01 && var_msb <= 0x08) ||
+                (var_msb >= 0x0A && var_msb <= 0x0C))) {
+        var_on = var_wired = true;
+        effects_.kernel_slice3 = &render_variation_2499c_kernel;
+        effects_.kernel_context3 = &var_2499c_;
+    }
+    bool var_has_params = false;
+    for (uint16_t p : var.params) {
+        if ((p & 0x7Fu) != 0) { var_has_params = true; break; }
+    }
+    // Wired kernels use their captured default coefficient state; when an
+    // effect carries explicit parameter edits, route through the parameter-
+    // capable fallback family so edits remain audible.
+    if (var_wired && var_has_params) var_wired = false;
+    if (!var_wired && var_msb >= 0x01 && var_msb <= 0x4E) {
+        if (!(var_msb == 0x4E && var_lsb == 0x40)) {
+            // Unported variation types keep the portable fallback rather
+            // than silently disabling the effect.
             var_on = true;
             var_simple_.type_msb = var.type_msb;
             var_simple_.type_lsb = var.type_lsb;
             for (size_t i = 0; i < var.params.size(); ++i) {
                 var_simple_.params[i] = static_cast<uint8_t>(var.params[i] & 0x7Fu);
             }
-            var_simple_.sample_rate = params_.rate_hz;
+            var_simple_.sample_rate = output_rate_hz_;
             effects_.kernel_slice3 = &render_variation_simple_kernel;
             effects_.kernel_context3 = &var_simple_;
             var_simple_selected = true;
-        }
-    } else {
-        switch (var_msb) {
-            case 0x0C: case 0x0D:
-                var_on = true;
-                effects_.kernel_slice3 = &kernel_22518;
-                effects_.kernel_context3 = &var_22518_;
-                break;
-            case 0x0E: case 0x0F: case 0x10: case 0x11:
-                var_on = true;
-                effects_.kernel_slice3 = &render_variation_2225c_kernel;
-                effects_.kernel_context3 = &var_2225c_;
-                break;
-            case 0x13:
-                var_on = true;
-                effects_.kernel_slice3 = &render_variation_220f8_kernel;
-                effects_.kernel_context3 = &var_220f8_;
-                break;
-            case 0x17:
-                var_on = true;
-                effects_.kernel_slice3 = &render_variation_2499c_kernel;
-                effects_.kernel_context3 = &var_2499c_;
-                break;
-            case 0x18:
-                var_on = true;
-                effects_.kernel_slice3 = &render_variation_24798_kernel;
-                effects_.kernel_context3 = &var_24798_;
-                break;
-            case 0x19:
-                var_on = true;
-                effects_.kernel_slice3 = &render_variation_24de3_kernel;
-                effects_.kernel_context3 = &var_24de3_;
-                break;
-            default:
-                // Remaining XG variation type numbers use the portable
-                // approximate family rather than silently disabling the
-                // effect (covers type 0x12 and 0x1A..0x4E fallbacks).
-                if (var_msb >= 0x01 && var_msb <= 0x4E) {
-                    var_on = true;
-                    var_simple_.type_msb = var.type_msb;
-                    var_simple_.type_lsb = var.type_lsb;
-                    for (size_t i = 0; i < var.params.size(); ++i) {
-                        var_simple_.params[i] = static_cast<uint8_t>(var.params[i] & 0x7Fu);
-                    }
-                    var_simple_.sample_rate = params_.rate_hz;
-                    effects_.kernel_slice3 = &render_variation_simple_kernel;
-                    effects_.kernel_context3 = &var_simple_;
-                    var_simple_selected = true;
-                }
-                break;
         }
     }
     effects_.kernel_slice1 = rev_on ? &render_reverb_kernel : nullptr;
@@ -1440,6 +1484,22 @@ void NativeEngine::update_effect_config() {
         : std::max(0.10f, 0.95f - 0.11f * static_cast<float>(rev.pre_lpf));
     effects_.pre_lpf2 = cho.pre_lpf == 0 ? 0.0f
         : std::max(0.10f, 0.95f - 0.11f * static_cast<float>(cho.pre_lpf));
+    effects_.pre_hpf1 = 0.0f;
+    if (rev_on) {
+        // XG reverb parameters 4/5: HPF cutoff (0..52) and LPF cutoff
+        // (0x22..0x3C) filter the send before the reverb kernel.
+        const float hpf_param = static_cast<float>(rev.params[3] & 0x7Fu);
+        if (hpf_param > 0.0f) {
+            effects_.pre_hpf1 = std::min(
+                0.90f, 0.80f * hpf_param / 52.0f);
+        }
+        const float lpf_param = static_cast<float>(rev.params[4] & 0x7Fu);
+        if (lpf_param >= 34.0f) {
+            const float norm = std::min(
+                1.0f, (lpf_param - 34.0f) / 26.0f);
+            effects_.pre_lpf1 = 0.15f + 0.60f * norm;
+        }
+    }
     // Apply reverb edit parameters when present; keep the exact ported
     // default coefficients when the patch has not sent any reverb edit data.
     float rev_wet_gain = 1.0f;
@@ -1474,14 +1534,74 @@ void NativeEngine::update_effect_config() {
             reverb_.cbc9c = 1.0f - a;
         }
         const float init_delay = static_cast<float>(rev.params[2] & 0x7Fu);
-        if (init_delay > 0.0f) {
-            const int32_t adjust = static_cast<int32_t>(init_delay * 8.0f);
+        const float rev_delay = static_cast<float>(rev.params[10] & 0x7Fu);
+        if (init_delay > 0.0f || rev_delay > 0.0f) {
+            const int32_t adjust = static_cast<int32_t>(
+                init_delay * 8.0f + rev_delay * 4.0f);
             reverb_.cbed8 = 18850 - adjust;
             reverb_.cbefc = 18427 - adjust;
+        }
+        const float density = static_cast<float>(rev.params[11] & 0x7Fu);
+        if (density > 0.0f) {
+            const float a = std::min(
+                0.95f, std::max(0.35f, 0.35f + density * 0.02f));
+            reverb_.cbc5c = a;
+            reverb_.cbc60 = 1.0f - a;
+            reverb_.cbc98 = a;
+            reverb_.cbc9c = 1.0f - a;
+        }
+        const float feedback = static_cast<float>(rev.params[14] & 0x7Fu);
+        if (feedback > 0.0f) {
+            const float delta = (feedback - 64.0f) * 0.0005f;
+            reverb_.cbc74 = std::max(
+                0.70f, std::min(0.995f, reverb_.cbc74 + delta));
+            reverb_.cbc9c = std::max(
+                0.70f, std::min(0.995f, reverb_.cbc9c + delta));
+            reverb_.cbcd0 = std::max(
+                0.70f, std::min(0.995f, reverb_.cbcd0 + delta));
+            reverb_.cbd00 = std::max(
+                0.70f, std::min(0.995f, reverb_.cbd00 + delta));
         }
         const float wet_param = static_cast<float>(rev.params[9] & 0x7Fu) / 127.0f;
         if (wet_param > 0.0f) {
             rev_wet_gain = wet_param;
+        }
+        const float er_bal = static_cast<float>(rev.params[12] & 0x7Fu);
+        if (er_bal > 0.0f && er_bal != 64.0f) {
+            const float b = (er_bal - 64.0f) / 63.0f;
+            reverb_.cbcd4 *= 1.0f + 0.5f * b;
+            reverb_.cbcd8 *= 1.0f + 0.5f * b;
+            reverb_.cbd04 *= 1.0f - 0.5f * b;
+            reverb_.cbd08 *= 1.0f - 0.5f * b;
+        }
+        // Type-specific spatial parameters (White Room/Tunnel/Basement):
+        // width/height/depth/wall-vary map onto the early-reflection and
+        // diffusion coefficients of the ported reverb kernel.
+        const float width_p = static_cast<float>(rev.params[5] & 0x7Fu);
+        if (width_p > 0.0f) {
+            const float w = 0.80f + 0.40f * std::min(1.0f, width_p / 37.0f);
+            reverb_.cbc24 *= w;
+            reverb_.cbc38 *= w;
+        }
+        const float height_p = static_cast<float>(rev.params[6] & 0x7Fu);
+        if (height_p > 0.0f) {
+            const int adj = static_cast<int>(height_p * 0.5f);
+            reverb_.cbee4 = std::max(200, 941 + adj);
+            reverb_.cbeec = std::max(200, 1988 + adj);
+        }
+        const float depth_p = static_cast<float>(rev.params[7] & 0x7Fu);
+        if (depth_p > 0.0f) {
+            const int adj = static_cast<int>(depth_p * 0.25f);
+            reverb_.cbed8 = std::max(200, reverb_.cbed8 - adj);
+            reverb_.cbefc = std::max(200, reverb_.cbefc - adj);
+        }
+        const float wall_p = static_cast<float>(rev.params[8] & 0x7Fu);
+        if (wall_p > 0.0f) {
+            const float a = std::min(0.95f, 0.35f + wall_p * 0.01f);
+            reverb_.cbc5c = a;
+            reverb_.cbc60 = 1.0f - a;
+            reverb_.cbc98 = a;
+            reverb_.cbc9c = 1.0f - a;
         }
     }
 
@@ -1532,6 +1652,9 @@ void NativeEngine::update_effect_config() {
     }
     effects_.slice3_l = -0.03125f * var_scale * var_makeup;
     effects_.slice3_r = -0.03125f * var_scale * var_makeup;
+    variation_send_l_ = effects_.slice3_l;
+    variation_send_r_ = effects_.slice3_r;
+    variation_simple_selected_ = var_simple_selected;
 
     // Return panning: 0 = hard left, 64 = center, 127 = hard right.
     auto pan_gains = [](uint8_t pan, float& left, float& right) {
@@ -1837,7 +1960,25 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
     const uint8_t lo = static_cast<uint8_t>(address & 0x7Fu);
     if (hi == 0x40 && mid == 0x00) {
         switch (lo) {
+            case 0x00:
+                if (len >= 4) {
+                    const uint16_t raw = static_cast<uint16_t>(
+                        ((data[0] & 0x0Fu) << 12) |
+                        ((data[1] & 0x0Fu) << 8) |
+                        ((data[2] & 0x0Fu) << 4) |
+                        (data[3] & 0x0Fu));
+                    master_tune_cents_ = clamp_val(
+                        static_cast<int16_t>(raw) / 10, -100, 100);
+                    for (int ch = 0; ch < 16; ++ch) refresh_voice_pitch(ch);
+                }
+                return;
             case 0x04: master_volume_ = static_cast<uint8_t>(clamp7(data[0])); return;
+            case 0x05:
+                transpose_semitones_ = clamp_val(
+                    static_cast<int>(data[0]) - 64, -24, 24);
+                for (int ch = 0; ch < 16; ++ch) refresh_voice_pitch(ch);
+                return;
+            case 0x06: return;  // GS Master Panorama: original driver ignores it
             default: return;
         }
     }
@@ -1852,7 +1993,7 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
             case 0x32: xg_effects_[0].pre_lpf = value; update_effect_config(); break; // REVERB PRE-LPF
             case 0x33: xg_effects_[0].return_level = value; update_effect_config(); break; // REVERB LEVEL
             case 0x34: xg_effects_[0].params[0] = value; update_effect_config(); break; // REVERB TIME
-            case 0x35: xg_effects_[0].params[1] = value; update_effect_config(); break; // DELAY FEEDBACK
+            case 0x35: xg_effects_[0].params[14] = value; update_effect_config(); break; // DELAY FEEDBACK
             case 0x36: case 0x37: break;
             case 0x38: { // CHORUS MACRO: 0..7 -> Chorus1..4, FB, Flanger...
                 static constexpr uint8_t kChorusMacroToXg[8] = {1, 2, 3, 4, 5, 6, 7, 8};
@@ -1864,7 +2005,7 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
             }
             case 0x39: xg_effects_[1].pre_lpf = value; update_effect_config(); break; // CHORUS PRE-LPF
             case 0x3A: xg_effects_[1].return_level = value; update_effect_config(); break;
-            case 0x3B: xg_effects_[1].params[4] = value; update_effect_config(); break; // FEEDBACK
+            case 0x3B: xg_effects_[1].params[2] = value; update_effect_config(); break; // FEEDBACK
             case 0x3C: xg_effects_[1].params[3] = value; update_effect_config(); break; // DELAY
             case 0x3D: xg_effects_[1].params[0] = value; update_effect_config(); break; // RATE
             case 0x3E: xg_effects_[1].params[1] = value; update_effect_config(); break; // DEPTH
@@ -1920,8 +2061,12 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
             case 0x03: case 0x04: case 0x05: case 0x06: case 0x07:
             case 0x08: case 0x09: case 0x0A: case 0x0B: case 0x0C:
             case 0x0D: case 0x0E: case 0x0F: case 0x10: case 0x11:
-            case 0x12: case 0x13:
+            case 0x12:
+                // GS receive switches share the XG multipart receive byte
+                // map at 08 nn 30..40; 03 Pitch Bend maps to 0x30.
+                p.xg_raw[static_cast<size_t>(0x30 + (lo - 0x03))] = value;
                 break;
+            case 0x13: p.mono_poly = value & 1u; break;
             case 0x14: p.assign_mode = value & 0x03u; break; // ASSIGN MODE
             case 0x15: p.part_mode = value & 0x03u; break; // USE FOR RHYTHM PART (0/1/2)
             case 0x16: p.note_shift = static_cast<int8_t>(static_cast<int>(value) - 64); break;
@@ -1931,8 +2076,18 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
             case 0x1C: p.pan = value; refresh_voice_pan(channel); break;
             case 0x1D: p.note_limit_low = value; break;
             case 0x1E: p.note_limit_high = value; break;
+            case 0x1F: p.xg_raw[0x59] = value & 0x5F; break; // CC1 controller number
+            case 0x20: p.xg_raw[0x60] = value & 0x5F; break; // CC2 controller number
             case 0x21: p.chorus_send = value; refresh_voice_sends(channel); break;
             case 0x22: p.reverb_send = value; refresh_voice_sends(channel); break;
+            case 0x30: p.vibrato_rate = value; refresh_voice_pitch(channel); break;
+            case 0x31: p.vibrato_depth = value; refresh_voice_pitch(channel); break;
+            case 0x32: p.brightness = value; refresh_voice_filter(channel); break;
+            case 0x33: p.resonance = value; refresh_voice_filter(channel); break;
+            case 0x34: p.attack_time = value; refresh_voice_envelope(channel); refresh_voice_eg_rates(channel); break;
+            case 0x35: p.decay_time = value; refresh_voice_envelope(channel); refresh_voice_eg_rates(channel); break;
+            case 0x36: p.release_time = value; break;
+            case 0x37: p.vibrato_delay = value; refresh_voice_pitch(channel); break;
             case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45:
             case 0x46: case 0x47: case 0x48: case 0x49: case 0x4A: case 0x4B:
                 p.scale_tuning[static_cast<size_t>(lo - 0x40)] =
@@ -1993,10 +2148,15 @@ void NativeEngine::sysex(const std::vector<uint8_t>& bytes) {
             all_notes_off();
             voice_mode_ = 0;  // GS / TG300B bank/index path
             reset_all_parts();
-            if (parts_.size() > 9) parts_[9].part_mode = 1;  // GS default Map1
+            if (parts_.size() > 9) {
+                parts_[9].part_mode = 1;      // GS default Map1
+                parts_[9].assign_mode = 0;    // GS part 10 defaults to Single
+            }
             reset_xg_effects();
             xg_effects_[0].gs_reverb_macro = 4;
             xg_effects_[0].character = 4;
+            xg_effects_[1].type_msb = 2;      // GS default Chorus Macro 2
+            xg_effects_[1].type_lsb = 0;
             update_effect_config();
             break;
         case SysExKind::XgReset:
@@ -2246,14 +2406,15 @@ void NativeEngine::reset_voices() {
 
 void NativeEngine::set_sample_rate(int rate_hz) {
     if (rate_hz > 0) {
-        params_.rate_hz = rate_hz;
-        params_.pitch_scale = envelope_rate_scale(rate_hz);
-        // Original 44.1 kHz uses a 33.075 kHz voice clock (ratio 3/4);
-        // native renders voices at 44.1 kHz directly, so scale per-128-frame
-        // control increments to preserve original envelope/filter timing.
-        env_.control_num = rate_hz == 44100 ? 3 : 1;
-        env_.control_den = rate_hz == 44100 ? 4 : 1;
-        env_.filter_coeff_scale = rate_hz == 44100 ? 0.75f : 1.0f;
+        output_rate_hz_ = rate_hz;
+        // The driver renders voices at 33.075 kHz when the output is
+        // 44.1 kHz, then upsamples the four ring slices by 4/3 (ratio code 3).
+        const int internal_rate = rate_hz == 44100 ? 33075 : rate_hz;
+        params_.rate_hz = internal_rate;
+        params_.pitch_scale = envelope_rate_scale(internal_rate);
+        env_.control_num = 1;
+        env_.control_den = 1;
+        env_.filter_coeff_scale = 1.0f;
     }
 }
 
@@ -3274,15 +3435,15 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             const bool drum_max_filter =
                 drum_descriptor == nullptr || drum_descriptor[12] >= 16;
             put_u32(*voice, 72, drum_max_filter ? 0x07FF8000u : 0x07C00000u);
-            // Driver dumps for drum voices show filter coefficient 0x3F600000
-            // (table47bc0[6]) and flag bit 0x4000 clear for maximal cutoff,
-            // unlike the melodic filter-type encoding.
-            put_u32(*voice, 124, drum_max_filter ? 0x3F600000u : 0x3F800000u);
+            // Driver dumps: maximal-cutoff drum voices use coefficient 1.0
+            // with filter flag 0x4000 set; cutoff-limited drums use 1.5
+            // (table47bc0 type 4) with flag 0x4000 clear.
+            put_u32(*voice, 124, drum_max_filter ? 0x3F800000u : 0x3FC00000u);
             uint32_t vf = get_u32(*voice, 24);
             if (drum_max_filter) {
-                vf &= ~0x4000u;
-            } else {
                 vf |= 0x4000u;
+            } else {
+                vf &= ~0x4000u;
             }
             if (drum_descriptor != nullptr && drum_descriptor[13] < 94) {
                 vf = (vf & ~3u) | 1u;
@@ -3740,8 +3901,8 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
     if (temp_.size() < static_cast<size_t>(frames) * 2) {
         temp_.resize(static_cast<size_t>(frames) * 2);
     }
-    if (active_sensing_seen_ && params_.rate_hz > 0) {
-        const uint64_t timeout = static_cast<uint64_t>(params_.rate_hz) * 3 / 10;
+    if (active_sensing_seen_ && output_rate_hz_ > 0) {
+        const uint64_t timeout = static_cast<uint64_t>(output_rate_hz_) * 3 / 10;
         if (render_frame_ > active_sensing_frame_ + timeout) {
             all_notes_off();
             active_sensing_seen_ = false;
@@ -3749,8 +3910,8 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
     }
     render_frame_ += static_cast<uint64_t>(frames);
     // Apply block-rate portamento and LFO pitch vibrato to active voices.
-    const float block_seconds = params_.rate_hz > 0
-        ? static_cast<float>(frames) / static_cast<float>(params_.rate_hz) : 0.0f;
+    const float block_seconds = output_rate_hz_ > 0
+        ? static_cast<float>(frames) / static_cast<float>(output_rate_hz_) : 0.0f;
     for (int i = 0; i < 512; ++i) {
         if ((params_.active_mask[static_cast<size_t>(i >> 5)] & (1u << (i & 31))) == 0) continue;
         const int ch = voice_channel_[static_cast<size_t>(i)];
@@ -3827,9 +3988,23 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
     }
     var_simple_.control[0] =
         std::max(-1.0f, std::min(1.0f, control_sum));
-    var_simple_.sample_rate = params_.rate_hz;
-    const int ml = master_l * static_cast<int>(master_volume_) / 127;
-    const int mr = master_r * static_cast<int>(master_volume_) / 127;
+    var_simple_.sample_rate = output_rate_hz_;
+    // The simple variation family applies control depths internally. For the
+    // ported driver kernels, apply the same summed MW/bend/CAT/AC control as
+    // a wet-drive modulation around the nominal send gain.
+    effects_.slice3_l = variation_send_l_;
+    effects_.slice3_r = variation_send_r_;
+    if (!variation_simple_selected_) {
+        const float mod_gain = 1.0f + 0.5f * var_simple_.control[0];
+        effects_.slice3_l *= mod_gain;
+        effects_.slice3_r *= mod_gain;
+    }
+    // XG/GS master volume follows the driver's quadratic amplitude curve
+    // (RMS scales as (volume/127)^2), verified against original probes.
+    const int master_mv = static_cast<int>(master_volume_);
+    const int master_curve = (master_mv * master_mv * 4096) / (127 * 127);
+    const int ml = master_l * master_curve / 4096;
+    const int mr = master_r * master_curve / 4096;
     // Follow the driver's 432/448-frame render/drain schedule. The EG work
     // items advance at each command-17(0) drain, so render in schedule-sized
     // chunks and refresh filter/pitch voice state between chunks.
@@ -3876,9 +4051,11 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
             }
         }
     }
+    const int mix_ratio = output_rate_hz_ == 44100 ? 3 : 4;
+    const int output_ratio = ratio > 0 ? ratio : 4;
     const bool silent = render_engine_block(
         params_, env_, frames, ring_.data(), ring_states_,
-        out_state_, temp_.data(), pcm, ratio, ml, mr,
+        out_state_, temp_.data(), pcm, mix_ratio, output_ratio, ml, mr,
         &effects_, &effect_state_);
     for (int i = 0; i < 512; ++i) {
         if ((params_.active_mask[static_cast<size_t>(i >> 5)] &

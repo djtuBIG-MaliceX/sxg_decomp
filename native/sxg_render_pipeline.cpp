@@ -78,6 +78,9 @@ void process_effect_ring(float* ring, int frames, const EffectConfig& effects,
                             effects.slice3_to0_r,
                             effects.kernel_context3 != nullptr
                                 ? effects.kernel_context3 : effects.kernel_context);
+    dsp::apply_two_band_eq(ring + 4096, frames, state,
+                           effects.cho_eq_low_gain, effects.cho_eq_low_alpha,
+                           effects.cho_eq_high_gain, effects.cho_eq_high_alpha);
     dsp::effect_wrap_slice2(ring, frames, effects.disable_mask, state,
                             effects.kernel_slice2, effects.slice2_to1_l,
                             effects.slice2_to1_r, effects.slice2_to0_l,
@@ -88,21 +91,22 @@ void process_effect_ring(float* ring, int frames, const EffectConfig& effects,
     dsp::effect_wrap_slice1(ring, frames, effects.disable_mask, state,
                             effects.kernel_slice1, effects.kernel_context,
                             effects.slice1_to0_l, effects.slice1_to0_r,
-                            effects.pre_lpf1);
+                            effects.pre_lpf1, effects.pre_hpf1);
 }
 
 bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
                       const VoiceRenderEnv& voice_env, int frames,
-                      float* ring, float ring_states[4][2],
-                      float out_state[2], float* temp,
-                      int16_t* pcm_out, int ratio,
-                      int master_l, int master_r,
+                      float* ring,                       float ring_states[4][2],
+                     float out_state[2], float* temp,
+                     int16_t* pcm_out, int mix_ratio, int output_ratio,
+                     int master_l, int master_r,
                       const EffectConfig* effects,
                       dsp::EffectState* effect_state) {
     std::memset(ring, 0, 4 * 2048 * sizeof(float));
     VoiceRenderEnv env = voice_env;
     env.output = ring;
-    const int32_t scheduled_frames = (frames + 127) & ~127;
+    const int32_t internal_frames = mix_ratio == 3 ? (frames * 3) / 4 : frames;
+    const int32_t scheduled_frames = (internal_frames + 127) & ~127;
     for (size_t i = 0; i < voice_count; ++i) {
         int32_t pending = voices[i].pending_start;
         int32_t voice_frames = scheduled_frames;
@@ -125,17 +129,17 @@ bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
             render_voice_to_ring(voices[i], env, voice_frames);
         }
     }
+    dsp::mix_ring(ring, frames, mix_ratio, ring_states, temp);
     if (effects != nullptr) {
         dsp::EffectState local_state;
         process_effect_ring(ring, frames, *effects,
                             effect_state != nullptr ? *effect_state : local_state);
     }
-    dsp::mix_ring(ring, frames, ratio, ring_states, temp);
     if (pcm_out != nullptr) {
         std::memset(pcm_out, 0,
                     static_cast<size_t>(frames) * 2 * sizeof(int16_t));
     }
-    return dsp::output_pcm(ring, pcm_out, frames, ratio,
+    return dsp::output_pcm(ring, pcm_out, frames, output_ratio,
                            master_l, master_r, out_state, temp);
 }
 
@@ -143,7 +147,7 @@ bool render_engine_block(VoiceParamEngine& engine,
                          const VoiceRenderEnv& voice_env, int frames,
                          float* ring, float ring_states[4][2],
                          float out_state[2], float* temp, int16_t* pcm_out,
-                         int ratio, int master_l, int master_r,
+                         int mix_ratio, int output_ratio, int master_l, int master_r,
                          const EffectConfig* effects,
                          dsp::EffectState* effect_state) {
     std::array<NativeVoiceSlot, 512> slots{};
@@ -171,7 +175,7 @@ bool render_engine_block(VoiceParamEngine& engine,
     }
     const bool result = render_pcm_block(
         slots.data(), count, voice_env, frames, ring, ring_states, out_state,
-        temp, pcm_out, ratio, master_l, master_r, effects, effect_state);
+        temp, pcm_out, mix_ratio, output_ratio, master_l, master_r, effects, effect_state);
     for (size_t i = 0; i < count; ++i) {
         engine.pending_frames[static_cast<size_t>(indices[i])] =
             slots[i].pending_start;

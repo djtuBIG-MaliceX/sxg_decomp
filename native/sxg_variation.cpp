@@ -574,7 +574,13 @@ void render_variation_simple(float* ring, int frames,
     float* buf = ring + 6144;
     const float rate = s.sample_rate > 0 ? static_cast<float>(s.sample_rate)
                                          : 44100.0f;
-    const int type = s.type_msb;
+    int type = s.type_msb;
+    if (type >= 0x0C && type <= 0x13) {
+        // Alias native XG chorus/celeste/flanger/symphonic variation slots
+        // onto the generic modulated-delay family when parameter edits route
+        // through the fallback.
+        type = 0x41 + ((type - 0x0C) >> 1);
+    }
     const int lsb = s.type_lsb;
     const float fx_mod = s.control[0];
 

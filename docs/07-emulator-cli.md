@@ -275,11 +275,11 @@ does not provide interactive key events.
 the process (at `0x10000`, or relocates it to `0x30000000` when that address is
 `unavailable), patches the kernel imports to small Win32 shims, patches the
 privileged interrupt-flag guards, and calls the original command dispatcher
-directly. It forces the driver's x87 DSP path (mode 1) by default because the
-MMX path selected by the normal CPU probe diverges from the VST/XP filter
-output, especially for CC75 filter-envelope decay. Set `SXG_CPU_MODE=2` to
-run the old MMX path for A/B comparison. No Python or Unicorn process is
-involved.
+directly. It uses the driver's normal MMX DSP path (mode 2) by default because
+that path matches the VST/XP chorus and variation effect chains; the x87
+path's legacy effect chain (`sub_20927`) renders chorus/variation significantly
+weaker. Set `SXG_CPU_MODE=1` to force the old x87 path for A/B comparison. No
+Python or Unicorn process is involved.
 
 ```bash
 # build as 32-bit
@@ -448,15 +448,21 @@ diverges from VST/XP for the filter envelope. Isolated CC75 tests on the Rhodes
 (`p6`) patch showed the MMX path staying much brighter at CC75=64/127 and
 collapsing at CC75=0, while mode 1 matched VST:
 
-| CC75 | VST high-band | mode 1 (default now) | old mode 2 |
+| CC75 | VST high-band | mode 1 (`SXG_CPU_MODE=1`) | mode 2 (default) |
 |---:|---:|---:|---:|
 | 0 | -80.5 dB | silent tail | silent tail |
 | 64 | -64.7 dB | -64.9 dB | ~-41 dB |
 | 127 | -59.7 dB | -61.0 dB | ~-40 dB |
 
-The original player therefore forces mode 1 (x87) by default; the CPU probe is
-patched to report no MMX feature (`SXG_CPU_MODE=2` restores mode 2). Preset
+The original player now keeps the driver's native mode 2 (MMX) by default:
+the MMX effect chain (`sub_21153`) matches VST/XP chorus and variation levels,
+while the x87 effect chain (`sub_20927`) produces much weaker chorus (for
+example the isolated chorus probe: x87 RMS 0.0242, MMX 0.0419, VST 0.0440).
+The mode-2 filter-envelope divergence above is still present and remains a
+tracked gap; `SXG_CPU_MODE=1` restores x87 for filter A/B testing. Preset
 filter EG times/levels remain driver patch data plus user CC/NRPN offsets.
+`AB_Obstacle.MID` now matches VST much more closely (mono RMS 0.1443 vs
+0.1504, ratio 0.959; mid-band ratios 0.94-1.02).
 
 CC75 is stored at `part+27`; the reset table sets it to `0x40` (64), verified
 by the diagnostic dump (`part01 cc75=40`).

@@ -272,7 +272,7 @@ inline void mix_stereo(float* dst, const float* src, int frames,
 void effect_wrap_slice1(float* ring, int frames, uint32_t disable_mask,
                         EffectState& state, EffectKernel kernel,
                         void* kernel_context, float to0_l, float to0_r,
-                        float pre_lpf) {
+                        float pre_lpf, float pre_hpf) {
     if (frames == 0 || (disable_mask & 1u) != 0) {
         return;
     }
@@ -282,6 +282,15 @@ void effect_wrap_slice1(float* ring, int frames, uint32_t disable_mask,
         return;
     }
     state.ce888 = 0;
+    if (pre_hpf > 0.0f && pre_hpf < 0.999f) {
+        for (int f = 0; f < frames; ++f) {
+            const int j = 2 * f;
+            state.pre_hpf1_lp_l += pre_hpf * (s1[j] - state.pre_hpf1_lp_l);
+            state.pre_hpf1_lp_r += pre_hpf * (s1[j + 1] - state.pre_hpf1_lp_r);
+            s1[j] -= state.pre_hpf1_lp_l;
+            s1[j + 1] -= state.pre_hpf1_lp_r;
+        }
+    }
     if (pre_lpf > 0.0f && pre_lpf < 0.999f) {
         for (int f = 0; f < frames; ++f) {
             const int j = 2 * f;
@@ -304,6 +313,31 @@ void effect_wrap_slice1(float* ring, int frames, uint32_t disable_mask,
             d[2] = s[2] * to0_l + d[2];
             d[3] = s[3] * to0_r + d[3];
         }
+    }
+}
+
+void apply_two_band_eq(float* slice, int frames, EffectState& state,
+                       float low_gain, float low_alpha,
+                       float high_gain, float high_alpha) {
+    if (slice == nullptr || frames <= 0 ||
+        (std::fabs(low_gain - 1.0f) < 1e-6f &&
+         std::fabs(high_gain - 1.0f) < 1e-6f)) {
+        return;
+    }
+    for (int f = 0; f < frames; ++f) {
+        const int j = 2 * f;
+        const float l = slice[j];
+        const float r = slice[j + 1];
+        state.eq_low_l += low_alpha * (l - state.eq_low_l);
+        state.eq_low_r += low_alpha * (r - state.eq_low_r);
+        state.eq_high_l += high_alpha * (l - state.eq_high_l);
+        state.eq_high_r += high_alpha * (r - state.eq_high_r);
+        const float high_l = l - state.eq_high_l;
+        const float high_r = r - state.eq_high_r;
+        slice[j] = l + (low_gain - 1.0f) * state.eq_low_l +
+                   (high_gain - 1.0f) * high_l;
+        slice[j + 1] = r + (low_gain - 1.0f) * state.eq_low_r +
+                       (high_gain - 1.0f) * high_r;
     }
 }
 

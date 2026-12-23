@@ -59,6 +59,11 @@ struct EffectConfig {
     // Optional one-pole pre-LPF applied to effect send slices (0 = bypass).
     float pre_lpf1 = 0.0f;
     float pre_lpf2 = 0.0f;
+    float pre_hpf1 = 0.0f;
+    float cho_eq_low_gain = 1.0f;
+    float cho_eq_low_alpha = 0.08f;
+    float cho_eq_high_gain = 1.0f;
+    float cho_eq_high_alpha = 0.45f;
 
     // Effect kernel hooks (off_57318/1C/20). Null means no kernel.
     dsp::EffectKernel kernel_slice1 = nullptr;
@@ -94,7 +99,7 @@ bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
                       const VoiceRenderEnv& voice_env, int frames,
                       float* ring, float ring_states[4][2],
                       float out_state[2], float* temp,
-                      int16_t* pcm_out, int ratio,
+                      int16_t* pcm_out, int mix_ratio, int output_ratio,
                       int master_l, int master_r,
                       const EffectConfig* effects = nullptr,
                       dsp::EffectState* effect_state = nullptr);
@@ -104,7 +109,7 @@ bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
 bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_env,
                          int frames, float* ring, float ring_states[4][2],
                          float out_state[2], float* temp, int16_t* pcm_out,
-                         int ratio, int master_l, int master_r,
+                         int mix_ratio, int output_ratio, int master_l, int master_r,
                          const EffectConfig* effects = nullptr,
                          dsp::EffectState* effect_state = nullptr);
 

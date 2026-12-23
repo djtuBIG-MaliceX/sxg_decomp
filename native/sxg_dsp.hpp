@@ -26,6 +26,9 @@ struct EffectState {
     int32_t ce890 = 0;  // variation/slice3 activity latch
     float pre_lpf1_l = 0.0f, pre_lpf1_r = 0.0f;
     float pre_lpf2_l = 0.0f, pre_lpf2_r = 0.0f;
+    float pre_hpf1_lp_l = 0.0f, pre_hpf1_lp_r = 0.0f;
+    float eq_low_l = 0.0f, eq_low_r = 0.0f;
+    float eq_high_l = 0.0f, eq_high_r = 0.0f;
 };
 
 using EffectKernel = void (*)(float* ring, int frames, void* context);
@@ -69,9 +72,13 @@ void scale_slice_stereo(float* slice, int frames, float left, float right);
 // sub_250E0: optional slice1 kernel wrapper, activity latch, and slice1->slice0
 // mix. The kernel callback corresponds to off_57318[0].
 void effect_wrap_slice1(float* ring, int frames, uint32_t disable_mask,
-                        EffectState& state, EffectKernel kernel,
-                        void* kernel_context = nullptr, float to0_l = 1.0f,
-                        float to0_r = 1.0f, float pre_lpf = 0.0f);
+                       EffectState& state, EffectKernel kernel,
+                       void* kernel_context = nullptr, float to0_l = 1.0f,
+                       float to0_r = 1.0f, float pre_lpf = 0.0f,
+                       float pre_hpf = 0.0f);
+void apply_two_band_eq(float* slice, int frames, EffectState& state,
+                       float low_gain, float low_alpha,
+                       float high_gain, float high_alpha);
 
 // sub_251F5: optional slice2 kernel wrapper, activity latch, slice2->slice1
 // and slice2->slice0 mixes. The kernel callback corresponds to off_5731C[0].

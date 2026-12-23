@@ -365,12 +365,11 @@ void OriginalEngine::install_runtime_overrides() {
     std::memcpy(image_ + 0x202DA, saved_if, sizeof(saved_if));
     const uint8_t restore_if[] = {0xC2, 0x04, 0x00};
     std::memcpy(image_ + 0x202F2, restore_if, sizeof(restore_if));
-    // The driver's CPU probe selects the MMX DSP path (mode 2) on modern
-    // CPUs, but that path diverges from the VST/XP x87 output for the filter
-    // envelope (notably CC74/CC75 decay).  Force the reference x87 path
-    // (mode 1) unless SXG_CPU_MODE=2 explicitly requests the MMX path.
+    // The MMX DSP path (mode 2) matches the VST/XP chorus and variation
+    // effect chains.  The x87 path is retained under SXG_CPU_MODE=1 for
+    // filter/CC75 A/B comparison.
     const char* cpu_mode_env = std::getenv("SXG_CPU_MODE");
-    if (cpu_mode_env == nullptr || std::atoi(cpu_mode_env) != 2) {
+    if (cpu_mode_env != nullptr && std::atoi(cpu_mode_env) == 1) {
         const uint8_t cpu_probe[] = {0xB8, 0x05, 0x02, 0x00, 0x00, 0xC3};
         std::memcpy(image_ + (0x1876C - kImageBase), cpu_probe, sizeof(cpu_probe));
     }
