@@ -2115,6 +2115,7 @@ void NativeEngine::deactivate_index(int index) {
     voice_delayed_decay_target_[static_cast<size_t>(index)] = 0;
     voice_delayed_decay_rate_[static_cast<size_t>(index)] = 0;
     voice_delayed_decay_frames_[static_cast<size_t>(index)] = 0;
+    voice_last_sample_pos_[static_cast<size_t>(index)] = 0;
 }
 
 void NativeEngine::release_voice(int index, int channel) {
@@ -3224,12 +3225,18 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
                 static_cast<uint8_t>(-2 * (static_cast<int>(elem[74]) + 1));
             const uint8_t delay_units =
                 (note >= 0 && note < 128) ? kKeyOnDelayTable[note] : 0;
+            // The driver's work-item delay and first sample-loop wrap both
+            // end the delayed element-74 decay phase; whichever comes first
+            // is used here (the table delay dominates short-loop patches).
             voice_delayed_decay_frames_[static_cast<size_t>(voice_index)] =
-                static_cast<int32_t>(delay_units) * 600 * params_.rate_hz / 44100;
+                static_cast<int32_t>(delay_units) * 2400 * params_.rate_hz / 44100;
             voice_delayed_decay_pending_[static_cast<size_t>(voice_index)] = 1;
+            voice_last_sample_pos_[static_cast<size_t>(voice_index)] =
+                get_u32(*voice, 32);
         } else {
             voice_delayed_decay_pending_[static_cast<size_t>(voice_index)] = 0;
             voice_delayed_decay_frames_[static_cast<size_t>(voice_index)] = 0;
+            voice_last_sample_pos_[static_cast<size_t>(voice_index)] = 0;
         }
         if (std::getenv("SXG_DEBUG_EG") != nullptr) {
             std::fprintf(stderr, "SPAWN idx=%d flags=%08x f68=%08x f72=%08x f260=%08x f24=%08x\n",
@@ -3444,8 +3451,12 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
         VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
         if (voice == nullptr) continue;
         if (voice_delayed_decay_pending_[static_cast<size_t>(i)] != 0) {
+            const uint32_t pos = get_u32(*voice, 32);
             voice_delayed_decay_frames_[static_cast<size_t>(i)] -= frames;
-            if (voice_delayed_decay_frames_[static_cast<size_t>(i)] <= 0 &&
+            const bool wrapped =
+                pos < voice_last_sample_pos_[static_cast<size_t>(i)];
+            voice_last_sample_pos_[static_cast<size_t>(i)] = pos;
+            if ((wrapped || voice_delayed_decay_frames_[static_cast<size_t>(i)] <= 0) &&
                 voice_is_drum_[static_cast<size_t>(i)] == 0 &&
                 params_.tables != nullptr) {
                 const uint8_t rate_byte =

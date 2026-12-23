@@ -216,6 +216,7 @@ private:
     std::array<uint8_t, 512> voice_delayed_decay_target_{};
     std::array<uint8_t, 512> voice_delayed_decay_rate_{};
     std::array<int32_t, 512> voice_delayed_decay_frames_{};
+    std::array<uint32_t, 512> voice_last_sample_pos_{};
     // Driver block schedule at unk_56F18 (VA 0x56F18): 432/448-frame ticks.
     std::array<uint16_t, 16> eg_tick_schedule_{{
         432, 448, 432, 448, 432, 448, 432, 448,
