@@ -1,11 +1,44 @@
-# S-YXG50 Windows XP WDM driver reverse engineering
+# Reverse engineering the S-YXG50/100plus
 
-This repository documents and reimplements the Yamaha S-YXG50 Windows XP WDM
-driver and its XG soft-synthesizer engine.
+### This repo is a work-in-progress and will likely change and break quite often.
+
+This repository documents and reimplements the Yamaha XG SoftSynthesizer
+based on a binary analysis of the Windows driver(s) powering it, for the
+purpose of enhancement and expansion.
+
+# Quick start
+
+```bash
+## compile
+cmake -B build-win32 -A Win32
+cmake -B build-win64
+
+cmake --build build-win32 --config Release
+cmake --build build-win64 --config Release
+
+# note: below assumes you have the sxgbin41.tbl and sxgwave4.tbl in root of repo.
+
+## show help (eg: if you need to figure out midi inputs or something)
+.\build-win64\native\Release\sxg_native_play.exe --help
+
+## Run decompiled native version via CLI
+.\build-win64\native\Release\sxg_native_play.exe --block 1024
+
+## Run the Windows XP WDM driver via CLI (32-bit only)
+.\build-win32\original\Release\sxg_original_play.exe --block 1024
+
+## Run the VST plugin version via CLI (32-bit only)
+.\build-win32\original\Release\sxg_vst_play.exe --block 1024
+
+```
 
 ## Reverse-engineering inputs
 
-The original binaries and wave-table source banks are **not** committed to this
+===========================================================================
+**NO COPYRIGHTED WAVEROMS OR SYSTEM FILES ARE TO BE COMMITED IN THIS REPO**
+===========================================================================
+
+The original binaries and wavetable sources are **not** committed to this
 repository. Supply them locally in the repository root to run the emulator
 harness. The files used for the analysis and their SHA-1 hashes are:
 
@@ -20,10 +53,36 @@ harness. The files used for the analysis and their SHA-1 hashes are:
 | `sxgwave2.tbl` | `08d2f3801b0305a3dad3910f635a2ca816b8be90` |
 | `sxgwave4.tbl` | `22b0a62d13e013ef7f459b1255ffd079d7b3aac7` |
 | `sxgmasys.tbl` | `4f1a80094fb96029c449b7f8255040de0c38a4ae` |
+| `S-YXG50.dll`  | `b0d4b5d45900e860e7911630268e7bb65140277f` |
+
+This list is subject to expand based on ongoing research inputs.
 
 The reverse-engineered function map, entrypoint analysis, IOCTL/control-panel
 mapping, ROM decryption, DSP analysis, and reconstruction roadmap are under
 [`docs/`](docs/README.md).
+
+## Notes
+
+There are most certainly going to be inaccuracies with this reverse-engineered attempt, but there will be best attempts at retaining the overall spirit of what is supposed to be a black-box reverse-engineering of a wonderful MIDI synthesizer.  Find something, say something.
+
+Of course, this repository only exists thanks to significant advancements in AI-assisted development, as well as other resources available over the years:
+
+- omp and opencode console
+- DeepSeek v4.1 Flash 1214
+- REA + IDA MCP
+- DB50XG Owner's Manual
+- The Beggar's DB-50XG SysEx Guide
+
+Special thanks:
+
+- Soundshock and NightFright2k19 [SXG-Create-NF](https://github.com/NightFright2k19/SXG-Create-NF) for improving on the idea of transplanting new sounds to the existing S-YXG50 VST.
+- OnjLouis [SYXG100-Hybrid](https://github.com/OnjLouis/syxg100-hybrid) for the VXD/DLL hook inspiration and kickstarting the concept of transplanting old softsynths outside of Win9x.
+- tarboh [S-MU2000](https://github.com/tarboh/S-MU2000) for fixing up MAME's swp30 emulation and effectively bringing the MU1000/2000 to the desktop.
+
+Yamaha XG are trademarks of Yamaha Corporation, and are NOT affiliated with this project.
+
+<details>
+<summary>slop soup</summary>
 
 ## Emulator CLI and reference playback
 
@@ -108,15 +167,13 @@ the original `sxgxgwdm.sys` image without Unicorn or Python:
 ```bash
 cmake -S original -B build-win32 -A Win32
 cmake --build build-win32 --config Release
-build-win32/sxg_original_play.exe --meta sxgbin41.tbl --wave sxgwave4.tbl song.mid
-build-win32/sxg_original_play.exe --list-midi
-build-win32/sxg_original_play.exe --offline --wav out.wav song.mid
+build-win32/original/Release/sxg_original_play.exe --meta sxgbin41.tbl --wave sxgwave4.tbl song.mid
+build-win32/original/Release/sxg_original_play.exe --list-midi
+build-win32/original/Release/sxg_original_play.exe --offline --wav out.wav song.mid
 ```
 
 `--offline` renders as fast as possible and is byte-identical to
-`tools/sxg_render.py` for the same settings and block size (validated on a full
-`Grounseed_Ending_XG.mid` render). The 32-bit player keeps the realtime WAV
-toggle (`W`) and live-MIDI/keyboard controls.
+`tools/sxg_render.py` for the same settings and block size.
 
 The detailed native completion ledger is in
 [`docs/08-progress-ledger.md`](docs/08-progress-ledger.md).
@@ -126,8 +183,7 @@ setup, aftertouch and live envelope paths, the portable voice renderer,
 the default reverb/chorus kernels, and variation-effect selection/routing
 (including the 0x41..0x4E variation families). Exact coefficient-builder
 translation for every legacy reverb/chorus/variation parameter combination
-and fine two-element voice-template panning remain engineering work; see
-`docs/08-progress-ledger.md` for the current verification ledger.
+and fine two-element voice-template panning remain engineering work.
 
 `sxg_native_tool native-render` also drives the portable `NativeEngine` from an
 SMF file:
@@ -141,19 +197,4 @@ submodule and configure with `-DSXG_BUILD_TESTS=ON`, then run `ctest`.
 
 `tools/sxg_render.py` remains the reference playback path for full parity.
 
-## Parity testing
-
-The **reference driver path** was exercised against all 54 MIDI files in the
-Yamaha `[Group1]Song Files_100 50 AWM` demo set with 30-second renders (all
-completed successfully), plus 30-second renders of the additional XG test
-sequences (Mario Party 3, Xgroove, area_y techno/trance, and djtBMX Hakai Shiri
-no Densetsu). Rendering is deterministic for identical inputs and settings.
-Those runs validate the reference emulator and original-driver renderer; they
-are not a claim of full native-engine output parity. Native verification now
-includes packet-level SysEx/bulk tests, aftertouch/envelope tests, synthetic
-effect-output comparisons, realtime WAV-vs-offline equality checks for the
-original player, and CLAP loading under SAVIHostCLAP x64. Full multi-instrument
-waveform parity remains under development.
-
-No original binaries, wave-table source banks, or decrypted wave ROMs are
-included in this repository.
+</details>
