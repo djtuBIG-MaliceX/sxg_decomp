@@ -83,6 +83,7 @@ fully wired into normal playback.
 | XG bulk dump `4C` (System/Effect1/Multi Part/Drum Setup) | PARTIAL | System/Effect1/Multi Part generic bulk paths implemented; QS300 user-voice (`4B`) and TG300-specific data are not stored. |
 | XG Master Tuning `43 1n 27 30 ...` | PARTIAL | Classified and last two data bytes applied as 14-bit master tuning; full format checksum/device handling not audited. |
 | GS Reset `41 10 42 12 40 00 7F 00 41` | DONE | Switches to GS/TG300B voice path and resets part/effect state. |
+| GS Drum Setup `41 01..08 rr`, `41 11..18 rr` | DONE | Map 1/Map 2 play-note/pitch, level, assign group, pan, reverb/chorus sends, Rcv Note Off/On; selected per GS part mode 1/2 and applied to note-on/live pan-send refresh. |
 | GS Effect1 macro parameters `40 01 30..3F` | PARTIAL | Reverb/chorus macro mapping, return/level, time/delay/feedback/rate/depth/send-to-reverb parsed. Pre-LPF/character fields are stored/ignored; wet parity residual below. |
 | GS Part parameters `40 1n/2n xx` | PARTIAL | Tone/program, Rx channel storage, assign mode storage, rhythm part mode, note shift, volume, velocity sense storage, pan, note limits, chorus/reverb send, scale tuning, bend pitch control implemented. Full GS tone map, velocity sense application, assign mode/mono behavior, and receive-channel routing are incomplete. |
 | TG300B-specific parameters | MISSING | GS reset alias recognized, but TG300-specific System/Effect/Part messages are not implemented. |
@@ -95,7 +96,7 @@ fully wired into normal playback.
 | Feature | Status | Notes |
 |---|---|---|
 | Reverb kernel `sub_216F4` | DONE | Ported and wired; default state and type presets 1–19 loaded from `sxg_effect_presets.cpp`. |
-| Reverb type/return/pan/send/SysEx params | PARTIAL | XG Type MSB/LSB -> internal preset mapping (Hall 1/2, Room 1/2/3, Stage 1/2, Plate) and GS macro presets captured from the driver; return level now scales the kernel output taps, and reverb/chorus parameter updates refresh the effect config. Residual: captured GS presets use macro defaults; GS time/character parameter rebuild is approximate; MIRROR is still ~1.37x RMS (dry MIRROR ~1.21x). |
+| Reverb type/return/pan/send/SysEx params | PARTIAL | XG Type MSB/LSB -> internal preset mapping (Hall 1/2, Room 1/2/3, Stage 1/2, Plate) and GS macro presets captured from the driver; return level now scales the kernel output taps, and reverb/chorus parameter updates refresh the effect config. Residual: captured GS presets use macro defaults; GS time/character parameter rebuild is approximate; MIRROR is now ~1.09x RMS after GS drum setup maps (was 1.37x). |
 | Chorus kernels `sub_21AF4`/`sub_21E4C` | DONE | Both ported and selected by type/macro; presets 1–20 loaded. |
 | Chorus parameters/return/pan/send-to-reverb | PARTIAL | Rate/depth/delay edit mapping and return/pan/send-to-reverb wired; feedback and remaining edit fields are not mapped; exact parity not fully verified. |
 | Variation simple families `01..0B`, `14..16`, `41..4E` plus fallback `12`/`1A..4E` | PARTIAL | Portable fallback kernels wired; unknown type numbers now select the simple fallback instead of disabling; parameter maps approximate. |
@@ -142,12 +143,12 @@ fully wired into normal playback.
 | `Alundra_TheVillageOfInoa.mid` | RMS ratio 0.95, envelope correlation 0.963, spectral correlation 0.950. |
 | `GM/mm2.mid` | RMS ratio 0.91, envelope correlation 0.983, spectral correlation 0.962. |
 | `nrpndecay.mid` | RMS ratio 0.90, envelope correlation 0.993, spectral correlation 0.750 — residual filter/spectral mismatch. |
-| `MIRROR.MID` | RMS ratio 1.37, envelope correlation 0.869, spectral correlation 0.879 (was 2.02/0.811/0.847) — GS routing/bend/drum channels and reverb macro presets work; dry MIRROR is still ~1.21x and reverb parameter rebuild/time/character remains approximate. |
+| `MIRROR.MID` | RMS ratio 1.086, envelope correlation 0.946, spectral correlation 0.922 (was 1.37/0.869/0.879) — GS routing/bend/drum channels, GS Drum Setup maps 1/2, and reverb macro presets work; reverb parameter rebuild/time/character remains approximate. |
 | Builds | Native all targets (`sxg_native_tool`, `sxg_native_play`, `syxg50_clap`) and 32-bit original/VST player targets build successfully after the latest changes. |
 
 ### Highest-priority remaining gaps
 
-1. **Reverb residual wet/return and GS parameter rebuild** (MIRROR 1.37x RMS, dry MIRROR 1.21x; GS time/character parameter coefficients remain approximate).
+1. **Reverb residual wet/return and GS parameter rebuild** (MIRROR 1.086x RMS after GS drum setup; GS time/character parameter coefficients remain approximate).
 2. **NRPN decay spectral/filter parity** (`nrpndecay.mid` envelope is close; spectral content differs).
 3. **Multi-part remaining live fields**: vibrato delay, receive-channel routing, assign-mode/key-assign behavior; velocity sense/detune/mono implemented.
 4. **Reverb/chorus edit parameter coverage** (remaining 16-parameter fields and pre-LPF/character mapping).
@@ -169,6 +170,12 @@ This section supersedes older status cells below where they conflict.
   part and control depths), Multi Part (`08 nn xx`), and Drum Setup
   (`30/31 rr xx`) writes are parsed and applied. Effect type selection follows
   the ported `sub_1632B` families.
+- **GS drum setup maps** (`apply_gs_parameter`): `41 01..08 rr` and
+  `41 11..18 rr` populate separate Map1/Map2 note overrides (play-note pitch,
+  level, assign group, pan, reverb/chorus send, Rcv Note Off/On). GS
+  `USE FOR RHYTHM PART` values 1/2 select Map1/Map2; drum override level now
+  scales the existing velocity/descriptor gain instead of replacing it.
+  MIRROR.MID RMS ratio improved 1.37 -> 1.086, spectral 0.879 -> 0.922.
 - **Universal / system resets** (`NativeEngine::sysex`): Universal Master
   Volume (`F0 7F 7F 04 01 ll mm F7`), Logical/Standalone Master Tuning,
   GM/GM2/XG/GS resets, and common GS master volume / reverb / chorus macro

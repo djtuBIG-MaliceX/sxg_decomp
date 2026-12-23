@@ -1863,6 +1863,37 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
         }
         return;
     }
+    if (hi == 0x41 && data != nullptr && len >= 1) {
+        // GS Drum Setup: 41 mP rr where m=0/1 selects Map1/Map2 and
+        // P=1..8: play note, level, assign group, pan, reverb send,
+        // chorus send, RX note off, RX note on.
+        const int map = (mid >> 4) & 0x01;
+        const int param = mid & 0x0F;
+        const int note = lo;
+        if (param >= 1 && param <= 8 && note >= 0 && note < 128) {
+            DrumSetupOverride& d = gs_drum_setup_[static_cast<size_t>(map)]
+                                                   [static_cast<size_t>(note)];
+            const uint8_t value = data[0] & 0x7Fu;
+            switch (param) {
+                case 1:
+                    // GS Play Note Number centers on 0x3C; the shared voice
+                    // pitch code centers pitch_coarse on 64.
+                    d.pitch_coarse = static_cast<uint8_t>(
+                        clamp_val(static_cast<int>(value) + 4, 0, 127));
+                    d.mask |= 1u << 4;
+                    break;
+                case 2: d.level = value; d.mask |= 1u << 6; break;
+                case 3: d.alt_group = value; d.mask |= 1u << 13; break;
+                case 4: d.pan = value; d.mask |= 1u << 7; break;
+                case 5: d.reverb_send = value; d.mask |= 1u << 8; break;
+                case 6: d.chorus_send = value; d.mask |= 1u << 9; break;
+                case 7: d.rcv_note_off = value & 1; d.mask |= 1u << 11; break;
+                case 8: d.rcv_note_on = value & 1; d.mask |= 1u << 12; break;
+                default: break;
+            }
+        }
+        return;
+    }
     if (hi == 0x40 && (mid & 0xF0u) == 0x10u) {
         // GS Part block: Block IDs 1..9 -> channels 0..8, 0 -> channel 9,
         // A..F -> channels 10..15.
@@ -1951,6 +1982,7 @@ void NativeEngine::sysex(const std::vector<uint8_t>& bytes) {
             all_notes_off();
             voice_mode_ = 0;  // GS / TG300B bank/index path
             reset_all_parts();
+            if (parts_.size() > 9) parts_[9].part_mode = 1;  // GS default Map1
             reset_xg_effects();
             update_effect_config();
             break;
@@ -2341,6 +2373,9 @@ void NativeEngine::reset_all_parts() {
         parts_[9].element_reserve = 0;
     }
     drum_setup_.fill(DrumSetupOverride{});
+    for (auto& map : gs_drum_setup_) {
+        map.fill(DrumSetupOverride{});
+    }
     part_last_note_.fill(-1);
 }
 
@@ -2633,7 +2668,7 @@ void NativeEngine::refresh_voice_pan(int channel) {
         const int note = voice_note_[static_cast<size_t>(i)];
         const DrumSetupOverride* d =
             (voice_is_drum_[static_cast<size_t>(i)] != 0 && note >= 0)
-                ? &drum_setup_[static_cast<size_t>(note)] : nullptr;
+                ? drum_setup_for(channel, note) : nullptr;
         if (d != nullptr && (d->mask & (1u << 7)) != 0) {
             pan = d->pan;
             part_pan_levels(pan, nullptr, left, right);
@@ -2674,7 +2709,7 @@ void NativeEngine::refresh_voice_sends(int channel) {
         const int note = voice_note_[static_cast<size_t>(i)];
         const DrumSetupOverride* d =
             (voice_is_drum_[static_cast<size_t>(i)] != 0 && note >= 0)
-                ? &drum_setup_[static_cast<size_t>(note)] : nullptr;
+                ? drum_setup_for(channel, note) : nullptr;
         if (d != nullptr && d->mask != 0) {
             if ((d->mask & (1u << 8)) != 0) rev = d->reverb_send;
             if ((d->mask & (1u << 9)) != 0) cho = d->chorus_send;
@@ -2698,6 +2733,17 @@ void NativeEngine::refresh_voice_sends(int channel) {
         put_u32(*voice, 112, static_cast<uint32_t>(kSendLevel[cho_index]) * 8u);
         put_u32(*voice, 116, static_cast<uint32_t>(kSendLevel[var & 0x7F]) * 8u);
     }
+}
+
+const NativeEngine::DrumSetupOverride* NativeEngine::drum_setup_for(int channel, int note) const {
+    if (note < 0 || note >= 128 || channel < 0 || channel >= 16) return nullptr;
+    if (voice_mode_ == 0) {
+        const uint8_t mode = parts_[static_cast<size_t>(channel)].part_mode;
+        if (mode == 1) return &gs_drum_setup_[0][static_cast<size_t>(note)];
+        if (mode == 2) return &gs_drum_setup_[1][static_cast<size_t>(note)];
+        return nullptr;
+    }
+    return &drum_setup_[static_cast<size_t>(note)];
 }
 
 void NativeEngine::apply_rpn_nrpn(int channel) {
@@ -2888,7 +2934,7 @@ void NativeEngine::program_change(int channel, int program) {
     }
     p.apply_program(
         static_cast<uint8_t>(program < 0 ? 0 : (program > 127 ? 127 : program)));
-    if (p.part_mode != 0) {
+    if (p.part_mode != 0 && voice_mode_ != 0) {
         drum_setup_.fill(DrumSetupOverride{});
     }
 }
@@ -3016,8 +3062,9 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
             return false;
         }
         if (note >= 0 && note < 128) {
-            drum_override = &drum_setup_[static_cast<size_t>(note)];
-            if ((drum_override->mask & (1u << 12)) != 0 &&
+            drum_override = drum_setup_for(channel, note);
+            if (drum_override != nullptr &&
+                (drum_override->mask & (1u << 12)) != 0 &&
                 drum_override->rcv_note_on == 0) {
                 return false;
             }
@@ -3282,7 +3329,7 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
             level_part.volume = drum_override->level;
             level_part.expression = 127;
             level_part.soft_pedal = 0;
-            gain = part_gain_index(level_part, 86, 5, at_amp);
+            gain = part_gain_index(level_part, sound117, sound118, at_amp);
         }
         put_u32(*voice, 76, gain);
         put_u32(*voice, 244, gain);
@@ -3530,11 +3577,11 @@ void NativeEngine::note_off(int channel, int note) {
     bool drum_force_release = false;
     if (parts_[static_cast<size_t>(channel)].part_mode != 0 &&
         note >= 0 && note < 128) {
-        const DrumSetupOverride& d = drum_setup_[static_cast<size_t>(note)];
-        if ((d.mask & (1u << 11)) != 0) {
+        const DrumSetupOverride* d = drum_setup_for(channel, note);
+        if (d != nullptr && (d->mask & (1u << 11)) != 0) {
             // Explicit XG Drum Setup Rcv Note Off=0 ignores Note Off on
             // one-shot drums; =1 forces release even for one-shot voices.
-            if (d.rcv_note_off == 0) {
+            if (d->rcv_note_off == 0) {
                 return;
             }
             drum_force_release = true;

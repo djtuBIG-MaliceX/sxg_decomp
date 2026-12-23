@@ -184,6 +184,8 @@ private:
     const Metadata* metadata_ = nullptr;
     std::array<PartState, 16> parts_{};
     std::array<DrumSetupOverride, 128> drum_setup_{};
+    // GS drum setup maps 1 and 2 (addresses 41 01..08 and 41 11..18).
+    std::array<std::array<DrumSetupOverride, 128>, 2> gs_drum_setup_{};
     std::array<int16_t, 512> voice_note_{};
     std::array<int8_t, 512> voice_channel_{};
     std::array<uint8_t, 512> voice_release_base_{};
@@ -233,6 +235,7 @@ private:
     void release_voice(int index, int channel);
     void refresh_voice_pitch(int channel);
     void apply_rpn_nrpn(int channel);
+    const DrumSetupOverride* drum_setup_for(int channel, int note) const;
     void deactivate_index(int index);
     void reset_xg_effects();
     void reset_effect_dsp();
