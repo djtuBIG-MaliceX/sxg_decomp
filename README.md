@@ -79,6 +79,7 @@ Special thanks:
 - Soundshock and NightFright2k19 [SXG-Create-NF](https://github.com/NightFright2k19/SXG-Create-NF) for improving on the idea of transplanting new sounds to the existing S-YXG50 VST.
 - OnjLouis [SYXG100-Hybrid](https://github.com/OnjLouis/syxg100-hybrid) for the VXD/DLL hook inspiration and kickstarting the concept of transplanting old softsynths outside of Win9x.
 - tarboh [S-MU2000](https://github.com/tarboh/S-MU2000) for fixing up MAME's swp30 emulation and effectively bringing the MU1000/2000 to the desktop.
+- mudlord, kode54 and Falcosoft, for (VST MIDI Driver)[https://github.com/Falcosoft/vstdriver].
 
 Yamaha XG are trademarks of Yamaha Corporation, and are NOT affiliated with this project.
 
