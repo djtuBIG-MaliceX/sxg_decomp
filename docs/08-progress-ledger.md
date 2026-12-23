@@ -328,7 +328,8 @@ This section supersedes older status cells below where they conflict.
 - **XG detune fix**: `08 nn 09/0A` is now decoded as the XG 14-bit nibble-packed detune centered at `0x80`, in 0.1 Hz units at A3 (220 Hz), and converted to note cents; previously `08 04` was misread as a large negative cent offset. `Xgroove` full-mix RMS now `0.2108` vs original `0.2036`.
 - **GS channel transpose/matrix probe**: isolated GS part-7 pitch-key-shift (`40 17 16`) changes a channel-6 C4 as expected; native and original both shift the note by the encoded -6 semitones (native spectral peak 185.2 Hz, original 185 Hz fundamental with stronger 370 Hz harmonic). GS `40 2n xx` matrix effects are now wired.
 - **WaspySyn probe**: `JazzJackrabbit_CDDeckstar_XG.mid` isolated WaspySyn attack probe correlation `0.989`, high-band/centroid envelopes aligned with original; full-track RMS `0.362` vs `0.322` remains a mix-level delta.
-- **Open parity items**: mono/portamento articulation still differs on `GABBERXG3.mid` channel 1; pitch-LFO/effect accuracy in `Yasutaka Nakata - Xgroove (XG).mid` is still being matched.
+- **Xgroove probe**: full-mix RMS now `0.2108` vs original `0.2036`. Transpose (`+2` master, part note shifts including part 7 `+12`, part 2 `-12`, part 11 `+5`), detune, Phaser1 variation, and channel-4 MW-LFO vibrato were exercised. Isolated `08 04 20 1f` MW-LFO part probe shows native and original vibrato oscillating over the same frequency bins and rate.
+- **Open parity items**: mono/portamento articulation still differs on `GABBERXG3.mid` channel 1 (isolated note-19 amplitude and overlapping-note/mono-release behavior still diverge).
 
 ### Remaining deltas / verification notes
 
