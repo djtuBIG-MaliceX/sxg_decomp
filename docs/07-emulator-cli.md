@@ -273,9 +273,11 @@ does not provide interactive key events.
 `sxg_original_play` is the C++ player that executes the original
 `sxgxgwdm.sys` natively. It is a 32-bit executable: it maps the driver PE into
 the process (at `0x10000`, or relocates it to `0x30000000` when that address is
-unavailable), patches the kernel imports to small Win32 shims, patches the CPU
-probing and interrupt-flag guards, and calls the original command dispatcher
-directly. No Python or Unicorn process is involved.
+`unavailable), patches the kernel imports to small Win32 shims, patches the
+privileged interrupt-flag guards, and calls the original command dispatcher
+directly. It leaves `sub_1618F`, the driver's own CPU/x87-vs-MMX probe, intact
+so the engine selects the same DSP paths it would on the host XP machine (mode
+2 on an MMX CPU, mode 1 otherwise). No Python or Unicorn process is involved.
 
 ```bash
 # build as 32-bit
@@ -300,10 +302,11 @@ It supports the same `--backend`, `--rate`, `--duration`, `--tail`, `--wav`,
 `--start-logging`, and W/Q/Esc controls as the native player. `--offline`
 renders as fast as possible and starts WAV logging automatically.
 
-This path was validated byte-for-byte against `tools/sxg_render.py` on a full
-`Grounseed_Ending_XG.mid` 44.1 kHz render: both produced identical SHA-256
-`b284c47c156aea070a5f8fd33f18bfc8dc0b2fb4337266b55dee47cf9894c91a`
-(5,648,122 stereo frames).
+The Python/Unicorn reference forces CPU mode 1; the native original-driver
+player now uses the driver's real CPU probe, so effect-heavy output can differ
+from the Python reference on MMX hosts. Use the native player for XP-driver
+behavior and use VST/XP captures as behavioral oracles rather than assuming the
+VST and WDM driver initialize every effect identically.
 
 ### VST playback/render tool (`sxg_vst_play`, 32-bit)
 
@@ -437,6 +440,21 @@ block 512 / poly 512:
 - before: original RMS `11366.3`, spectral correlation `0.8912`
 - after: original RMS `12689.1`, spectral correlation `0.9628`
 - VST reference RMS `14333.5`
+
+### Original-player CPU mode (verified)
+
+The original player previously replaced `sub_1618F` with a stub that forced
+CPU mode 1 (x87), copied from the Unicorn harness. The real driver probes the
+host CPU and selects mode 2 (MMX) on this host, installing the MMX mix and
+effect-chain kernels (`sub_1926A`/`sub_21153`). Forcing mode 1 made the chorus
+effect inappropriately narrow/weak compared with normal MMX playback.
+
+The forced mode-1 stub was removed; the native original player now executes
+the driver's CPU probe. After the change, isolated chorus probes (CC93=127,
+CC91=0, CC94=0, 44.1 kHz) and `JazzJackrabbit_CDDeckstar_XG.mid` match the
+VST's mid/side balance much more closely. This is a driver-faithful change:
+the WDM driver's own CPU selection is no longer overridden, while VST remains
+an oracle for cases where its wrapper may initialize effects differently.
 
 Examples:
 

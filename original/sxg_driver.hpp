@@ -40,7 +40,7 @@ public:
     void render(int16_t* pcm, int frames);
 
 private:
-    void install_cpu_override();
+    void install_runtime_overrides();
     void patch_imports();
     void ensure_long_buffers();
 

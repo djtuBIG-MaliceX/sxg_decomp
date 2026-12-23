@@ -80,6 +80,14 @@ This section supersedes older status cells below where they conflict.
   and saw-lead CC74/CC71 tests and F-Zero much closer to the VST reference.
   `OriginalEngine::render` also pads partial command-7 blocks to 16 frames,
   matching the normal API's partial-block behavior.
+- **Original-player CPU mode parity**: removed the harness-only `sub_1618F`
+  stub that forced CPU mode 1 (x87). `sxg_original_play` now executes the
+  driver's real CPU probe and selects mode 2 (MMX mix/effect kernels) on this
+  host, matching normal XP playback. Mode 1 had made chorus output much
+  narrower/weaker than VST. Isolated chorus probes and
+  `JazzJackrabbit_CDDeckstar_XG.mid` now match VST mid/side balance closely;
+  an XP recording should be used to resolve any remaining VST-vs-WDM
+  initialization differences.
 - **VST reference entrypoint / event queue**: `S-YXG50.dll` export `main`
   (`0x10003610`) returns the embedded `AEffect`; `sxg_vst_play` (32-bit)
   exercises it offline, keeping short MIDI + SysEx events in chronological

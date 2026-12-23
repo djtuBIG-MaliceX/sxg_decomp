@@ -305,7 +305,7 @@ void OriginalEngine::load(const std::string& driver_path) {
         }
     }
     patch_imports();
-    install_cpu_override();
+    install_runtime_overrides();
 #if defined(_M_IX86)
     // Unicorn starts with the x87 control word at 0x037F (64-bit precision,
     // round-to-nearest). Match it so the original x87 DSP path is bit-exact.
@@ -347,39 +347,12 @@ void OriginalEngine::patch_imports() {
     }
 }
 
-void OriginalEngine::install_cpu_override() {
-    // sub_1618F is the original CPU/x87 mode probe. The real driver chooses
-    // mode 1 on an x87 host; the Python harness hooks it to force that mode.
-    // Patch the entry here with an equivalent return-8 stub.
-    std::vector<uint8_t> stub = {
-        0x8B, 0x44, 0x24, 0x04,                   // mov eax, [esp+4] (a1)
-        0x8B, 0x4C, 0x24, 0x08,                   // mov ecx, [esp+8] (a2)
-        0x85, 0xC9,                               // test ecx, ecx
-        0x74, 0x26,                               // jz zero
-        0xC7, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // [57394]=0
-        0xC7, 0x05, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // [57238]=1
-        0xC7, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // [5739C]=0
-        0xB8, 0x01, 0x00, 0x00, 0x00,             // mov eax, 1
-        0xC2, 0x08, 0x00,                         // ret 8
-        0x83, 0xF8, 0x01,                         // zero: cmp eax, 1
-        0x75, 0x12,                               // jne ret0
-        0xC7, 0x05, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // [57238]=1
-        0xB8, 0x01, 0x00, 0x00, 0x00,             // mov eax, 1
-        0xC2, 0x08, 0x00,                         // ret 8
-        0x31, 0xC0,                               // ret0: xor eax, eax
-        0xC2, 0x08, 0x00                          // ret 8
-    };
-    auto put32 = [&](size_t off, uint32_t value) {
-        std::memcpy(stub.data() + off, &value, 4);
-    };
-    const uint32_t rva_57394 = 0x47394;
-    const uint32_t rva_57238 = 0x47238;
-    const uint32_t rva_5739c = 0x4739c;
-    put32(14, image_base_ + rva_57394);
-    put32(24, image_base_ + rva_57238);
-    put32(34, image_base_ + rva_5739c);
-    put32(57, image_base_ + rva_57238);
-    std::memcpy(image_ + 0x618F, stub.data(), stub.size());
+void OriginalEngine::install_runtime_overrides() {
+    // Leave sub_1618F (the original CPU/x87 mode probe) intact.  The real
+    // driver chooses mode 1 on an x87-only CPU and mode 2 on an MMX-capable
+    // CPU; forcing mode 1 changes the mix/effect kernels and makes chorus
+    // differ from normal XP playback.  The XP-host detection path works in
+    // this 32-bit process without emulation by Unicorn.
     // sub_31826 lazily points the engine lock at unk_EB788 (the Unicorn
     // harness maps page zero, which hides this missing initialization).
     const uint32_t lock_ptr = image_base_ + (0xEB788u - kImageBase);

@@ -118,6 +118,12 @@ refactoring, and check them whenever original playback diverges from VST:
 - Per-voice filter stage: command `4/3` with value 1 sets the filter enable
   bit needed for CC74/CC71 and patch hardwired filter behavior.
 - Sample-rate setup: command `5`; configure it before applying effects.
+- CPU/DSP mode: leave the driver's `sub_1618F` CPU probe intact in
+  `sxg_original_play`; the engine selects mode 1 (x87) or mode 2 (MMX) based
+  on the host. Do not force mode 1 from the Unicorn harness—it changes the
+  mix/effect kernels and produces chorus differences. The Python/Unicorn
+  reference intentionally forces mode 1 and is not the authority for MMX-host
+  WDM playback.
 - Do not assume VST wrapper fields map directly to native engine state. Follow
   the driver's command/dispatcher semantics recorded in `docs/03-ioctl-config.md`.
 
