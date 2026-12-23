@@ -142,8 +142,8 @@ fully wired into normal playback.
 | `PuyoPuyo2_AreaC_XG.mid` | Native/original RMS ratio 0.95, envelope correlation 0.953, spectral correlation 0.966. |
 | `Alundra_TheVillageOfInoa.mid` | RMS ratio 0.95, envelope correlation 0.963, spectral correlation 0.950. |
 | `GM/mm2.mid` | RMS ratio 0.91, envelope correlation 0.983, spectral correlation 0.962. |
-| `nrpndecay.mid` | RMS ratio 0.89, envelope correlation 0.993, spectral correlation 0.757 — residual spectral mismatch. Isolated drum-38 debug shows native delayed-decay transition fires on the next 256-frame render block (~frame 2606) while the original holds the initial target until its 432/448 work-item tick boundary (~frame 3088/3536). A trial render-chunking path that forced transitions onto the alternating 432/448 schedule improved drum-38 decay-time 0 early (1585 -> 2472 RMS at 0.06 s) but reduced decay-time 64/127 and worsened overall nrpndecay (RMS 0.893 -> 0.838, spectral 0.757 -> 0.676), so it was reverted; initial attack/target timing must also be matched before gating transitions. |
-| `MIRROR.MID` | Mono RMS ratio 0.914 (stereo 0.929), envelope correlation 0.952, spectral correlation 0.950 (was 1.37/0.869/0.879) — GS routing/bend/drum channels, GS Drum Setup maps 1/2, and GS reverb macro/time behavior now track; dry/fx-off RMS ratio 1.05; GS character rebuild remains approximate. |
+| `nrpndecay.mid` | RMS ratio 0.924, envelope correlation 0.998, spectral correlation 0.787 (was 0.89/0.993/0.757) — delayed-decay transitions now wait for a subsequent 432/448 work-item tick, bringing drum-38 DT0/64/127 early trajectories and the midi envelope closer; residual high-frequency/attack-timing spectral delta remains. |
+| `MIRROR.MID` | Mono RMS ratio 0.922 (stereo 0.940), envelope correlation 0.951, spectral correlation 0.950 (was 1.37/0.869/0.879) — GS routing/bend/drum channels, GS Drum Setup maps 1/2, and GS reverb macro/time behavior now track; dry/fx-off RMS ratio 1.05; GS character rebuild remains approximate. |
 | Builds | Native all targets (`sxg_native_tool`, `sxg_native_play`, `syxg50_clap`) and 32-bit original/VST player targets build successfully after the latest changes. |
 
 ### Highest-priority remaining gaps
@@ -181,6 +181,12 @@ This section supersedes older status cells below where they conflict.
   the GS time parameter; the previous 0.90..0.99 rebuild over-lengthened and
   brightened plate tails. MIRROR.MID now mono RMS 0.914 / stereo 0.929,
   envelope 0.952, spectral 0.950; effects-off RMS ratio 1.05.
+- **Delayed AWM decay work-item gating** (`NativeEngine::render_block`):
+  delayed stage-1 transitions are checked at 432/448-frame ticks and wait one
+  additional tick after the target is reached, matching the driver's work-item
+  cadence. `nrpndecay.mid` improved RMS 0.893 -> 0.924, envelope
+  0.993 -> 0.998, spectral 0.757 -> 0.787; MIRROR stays ~0.922 mono / 0.940
+  stereo RMS, envelope 0.951, spectral 0.950.
 - **Universal / system resets** (`NativeEngine::sysex`): Universal Master
   Volume (`F0 7F 7F 04 01 ll mm F7`), Logical/Standalone Master Tuning,
   GM/GM2/XG/GS resets, and common GS master volume / reverb / chorus macro

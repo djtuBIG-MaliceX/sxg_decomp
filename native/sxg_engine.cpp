@@ -3726,27 +3726,34 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
     // Follow the driver's 432/448-frame render/drain schedule. The EG work
     // items advance at each command-17(0) drain, so render in schedule-sized
     // chunks and refresh filter/pitch voice state between chunks.
+    bool eg_tick = false;
     while (eg_frames_until_tick_ <= 0) {
         advance_eg_tick();
+        eg_tick = true;
     }
-    const bool silent = render_engine_block(
-        params_, env_, frames, ring_.data(), ring_states_,
-        out_state_, temp_.data(), pcm, ratio, ml, mr,
-        &effects_, &effect_state_);
-    for (int i = 0; i < 512; ++i) {
-        if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
-             (1u << (i & 31))) == 0) continue;
-        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
-        if (voice == nullptr) continue;
-        if (voice_delayed_decay_pending_[static_cast<size_t>(i)] != 0) {
-            if (params_.tables != nullptr) {
-                const uint32_t stage = get_u32(*voice, 272);
-                const uint32_t current = get_u32(*voice, 64);
-                const uint32_t target = get_u32(*voice, 264);
-                const bool released = (get_u32(*voice, 24) & 0x20u) != 0;
-                if (released) {
-                    voice_delayed_decay_pending_[static_cast<size_t>(i)] = 0;
-                } else if (stage == 1u && current == target) {
+    if (eg_tick) {
+        for (int i = 0; i < 512; ++i) {
+            if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+                 (1u << (i & 31))) == 0) continue;
+            VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
+            if (voice == nullptr) continue;
+            if (voice_delayed_decay_pending_[static_cast<size_t>(i)] == 0) continue;
+            if (params_.tables == nullptr) {
+                voice_delayed_decay_pending_[static_cast<size_t>(i)] = 0;
+                continue;
+            }
+            const uint32_t stage = get_u32(*voice, 272);
+            const uint32_t current = get_u32(*voice, 64);
+            const uint32_t target = get_u32(*voice, 264);
+            const bool released = (get_u32(*voice, 24) & 0x20u) != 0;
+            if (released) {
+                voice_delayed_decay_pending_[static_cast<size_t>(i)] = 0;
+            } else if (stage == 1u && current == target) {
+                // Driver work items see a reached target on the following
+                // 432/448 drain before applying the delayed stage.
+                if (voice_delayed_decay_pending_[static_cast<size_t>(i)] == 1) {
+                    voice_delayed_decay_pending_[static_cast<size_t>(i)] = 2;
+                } else {
                     const uint8_t rate_byte =
                         voice_delayed_decay_rate_[static_cast<size_t>(i)] & 0x7Fu;
                     put_u32(*voice, 292,
@@ -3759,11 +3766,19 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
                     put_u32(*voice, 268, get_u32(*voice, 292));
                     voice_delayed_decay_pending_[static_cast<size_t>(i)] = 0;
                 }
-            } else {
-                voice_delayed_decay_pending_[static_cast<size_t>(i)] = 0;
             }
         }
-        if ((get_u32(*voice, 24) & 0x20000u) != 0) {
+    }
+    const bool silent = render_engine_block(
+        params_, env_, frames, ring_.data(), ring_states_,
+        out_state_, temp_.data(), pcm, ratio, ml, mr,
+        &effects_, &effect_state_);
+    for (int i = 0; i < 512; ++i) {
+        if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+             (1u << (i & 31))) == 0) continue;
+        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
+        if (voice == nullptr) continue;
+        if (get_u32(*voice, 24) & 0x20000u) {
             deactivate_index(i);
         }
     }
