@@ -214,6 +214,7 @@ private:
     std::array<uint8_t, 512> voice_held_sostenuto_{};
     std::array<uint8_t, 512> voice_sostenuto_captured_{};
     std::array<int8_t, 16> part_last_note_{};
+    std::array<int8_t, 16> part_last_pressed_note_{};
     std::array<uint8_t, 16> part_last_velocity_{};
     // XG Level 1 voices use at most 2 layers/voice slots per note; newer
     // XG devices can use more layers, so keep a little headroom here.

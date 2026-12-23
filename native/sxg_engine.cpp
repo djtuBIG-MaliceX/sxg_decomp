@@ -2523,6 +2523,7 @@ void NativeEngine::configure(const ParamTables& param_tables,
     voice_attack_time_.fill(64);
     voice_decay_time_.fill(64);
     part_last_note_.fill(-1);
+    part_last_pressed_note_.fill(-1);
     voice_porta_cents_.fill(0.0f);
     voice_porta_remaining_.fill(0.0f);
     voice_porta_rate_.fill(0.0f);
@@ -2599,6 +2600,7 @@ void NativeEngine::reset_voices() {
     voice_attack_time_.fill(64);
     voice_decay_time_.fill(64);
     part_last_note_.fill(-1);
+    part_last_pressed_note_.fill(-1);
     voice_porta_cents_.fill(0.0f);
     voice_porta_remaining_.fill(0.0f);
     voice_porta_rate_.fill(0.0f);
@@ -2839,6 +2841,7 @@ void NativeEngine::reset_all_parts() {
         map.fill(DrumSetupOverride{});
     }
     part_last_note_.fill(-1);
+    part_last_pressed_note_.fill(-1);
     for (auto& slots : mono_voice_slots_) slots.fill(-1);
 }
 
@@ -3655,6 +3658,8 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
     if (!mono_retriggering_) {
         part_last_velocity_[static_cast<size_t>(channel)] =
             static_cast<uint8_t>(velocity);
+        part_last_pressed_note_[static_cast<size_t>(channel)] =
+            static_cast<int8_t>(note);
     }
     if (!is_drum && part.mono_poly == 0 && !mono_retriggering_) {
         auto& notes = mono_notes_[static_cast<size_t>(channel)];
@@ -3693,8 +3698,9 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             if (voice_note_[static_cast<size_t>(i)] < 0) continue;
             ++active_layers;
         }
-        if (part.portamento != 0 && part.portamento_time > 0 &&
-            !mono_retriggering_ && active_layers == element_count) {
+        // Mono note-on steals the active voice by legato pitch change even
+        // when portamento is off; portamento only makes the retune glide.
+        if (!mono_retriggering_ && active_layers == element_count) {
             for (int i = 0; i < polyphony_; ++i) {
                 if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
                      (1u << (i & 31))) == 0) continue;
@@ -3705,8 +3711,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             part_last_note_[static_cast<size_t>(channel)] = static_cast<int8_t>(note);
             return true;
         }
-        if (part.portamento != 0 && part.portamento_time > 0 &&
-            !mono_retriggering_ && active_layers > 0) {
+        if (!mono_retriggering_ && active_layers > 0) {
             for (int i = 0; i < polyphony_; ++i) {
                 if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
                      (1u << (i & 31))) == 0) continue;
@@ -4055,7 +4060,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         if (!is_drum && part.portamento != 0 && part.portamento_time > 0) {
             int src_note = part.portamento_control != 0xFF
                 ? static_cast<int>(part.portamento_control)
-                : static_cast<int>(part_last_note_[static_cast<size_t>(channel)]);
+                : static_cast<int>(part_last_pressed_note_[static_cast<size_t>(channel)]);
             if (src_note >= 0 && src_note != note) {
                 const int delta = (src_note - note) * 100;
                 start_pitch_cents = total_pitch_cents + delta;
@@ -4280,8 +4285,7 @@ void NativeEngine::note_off_part(int channel, int note) {
             oldest_instance = id;
         }
     }
-    if (mono_resume_current && mono_resume_note >= 0 && part.portamento != 0 &&
-        part.portamento_time > 0) {
+    if (mono_resume_current && mono_resume_note >= 0) {
         bool retuned = false;
         for (int i = 0; i < 512; ++i) {
             if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
