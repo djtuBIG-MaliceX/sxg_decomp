@@ -56,30 +56,36 @@ jobs:
       - name: Smoke-test 32-bit binaries
         run: |
           $ErrorActionPreference = 'Stop'
+          # --help only prints usage; it does not load wavetable ROMs, so the
+          # check works without the copyrighted .tbl files.
+          function Invoke-Smoke {
+            param([string]$Exe, [int[]]$AllowedExit)
+            if (-not (Test-Path $Exe)) { throw "Missing build output: $Exe" }
+            $psi = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path $Exe).Path)
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+            $psi.ArgumentList.Add('--help')
+            $process = [System.Diagnostics.Process]::Start($psi)
+            $stdout = $process.StandardOutput.ReadToEnd()
+            $stderr = $process.StandardError.ReadToEnd()
+            $process.WaitForExit()
+            $output = $stdout + $stderr
+            if ($process.ExitCode -notin $AllowedExit -or $output -notmatch 'usage:') {
+              throw "$Exe --help failed (exit $($process.ExitCode)): $output"
+            }
+          }
           $nativePlay = 'build-win32/native/Release/sxg_native_play.exe'
           $nativeTool = 'build-win32/native/Release/sxg_native_tool.exe'
           $clap = 'build-win32/native/Release/syxg50_clap.clap'
           $originalPlay = 'build-win32/original/Release/sxg_original_play.exe'
           $vstPlay = 'build-win32/original/Release/sxg_vst_play.exe'
-          foreach ($file in @($nativePlay, $nativeTool, $clap, $originalPlay, $vstPlay)) {
-            if (-not (Test-Path $file)) { throw "Missing build output: $file" }
-          }
-          $helpOutput = (& $nativePlay --help 2>&1 | Out-String)
-          if ($LASTEXITCODE -ne 0 -or $helpOutput -notmatch 'usage:') {
-            throw "sxg_native_play --help failed (exit $LASTEXITCODE)"
-          }
-          $helpOutput = (& $originalPlay --help 2>&1 | Out-String)
-          if ($LASTEXITCODE -ne 0 -or $helpOutput -notmatch 'usage:') {
-            throw "sxg_original_play --help failed (exit $LASTEXITCODE)"
-          }
-          $helpOutput = (& $vstPlay --help 2>&1 | Out-String)
-          if ($LASTEXITCODE -notin @(0, 2) -or $helpOutput -notmatch 'usage:') {
-            throw "sxg_vst_play --help failed (exit $LASTEXITCODE)"
-          }
-          $helpOutput = (& $nativeTool --help 2>&1 | Out-String)
-          if ($LASTEXITCODE -notin @(0, 2) -or $helpOutput -notmatch 'usage:') {
-            throw "sxg_native_tool --help failed (exit $LASTEXITCODE)"
-          }
+          if (-not (Test-Path $clap)) { throw "Missing build output: $clap" }
+          Invoke-Smoke -Exe $nativePlay -AllowedExit @(0)
+          Invoke-Smoke -Exe $originalPlay -AllowedExit @(0)
+          Invoke-Smoke -Exe $vstPlay -AllowedExit @(0, 2)
+          Invoke-Smoke -Exe $nativeTool -AllowedExit @(0, 2)
 
       - name: Package 32-bit Windows archive
         run: |
@@ -126,20 +132,32 @@ jobs:
       - name: Smoke-test 64-bit binaries
         run: |
           $ErrorActionPreference = 'Stop'
+          # --help only prints usage; it does not load wavetable ROMs, so the
+          # check works without the copyrighted .tbl files.
+          function Invoke-Smoke {
+            param([string]$Exe, [int[]]$AllowedExit)
+            if (-not (Test-Path $Exe)) { throw "Missing build output: $Exe" }
+            $psi = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path $Exe).Path)
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+            $psi.ArgumentList.Add('--help')
+            $process = [System.Diagnostics.Process]::Start($psi)
+            $stdout = $process.StandardOutput.ReadToEnd()
+            $stderr = $process.StandardError.ReadToEnd()
+            $process.WaitForExit()
+            $output = $stdout + $stderr
+            if ($process.ExitCode -notin $AllowedExit -or $output -notmatch 'usage:') {
+              throw "$Exe --help failed (exit $($process.ExitCode)): $output"
+            }
+          }
           $nativePlay = 'build-win64/native/Release/sxg_native_play.exe'
           $nativeTool = 'build-win64/native/Release/sxg_native_tool.exe'
           $clap = 'build-win64/native/Release/syxg50_clap.clap'
-          foreach ($file in @($nativePlay, $nativeTool, $clap)) {
-            if (-not (Test-Path $file)) { throw "Missing build output: $file" }
-          }
-          $helpOutput = (& $nativePlay --help 2>&1 | Out-String)
-          if ($LASTEXITCODE -ne 0 -or $helpOutput -notmatch 'usage:') {
-            throw "sxg_native_play --help failed (exit $LASTEXITCODE)"
-          }
-          $helpOutput = (& $nativeTool --help 2>&1 | Out-String)
-          if ($LASTEXITCODE -notin @(0, 2) -or $helpOutput -notmatch 'usage:') {
-            throw "sxg_native_tool --help failed (exit $LASTEXITCODE)"
-          }
+          if (-not (Test-Path $clap)) { throw "Missing build output: $clap" }
+          Invoke-Smoke -Exe $nativePlay -AllowedExit @(0)
+          Invoke-Smoke -Exe $nativeTool -AllowedExit @(0, 2)
 
       - name: Package 64-bit Windows archive
         run: |
