@@ -1413,9 +1413,15 @@ void NativeEngine::update_effect_config() {
         }
         // Output tap coefficients in the original driver are the type's
         // base values scaled by reverb return level / 64.  The preset tables
-        // contain the level-64 base values.
+        // contain the captured type-builder values; XG type presets need the
+        // driver's normalized output scale applied (GS macro captures are
+        // already at that scale).
         reverb_output_base_ = {reverb_.cbcd4, reverb_.cbcd8,
                                reverb_.cbd04, reverb_.cbd08};
+        if (reverb_preset_type > 0 && reverb_preset_type < 20) {
+            constexpr float kTypeReverbOutputScale = 0.571f;
+            for (auto& tap : reverb_output_base_) tap *= kTypeReverbOutputScale;
+        }
         applied_reverb_type_ = reverb_preset_type;
     }
     {

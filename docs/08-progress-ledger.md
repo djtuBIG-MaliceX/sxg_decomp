@@ -210,6 +210,11 @@ This section supersedes older status cells below where they conflict.
   payload/address through `qs300_bulk()`; live voice import remains separate.
 - **Chorus dry/wet edit parameter**: `cho.params[9]` now scales the
   slice2 return output; default zero remains bypass.
+- **XG/GM reverb output normalization**: XG type presets (`1..19`) now apply
+  the driver's normalized output scale (`0.571x`) to captured output taps;
+  GS macro custom presets are untouched. CC91=127 wet-difference RMS now
+  matches original exactly (`0.00378` vs `0.00378`) and full-mix ratios are
+  1.006 at CC91=40 / 1.061 at CC91=127 for both XG and GM routes.
 - **Reverb dry/wet edit parameter**: fixed `rev.params[9]` wet gain being
   applied before return pan setup and then overwritten; pan and wet gain now
   combine. Probe with param 9 = none/64/2 shows expected reverb tail scaling.
@@ -301,7 +306,7 @@ This section supersedes older status cells below where they conflict.
 - **Per-voice Filter/Pitch EG**: native now runs the driver's filter and pitch EG work-item state machines in the 432/448-frame tick schedule, including live cutoff/pitch writes between render chunks. Filter/pitch rate key and velocity offsets use the original signed-char arithmetic, fixing the default piano filter-EG regression below middle C.
 - **AWM amplitude decay**: the native voice applies the driver's delayed stage-1 decay update (`elem[71]/elem[74]` plus part CC75) once the initial stage-1 envelope reaches its element-73 target, so piano decays to silence and Planet's two elements enter delayed decay at the driver's timing (Planet RMS 0.5/1/2 s: 841/584/101 vs original 943/658/118). Drum voices use descriptor bytes 14/15 for the initial and delayed decay and also switch to delayed target `-1` when the initial target is reached; active NRPN decay changes refresh the stored delayed rate.
 - **Voice slot lifecycle**: finished voices (`voice flags & 0x20000`) are retired after rendering; release tails no longer consume polyphony slots. A 540-note stress probe kept the highest used slot at 52 instead of exhausting 512.
-- **Default effect send levels**: reverb and chorus slice send makeup calibrated to the original driver's wet/dry ratios (CC91=127 ~0.59 vs 0.64, CC93=127 0.37 vs 0.37). Default reverb/chorus are now audible rather than effectively dry.
+- **Default effect send levels**: reverb and chorus slice send makeup calibrated to the original driver's wet/dry ratios; XG type reverb output taps now use the normalized driver scale (CC91=127 wetdiff 0.00378 vs original 0.00378), while GS macro custom presets retain their own captured scale. Default reverb/chorus are audible rather than effectively dry.
 - **XG Bank MSB 127**: in XG mode Bank MSB 127 selects the drum table on any channel, and a drum channel whose bank is changed away from 127 uses melodic voices. Channel 9 bank 0 matches channel 0 piano exactly; channel 0 bank 127 matches channel 9 drums exactly.
 - **Reverb/chorus type builders**: type coefficient sets are now captured/ported from the original driver builders (`sub_19723`/`sub_19A39` reverb, `sub_1A2FD`/`sub_1A59A` chorus) into `native/sxg_effect_presets.cpp` and selected when the effect type changes without overwriting live parameter edits. Verified reverb type 1 vs 2 rendering trends match original.
 - **Verified probes**: Planet/Waspy pitch/band probes remain aligned with the original RMS/centroid envelopes; B3 long-note RMS matches original at 0.1/1/2/3/3.9 s (native 1276/786/339/134/48 vs original 1263/701/310/121/44).
