@@ -2668,24 +2668,11 @@ void NativeEngine::release_voice_mono(int index, int channel) {
         channel < 0 || channel >= 16) {
         return;
     }
-    VoiceParamState* voice = params_.voices[static_cast<size_t>(index)];
-    if (voice == nullptr) {
-        deactivate_index(index);
-        return;
-    }
-    // Original mono note-on path (sub_3A4F8 -> sub_39FC9 -> sub_37C4D)
-    // forces voice rate bytes 107/110 to 90 and starts the release work
-    // item directly, giving a short fixed tail independent of CC72.
-    const uint32_t scale = envelope_rate_scale(params_.rate_hz);
-    const uint32_t step =
-        scale * kEnvRateTable[90];
-    apply_release(*voice, step);
-    release_eg(index, channel);
-    voice_note_[static_cast<size_t>(index)] = -1;
-    voice_pending_release_[static_cast<size_t>(index)] = 0;
-    voice_held_sustain_[static_cast<size_t>(index)] = 0;
-    voice_held_sostenuto_[static_cast<size_t>(index)] = 0;
-    voice_sostenuto_captured_[static_cast<size_t>(index)] = 0;
+    // Original mono path calls sub_37B76 then sub_3952A, which clears the
+    // voice active flag immediately. Mono stealing therefore must not leave
+    // a release tail that could overlap the replacement note.
+    (void)channel;
+    deactivate_index(index);
 }
 
 void NativeEngine::retune_mono_voice(int index, int channel, int new_note,
@@ -3698,25 +3685,34 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         }
     }
     if (!is_drum && part.mono_poly == 0) {
-        bool have_active = false;
-        if (part.portamento != 0 && part.portamento_time > 0 && !mono_retriggering_) {
+        int active_layers = 0;
+        for (int i = 0; i < polyphony_; ++i) {
+            if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+                 (1u << (i & 31))) == 0) continue;
+            if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
+            if (voice_note_[static_cast<size_t>(i)] < 0) continue;
+            ++active_layers;
+        }
+        if (part.portamento != 0 && part.portamento_time > 0 &&
+            !mono_retriggering_ && active_layers == element_count) {
             for (int i = 0; i < polyphony_; ++i) {
                 if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
                      (1u << (i & 31))) == 0) continue;
                 if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
                 if (voice_note_[static_cast<size_t>(i)] < 0) continue;
-                have_active = true;
+                retune_mono_voice(i, channel, note, velocity);
             }
-            if (have_active) {
-                for (int i = 0; i < polyphony_; ++i) {
-                    if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
-                         (1u << (i & 31))) == 0) continue;
-                    if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
-                    if (voice_note_[static_cast<size_t>(i)] < 0) continue;
-                    retune_mono_voice(i, channel, note, velocity);
-                }
-                part_last_note_[static_cast<size_t>(channel)] = static_cast<int8_t>(note);
-                return true;
+            part_last_note_[static_cast<size_t>(channel)] = static_cast<int8_t>(note);
+            return true;
+        }
+        if (part.portamento != 0 && part.portamento_time > 0 &&
+            !mono_retriggering_ && active_layers > 0) {
+            for (int i = 0; i < polyphony_; ++i) {
+                if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+                     (1u << (i & 31))) == 0) continue;
+                if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
+                if (voice_note_[static_cast<size_t>(i)] < 0) continue;
+                release_voice_mono(i, channel);
             }
         }
         for (int i = 0; i < polyphony_; ++i) {
@@ -4335,6 +4331,11 @@ void NativeEngine::note_off_part(int channel, int note) {
             voice_pending_release_[static_cast<size_t>(i)] = 1;
             voice_held_sustain_[static_cast<size_t>(i)] = sustain ? 1 : 0;
             voice_held_sostenuto_[static_cast<size_t>(i)] = sostenuto ? 1 : 0;
+        } else if (part.part_mode == 0 && part.mono_poly == 0) {
+            // Original mono Note Off path (sub_3A0A1) releases the last
+            // allocated mono slots immediately so monophonic playback does
+            // not leave overlapping release tails.
+            release_voice_mono(i, channel);
         } else {
             release_voice(i, channel);
         }
