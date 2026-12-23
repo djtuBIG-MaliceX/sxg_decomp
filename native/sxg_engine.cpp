@@ -715,10 +715,20 @@ uint32_t part_gain_index(const PartState& p, int sound117 = 86,
     // Voice field 76 is an attenuation index: lower values are louder.
     uint32_t gain = static_cast<uint32_t>(16 * v12);
     if (sound119 > 0) {
-        gain = (gain * static_cast<uint32_t>(127 - sound119)) / 127u;
+        // MW/CAT/AC amplitude control is a percentage curve: the upper half
+        // boosts nearly exponentially (probed values 64/96/127 give
+        // 1.0/2.85/3.4x RMS), while the lower half attenuates to silence at 0.
+        const int inv = 127 - sound119;
+        const long long inv2 = static_cast<long long>(inv) * inv;
+        const long long inv4 = inv2 * inv2;
+        const int reduction = 127 - static_cast<int>(
+            (127LL * inv4) / (127LL * 127 * 127 * 127));
+        gain = (gain * static_cast<uint32_t>(127 - reduction)) / 127u;
     } else if (sound119 < 0) {
+        int add = -sound119;
+        if (add > 127) add = 127;
         const uint32_t headroom = gain < 2032u ? 2032u - gain : 0u;
-        gain += (headroom * static_cast<uint32_t>(-sound119)) / 127u;
+        gain += (headroom * static_cast<uint32_t>(add)) / 127u;
     }
     return gain;
 }
@@ -748,7 +758,17 @@ void part_pan_levels(int pan, const uint8_t* elem,
 int part_pitch_offset_cents(const PartState& p) {
     const int delta = static_cast<int>(p.pitch_bend) - 8192;
     const int bend = (delta * static_cast<int>(p.pitch_bend_range) * 100) / 8192;
-    return bend + static_cast<int>(p.fine_tune_cents) +
+    auto pitch_ctrl = [](uint8_t control, uint8_t value) -> int {
+        int c = static_cast<int>(control) - 64;
+        if (c < -24) c = -24;
+        if (c > 24) c = 24;
+        return (c * static_cast<int>(value) * 100) / 127;
+    };
+    const int mod_pitch =
+        pitch_ctrl(p.xg_raw[0x1D], p.modulation) +
+        pitch_ctrl(p.xg_raw[0x5A], p.ac_value[0]) +
+        pitch_ctrl(p.xg_raw[0x61], p.ac_value[1]);
+    return bend + mod_pitch + static_cast<int>(p.fine_tune_cents) +
            static_cast<int>(p.coarse_tune_semitones) * 100 +
            static_cast<int>(p.detune);
 }
@@ -769,6 +789,12 @@ int part_aftertouch_pitch_cents(const PartState& p, int note) {
 
 int part_aftertouch_amp_atten(const PartState& p, int note) {
     int amp = 0;
+    auto amp_ctrl = [](uint8_t control, uint8_t value) -> int {
+        return ((static_cast<int>(control) - 64) * static_cast<int>(value)) / 127;
+    };
+    amp += amp_ctrl(p.xg_raw[0x1F], p.modulation);
+    amp += amp_ctrl(p.xg_raw[0x5C], p.ac_value[0]);
+    amp += amp_ctrl(p.xg_raw[0x63], p.ac_value[1]);
     if (p.channel_pressure != 0) {
         amp += ((static_cast<int>(p.xg_raw[0x4F]) - 64) *
                 static_cast<int>(p.channel_pressure)) / 127;
@@ -783,6 +809,13 @@ int part_aftertouch_amp_atten(const PartState& p, int note) {
 
 int part_aftertouch_filter_units(const PartState& p, int note) {
     int units = 0;
+    auto filter_ctrl = [](uint8_t control, uint8_t value) -> int {
+        const int ctrl = static_cast<int>(control) - 64;
+        return (ctrl * static_cast<int>(value) * 16) / (64 * 127);
+    };
+    units += filter_ctrl(p.xg_raw[0x1E], p.modulation);
+    units += filter_ctrl(p.xg_raw[0x5B], p.ac_value[0]);
+    units += filter_ctrl(p.xg_raw[0x62], p.ac_value[1]);
     if (p.channel_pressure != 0) {
         const int ctrl = static_cast<int>(p.xg_raw[0x4E]) - 64;
         units += (ctrl * static_cast<int>(p.channel_pressure) * 16) / (64 * 127);
@@ -1899,6 +1932,8 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
                     p.pitch_bend_range = static_cast<uint8_t>(
                         clamp_val(static_cast<int>(value) - 64, 0, 24));
                     break;
+                case 0x59: p.xg_raw[0x59] = value & 0x5F; break; // AC1 CC#
+                case 0x60: p.xg_raw[0x60] = value & 0x5F; break; // AC2 CC#
                 case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46:
                 case 0x47: case 0x48: case 0x49: case 0x4A: case 0x4B: case 0x4C:
                     p.scale_tuning[static_cast<size_t>(low - 0x41)] =
@@ -1919,6 +1954,11 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
             refresh_voice_sends(static_cast<int>(channel));
         }
         if (lo >= 0x18 && lo <= 0x19) refresh_voice_filter(static_cast<int>(channel));
+        if ((lo >= 0x1D && lo <= 0x28) || lo == 0x23 || lo == 0x59 || lo == 0x60) {
+            refresh_voice_pitch(static_cast<int>(channel));
+            refresh_voice_gain(static_cast<int>(channel));
+            refresh_voice_filter(static_cast<int>(channel));
+        }
         if (lo == 0x1C) {
             // release time is sampled at note-off in the original engine
         }
@@ -3017,6 +3057,22 @@ void NativeEngine::control_change_part(int channel, int cc, int value) {
     if ((cc == 100 || cc == 101) && p.xg_raw[0x36] == 0) return;
     if ((cc == 98 || cc == 99) && p.xg_raw[0x37] == 0) return;
     p.apply_cc(static_cast<uint8_t>(cc), v);
+    bool matrix_changed = false;
+    if (cc < 96) {
+        if (static_cast<uint8_t>(cc) == p.xg_raw[0x59]) {
+            p.ac_value[0] = v;
+            matrix_changed = true;
+        }
+        if (static_cast<uint8_t>(cc) == p.xg_raw[0x60]) {
+            p.ac_value[1] = v;
+            matrix_changed = true;
+        }
+    }
+    if (matrix_changed) {
+        refresh_voice_pitch(channel);
+        refresh_voice_gain(channel);
+        refresh_voice_filter(channel);
+    }
     switch (cc) {
         case 6:
         case 38:
@@ -3052,6 +3108,11 @@ void NativeEngine::control_change_part(int channel, int cc, int value) {
                 }
             }
             apply_rpn_nrpn(channel);
+            break;
+        case 1:
+            refresh_voice_pitch(channel);
+            refresh_voice_gain(channel);
+            refresh_voice_filter(channel);
             break;
         case 7:
         case 11:

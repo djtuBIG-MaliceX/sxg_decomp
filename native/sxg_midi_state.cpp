@@ -36,7 +36,7 @@ void PartState::reset_midi() {
     xg_raw[0x1D] = 64; xg_raw[0x1E] = 64; xg_raw[0x1F] = 64;
     xg_raw[0x20] = 0x0A; xg_raw[0x21] = 0; xg_raw[0x22] = 0;
     xg_raw[0x23] = 0x42; xg_raw[0x24] = 64; xg_raw[0x25] = 64;
-    xg_raw[0x26] = 64; xg_raw[0x27] = 64; xg_raw[0x28] = 64;
+    xg_raw[0x26] = 0; xg_raw[0x27] = 0; xg_raw[0x28] = 0;
     for (int i = 0x30; i <= 0x40; ++i) xg_raw[static_cast<size_t>(i)] = 1;
     for (int i = 0x41; i <= 0x4C; ++i) xg_raw[static_cast<size_t>(i)] = 64;
     xg_raw[0x4D] = 64; xg_raw[0x4E] = 64; xg_raw[0x4F] = 64;
@@ -54,6 +54,7 @@ void PartState::reset_midi() {
     expression = 127;
     pan = 64;
     modulation = 0;
+    ac_value.fill(0);
     resonance = 64;
     release_time = 64;
     attack_time = 64;
@@ -167,6 +168,7 @@ void PartState::apply_registered_parameter() {
         if (rpn_lsb == 0) {
             pitch_bend_range = static_cast<uint8_t>(
                 msb < 0 ? 0 : (msb > 24 ? 24 : msb));
+            xg_raw[0x23] = static_cast<uint8_t>(64 + pitch_bend_range);
         } else if (rpn_lsb == 1) {
             const int v = static_cast<int>(data_entry & 0x3FFFu);
             fine_tune_cents = static_cast<int16_t>(

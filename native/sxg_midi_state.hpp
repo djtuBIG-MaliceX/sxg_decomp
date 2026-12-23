@@ -35,6 +35,7 @@ struct PartState {
     uint8_t expression = 127;
     uint8_t pan = 64;
     uint8_t modulation = 0;
+    std::array<uint8_t, 2> ac_value{};
     uint8_t resonance = 64;
     uint8_t release_time = 64;
     uint8_t attack_time = 64;
