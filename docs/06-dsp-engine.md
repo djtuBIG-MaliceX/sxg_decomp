@@ -221,6 +221,13 @@ parser/state handlers (`sub_35145`, `sub_35104`, `sub_350C7`, `sub_34EBC`,
 
 This is **not anti-debug**; it is the DSP feature/optimization selector.
 
+**Playback finding (VST/XP parity):** the MMX path (mode 2) diverges from the
+VST/XP x87 filter output, especially for filter envelope decay under CC75 and
+for low CC74 settings. The native original-driver player therefore forces
+mode 1 (x87) by default (the CPU probe is patched to report no MMX feature);
+`SXG_CPU_MODE=2` restores the MMX path for A/B comparison. Filter EG levels and
+times continue to come from the driver's patch data plus live CC/NRPN state.
+
 `sub_16226` installs the selected kernels:
 
 | Mode | Mix kernel (`+0x6E100`) | Output kernel (`+0x6E104`) | Optional kernel (`+0x6E0FC`) | Step (`+0x10020`) | Staging frames |

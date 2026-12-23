@@ -275,9 +275,11 @@ does not provide interactive key events.
 the process (at `0x10000`, or relocates it to `0x30000000` when that address is
 `unavailable), patches the kernel imports to small Win32 shims, patches the
 privileged interrupt-flag guards, and calls the original command dispatcher
-directly. It leaves `sub_1618F`, the driver's own CPU/x87-vs-MMX probe, intact
-so the engine selects the same DSP paths it would on the host XP machine (mode
-2 on an MMX CPU, mode 1 otherwise). No Python or Unicorn process is involved.
+directly. It forces the driver's x87 DSP path (mode 1) by default because the
+MMX path selected by the normal CPU probe diverges from the VST/XP filter
+output, especially for CC75 filter-envelope decay. Set `SXG_CPU_MODE=2` to
+run the old MMX path for A/B comparison. No Python or Unicorn process is
+involved.
 
 ```bash
 # build as 32-bit
@@ -302,11 +304,9 @@ It supports the same `--backend`, `--rate`, `--duration`, `--tail`, `--wav`,
 `--start-logging`, and W/Q/Esc controls as the native player. `--offline`
 renders as fast as possible and starts WAV logging automatically.
 
-The Python/Unicorn reference forces CPU mode 1; the native original-driver
-player now uses the driver's real CPU probe, so effect-heavy output can differ
-from the Python reference on MMX hosts. Use the native player for XP-driver
-behavior and use VST/XP captures as behavioral oracles rather than assuming the
-VST and WDM driver initialize every effect identically.
+The Python/Unicorn reference and the native original-driver player both use
+CPU mode 1 (x87) for filter/CC75 parity with VST/XP. Use `SXG_CPU_MODE=2` only
+when comparing the driver's legacy MMX kernel path.
 
 ### VST playback/render tool (`sxg_vst_play`, 32-bit)
 
@@ -443,32 +443,39 @@ block 512 / poly 512:
 
 ### Original-player CPU mode (verified)
 
-The original player previously replaced `sub_1618F` with a stub that forced
-CPU mode 1 (x87), copied from the Unicorn harness. The real driver probes the
-host CPU and selects mode 2 (MMX) on this host, installing the MMX mix and
-effect-chain kernels (`sub_1926A`/`sub_21153`). Forcing mode 1 made the chorus
-effect inappropriately narrow/weak compared with normal MMX playback.
+The driver's CPU probe selects mode 2 (MMX) on modern hosts, but that path
+diverges from VST/XP for the filter envelope. Isolated CC75 tests on the Rhodes
+(`p6`) patch showed the MMX path staying much brighter at CC75=64/127 and
+collapsing at CC75=0, while mode 1 matched VST:
 
-The forced mode-1 stub was removed; the native original player now executes
-the driver's CPU probe. After the change, isolated chorus probes (CC93=127,
-CC91=0, CC94=0, 44.1 kHz) and `JazzJackrabbit_CDDeckstar_XG.mid` match the
-VST's mid/side balance much more closely. This is a driver-faithful change:
-the WDM driver's own CPU selection is no longer overridden, while VST remains
-an oracle for cases where its wrapper may initialize effects differently.
+| CC75 | VST high-band | mode 1 (default now) | old mode 2 |
+|---:|---:|---:|---:|
+| 0 | -80.5 dB | silent tail | silent tail |
+| 64 | -64.7 dB | -64.9 dB | ~-41 dB |
+| 127 | -59.7 dB | -61.0 dB | ~-40 dB |
 
-### Original-player render tick (verified against XP capture)
+The original player therefore forces mode 1 (x87) by default; the CPU probe is
+patched to report no MMX feature (`SXG_CPU_MODE=2` restores mode 2). Preset
+filter EG times/levels remain driver patch data plus user CC/NRPN offsets.
+
+CC75 is stored at `part+27`; the reset table sets it to `0x40` (64), verified
+by the diagnostic dump (`part01 cc75=40`).
+
+### Original-player render tick
 
 The driver's command-17(0) drain tick updates voice and effect-processing
-state, so the effective tick size affects chorus level/width. The player
+state. The player
 originally drained once per 512-frame render block, giving isolated chorus
 probe (CC91=0, CC93=127, CC94=0) side/mid `0.4066` and L/R correlation
 `0.716`. An XP PC Stereo Mix capture of the same probe
 (`F:/WinFast WorkArea/c127-xp.wav`) measured side/mid `0.601` and L/R
 correlation `0.4685`.
 
-`OriginalEngine::render` now keeps the caller's `--block` size (default 512)
-but executes command-17(0) and command-7 in 256-frame internal ticks. The
-resulting output matches the XP capture closely:
+`OriginalEngine::render` now follows the driver's 432/448-frame buffer
+schedule at `unk_56F18` (starting at index 1, as `sub_157AD` does), buffering
+leftover frames across caller blocks, and relies on the per-tick command-17(0)
+drain instead of extra player-side drains. The historical 256-frame probe
+matched the XP capture closely:
 
 | Metric | XP capture | Old 512 tick | New 256 tick |
 |---|---:|---:|---:|

@@ -80,19 +80,17 @@ This section supersedes older status cells below where they conflict.
   and saw-lead CC74/CC71 tests and F-Zero much closer to the VST reference.
   `OriginalEngine::render` also pads partial command-7 blocks to 16 frames,
   matching the normal API's partial-block behavior.
-- **Original-player CPU mode parity**: removed the harness-only `sub_1618F`
-  stub that forced CPU mode 1 (x87). `sxg_original_play` now executes the
-  driver's real CPU probe and selects mode 2 (MMX mix/effect kernels) on this
-  host, matching normal XP playback. Mode 1 had made chorus output much
-  narrower/weaker than VST. Isolated chorus probes and
-  `JazzJackrabbit_CDDeckstar_XG.mid` now match VST mid/side balance closely.
-- **Original-player render tick parity (XP capture)**: `OriginalEngine::render`
-  now runs command-17(0)/command-7 in 256-frame internal ticks while preserving
-  the caller's 512-frame `--block` size. The driver's drain tick affects
-  voice/effect state; against an XP PC Stereo Mix recording of the isolated
-  CC93=127/CC91=0/CC94=0 probe, side/mid moved from `0.4066` to `0.6017`
-  (XP `0.6010`), L/R correlation from `0.7160` to `0.4683` (XP `0.4685`), and
-  best aligned correlation from `0.9343` to `0.9848` (222-sample offset).
+- **Original-player CPU mode parity (VST/XP filter + CC75)**: the real driver
+  CPU probe selects mode 2 (MMX) on modern hosts, but mode 2 diverges from the
+  VST/XP x87 filter envelope. Isolated Rhodes CC75 tests: at CC75=64 VST
+  high-band `-64.7 dB`, x87 mode 1 `-64.9 dB`, MMX mode 2 `~-41 dB`; at
+  CC75=127 VST `-59.7 dB`, mode 1 `-61.0 dB`, mode 2 `~-40 dB`. CC75 reset
+  default verified `0x40` (64) at `part+27`. `sxg_original_play` now forces
+  x87 mode 1 by default (`SXG_CPU_MODE=2` restores MMX for comparison).
+- **Original-player render tick**: `OriginalEngine::render` uses the driver's
+  432/448-frame tick schedule from `unk_56F18`, buffers leftover audio across
+  caller blocks, and relies on the per-tick command-17(0) drain instead of
+  extra player-side drains. See docs/07 for the historical 256-frame note.
   Also sends `cmd(29, 0, 0)` to select the default drum kit table as in
   `sub_15488`.
 - **VST reference entrypoint / event queue**: `S-YXG50.dll` export `main`

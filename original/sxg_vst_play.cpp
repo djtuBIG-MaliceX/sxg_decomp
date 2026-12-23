@@ -384,9 +384,91 @@ void render_vst_block(AEffect* effect,
     }
     std::fill(left.begin(), left.end(), 0.0f);
     std::fill(right.begin(), right.end(), 0.0f);
+    if (std::getenv("SXG_VST_ENGINE_DUMP")) {
+        static bool edone = false;
+        if (!edone) {
+            edone = true;
+            uint8_t* cplugin = reinterpret_cast<uint8_t*>(effect) - 0x20;
+            auto* wrapper = *reinterpret_cast<uint8_t**>(cplugin + 0xb0);
+            auto* engine = wrapper ? *reinterpret_cast<uint8_t**>(wrapper + 8) : nullptr;
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (engine && VirtualQuery(engine, &mbi, sizeof(mbi))) {
+                const size_t len = std::min<size_t>(mbi.RegionSize, 16u * 1024 * 1024);
+                std::vector<uint8_t> mem(len);
+                SIZE_T got = 0;
+                if (ReadProcessMemory(GetCurrentProcess(), mbi.BaseAddress, mem.data(), len, &got)) {
+                    std::ofstream out(".work/vst_engine.bin", std::ios::binary);
+                    out.write(reinterpret_cast<const char*>(mem.data()), static_cast<std::streamsize>(got));
+                    std::fprintf(stderr, "engine=%p region_base=%p region_len=%zx engine_off=%zx got=%zu\n",
+                                 static_cast<void*>(engine), mbi.BaseAddress, mbi.RegionSize,
+                                 reinterpret_cast<uint8_t*>(engine) - reinterpret_cast<uint8_t*>(mbi.BaseAddress), static_cast<size_t>(got));
+                }
+            }
+        }
+    }
+    if (std::getenv("SXG_VST_PARTS")) {
+        static bool done = false;
+        if (!done) {
+            done = true;
+            SYSTEM_INFO si{};
+            GetSystemInfo(&si);
+            uintptr_t addr = reinterpret_cast<uintptr_t>(si.lpMinimumApplicationAddress);
+            const uintptr_t max_addr = reinterpret_cast<uintptr_t>(si.lpMaximumApplicationAddress);
+            while (addr < max_addr) {
+                MEMORY_BASIC_INFORMATION mbi{};
+                if (VirtualQuery(reinterpret_cast<void*>(addr), &mbi, sizeof(mbi)) == 0) break;
+                addr = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+                if (mbi.State != MEM_COMMIT) continue;
+                if ((mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) != 0) continue;
+                const size_t len = mbi.RegionSize;
+                if (len < 288 * 16 || len > 64u * 1024 * 1024) continue;
+                std::vector<uint8_t> buf(len);
+                SIZE_T got = 0;
+                if (!ReadProcessMemory(GetCurrentProcess(), mbi.BaseAddress, buf.data(), len, &got)) continue;
+                for (size_t p = 0; p + 288 * 16 <= got; p += 4) {
+                    bool ok = true;
+                    for (int i = 1; i < 12; ++i) {
+                        if (buf[p + 288 * i + 221] != static_cast<uint8_t>(i)) { ok = false; break; }
+                    }
+                    if (ok) {
+                        const uint8_t* q = buf.data() + p + 288;
+                        uint16_t v110 = 0;
+                        std::memcpy(&v110, q + 110, 2);
+                        if (v110 != 0x2000 || q[24] != 0x40 || q[25] != 0x40) continue;
+                        std::fprintf(stderr, "VST partarray base=%p part1: p7=%02x cc71=%02x cc74=%02x f30=%02x f71=%02x f84=%02x f91=%02x m107=%02x m109=%02x m194=%02x m195=%02x p110=%04x cache272=%04x\n",
+                                     reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(mbi.BaseAddress) + p),
+                                     q[7], q[25], q[24], q[30], q[71], q[84], q[91],
+                                     q[107], q[109], q[194], q[195], v110,
+                                     *reinterpret_cast<const uint16_t*>(q + 272));
+                    }
+                }
+            }
+        }
+    }
     float* inputs[2] = {in_left.data(), in_right.data()};
     float* outputs[2] = {left.data(), right.data()};
     effect->processReplacing(effect, inputs, outputs, n);
+    if (std::getenv("SXG_VST_ENGINE_DUMP")) {
+        static bool adone = false;
+        if (!adone) {
+            adone = true;
+            uint8_t* cplugin = reinterpret_cast<uint8_t*>(effect) - 0x20;
+            auto* wrapper = *reinterpret_cast<uint8_t**>(cplugin + 0xb0);
+            auto* engine = wrapper ? *reinterpret_cast<uint8_t**>(wrapper + 8) : nullptr;
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (engine && VirtualQuery(engine, &mbi, sizeof(mbi))) {
+                const size_t len = std::min<size_t>(mbi.RegionSize, 16u * 1024 * 1024);
+                std::vector<uint8_t> mem(len);
+                SIZE_T got = 0;
+                if (ReadProcessMemory(GetCurrentProcess(), mbi.BaseAddress, mem.data(), len, &got)) {
+                    std::ofstream out(".work/vst_engine_after.bin", std::ios::binary);
+                    out.write(reinterpret_cast<const char*>(mem.data()), static_cast<std::streamsize>(got));
+                    std::fprintf(stderr, "after engine=%p base=%p off=%zx\n", static_cast<void*>(engine), mbi.BaseAddress,
+                                 reinterpret_cast<uint8_t*>(engine) - reinterpret_cast<uint8_t*>(mbi.BaseAddress));
+                }
+            }
+        }
+    }
     pcm.resize(static_cast<size_t>(n) * 2);
     for (int i = 0; i < n; ++i) {
         const float l = std::clamp(left[static_cast<size_t>(i)], -1.0f, 1.0f);

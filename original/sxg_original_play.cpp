@@ -390,7 +390,6 @@ int run_playback(const Options& opt) {
                 for (const auto& msg : live_messages) {
                     dispatch_message(engine, msg.bytes);
                 }
-                engine.drain();
             }
         }
 
@@ -404,7 +403,6 @@ int run_playback(const Options& opt) {
             const int64_t remaining = total_frames - rendered;
             n = static_cast<int>(std::max<int64_t>(
                 1, std::min<int64_t>(opt.block_frames, remaining)));
-            bool pushed = false;
             const double block_end_seconds =
                 static_cast<double>(rendered + n) / static_cast<double>(opt.rate);
             while (event_index < smf.events.size() &&
@@ -412,10 +410,6 @@ int run_playback(const Options& opt) {
                    event_seconds[event_index] < block_end_seconds) {
                 dispatch_event(engine, smf.events[event_index]);
                 ++event_index;
-                pushed = true;
-            }
-            if (pushed) {
-                engine.drain();
             }
         } else if (live_limit_frames >= 0 &&
                    rendered + n > live_limit_frames) {

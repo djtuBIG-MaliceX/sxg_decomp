@@ -365,6 +365,15 @@ void OriginalEngine::install_runtime_overrides() {
     std::memcpy(image_ + 0x202DA, saved_if, sizeof(saved_if));
     const uint8_t restore_if[] = {0xC2, 0x04, 0x00};
     std::memcpy(image_ + 0x202F2, restore_if, sizeof(restore_if));
+    // The driver's CPU probe selects the MMX DSP path (mode 2) on modern
+    // CPUs, but that path diverges from the VST/XP x87 output for the filter
+    // envelope (notably CC74/CC75 decay).  Force the reference x87 path
+    // (mode 1) unless SXG_CPU_MODE=2 explicitly requests the MMX path.
+    const char* cpu_mode_env = std::getenv("SXG_CPU_MODE");
+    if (cpu_mode_env == nullptr || std::atoi(cpu_mode_env) != 2) {
+        const uint8_t cpu_probe[] = {0xB8, 0x05, 0x02, 0x00, 0x00, 0xC3};
+        std::memcpy(image_ + (0x1876C - kImageBase), cpu_probe, sizeof(cpu_probe));
+    }
 }
 
 int OriginalEngine::cmd(int command, uint32_t arg1, uint32_t arg2) {
@@ -465,17 +474,46 @@ void OriginalEngine::configure(const std::string& metadata_path,
     if (cmd(2) != 0) {
         throw std::runtime_error("engine init command 2 failed");
     }
+    if (std::getenv("SXG_USE_15574")) {
+        const uint32_t meta_ptr0 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(metadata_.data()));
+        const uint32_t wave_ptr0 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(wave_.data()));
+        if (cmd(30, wave_ptr0, static_cast<uint32_t>(wave_.size())) != 0) throw std::runtime_error("wave");
+        if (cmd17(0x14, meta_ptr0) != 0) throw std::runtime_error("meta");
+        cmd17(0x50, 0);
+        cmd(29, 0, 0);
+        uint32_t cfg[9] = {0, 2, 1, 1, 1, 90, 512, 0, 1};
+        std::memcpy(image_ + (0x56EEC - kImageBase), cfg, sizeof(cfg));
+        image_[0x5738C - kImageBase] = 1;
+        const uint32_t args[5] = {0, 0, 0, 0, 0};
+        call_driver(image_base_ + (0x15574 - kImageBase), args, 5);
+        cmd(24, 0, 0);
+        cmd(22, 0, 0);
+        cmd(14, 9, 0x01010001u);
+        drain();
+        return;
+    }
     const uint32_t metadata_ptr = static_cast<uint32_t>(
         reinterpret_cast<uintptr_t>(metadata_.data()));
-    if (cmd17(0x14, metadata_ptr) != 0) {
-        throw std::runtime_error("metadata load failed");
-    }
     const uint32_t wave_ptr = static_cast<uint32_t>(
         reinterpret_cast<uintptr_t>(wave_.data()));
-    if (cmd(30, wave_ptr, static_cast<uint32_t>(wave_.size())) != 0) {
-        throw std::runtime_error("wave ROM load failed");
+    if (std::getenv("SXG_WAVE_FIRST")) {
+        if (cmd(30, wave_ptr, static_cast<uint32_t>(wave_.size())) != 0) {
+            throw std::runtime_error("wave ROM load failed");
+        }
+        if (cmd17(0x14, metadata_ptr) != 0) {
+            throw std::runtime_error("metadata load failed");
+        }
+    } else {
+        if (cmd17(0x14, metadata_ptr) != 0) {
+            throw std::runtime_error("metadata load failed");
+        }
+        if (cmd(30, wave_ptr, static_cast<uint32_t>(wave_.size())) != 0) {
+            throw std::runtime_error("wave ROM load failed");
+        }
     }
     for (int sub : {0x20, 0x40, 0x50, 0x05}) {
+        if (sub == 0x20 && std::getenv("SXG_SKIP_20")) continue;
+        if (sub == 0x40 && std::getenv("SXG_LATE_RESET")) continue;
         cmd17(sub, 0);
     }
     // Normal one-time init (sub_15488) selects the default drum kit table
@@ -496,7 +534,7 @@ void OriginalEngine::configure(const std::string& metadata_path,
     // Enable the per-voice filter stage.  sub_1826A case 3 sets bit 27 in
     // engine+0x6E0F0; without this, the normal startup path skips all
     // cutoff/resonance updates, including CC74/CC71.
-    cmd(4, 3, 1);
+    if (!std::getenv("SXG_NO_FILTER")) cmd(4, 3, 1);
     // VST startup state has all three effect types armed (type 1) with the
     // default parameters initialized by sub_2069C. The driver constructor
     // leaves chorus/variation types at 0, so enabling command 14/0x1B or
@@ -512,6 +550,47 @@ void OriginalEngine::configure(const std::string& metadata_path,
     cmd(4, 5, static_cast<uint32_t>(cpu_limit));
     cmd17(0x30, static_cast<uint32_t>(polyphony));
     drain();
+    if (std::getenv("SXG_RATE_LAST")) {
+        cmd(5, static_cast<uint32_t>(rate_hz), 0);
+    }
+    if (std::getenv("SXG_NO_FEG_STEP")) {
+        const uint8_t nops[4] = {0x90,0x90,0x90,0x90};
+        std::memcpy(image_ + (0x361A3 - kImageBase), nops, 4);
+    }
+    if (const char* env = std::getenv("SXG_BIT30")) {
+        cmd(4, 2, std::atoi(env));
+    }
+    if (const char* env = std::getenv("SXG_MODE_CF")) {
+        image_[0xCF1E0 - kImageBase] = static_cast<uint8_t>(std::atoi(env));
+        std::fprintf(stderr, "mode_CF1E0=%u\n", image_[0xCF1E0 - kImageBase]);
+    }
+    if (std::getenv("SXG_LATE_RESET")) {
+        if (rate_hz != 22050) cmd(5, static_cast<uint32_t>(rate_hz), 0);
+        cmd(4, 0x398, effects_on ? 1u : 0u);
+        cmd(4, 3, 1);
+        cmd17(0x05, 0);
+        cmd17(0x20, 0);
+        cmd17(0x30, static_cast<uint32_t>(polyphony));
+        drain();
+    }
+    if (std::getenv("SXG_DUMP_PARTS")) {
+        uint32_t flags = 0;
+        const uint32_t eng_va = 0x57390;
+        uint32_t eng = 0;
+        std::memcpy(&eng, image_ + (eng_va - kImageBase), 4);
+        std::memcpy(&flags, reinterpret_cast<void*>(eng + 0x6E0F0), 4);
+        uint32_t mode=0, cpu=0, feat=0; std::memcpy(&mode, image_+(0x57238-kImageBase),4); std::memcpy(&cpu, image_+(0x57398-kImageBase),4); std::memcpy(&feat, image_+(0x5739C-kImageBase),4);
+        std::fprintf(stderr, "engine=%08x mode=%u cpu=%u feat=%u flags=%08x bit30=%d bit27=%d\n", eng, mode, cpu, feat, flags, (flags>>30)&1, (flags>>27)&1);
+        const uint32_t part_base = 0xCF260;
+        for (int ch = 0; ch < 16; ++ch) {
+            const uint8_t* part = image_ + (part_base - kImageBase) + 288 * ch;
+            uint32_t p28 = 0, p32 = 0;
+            std::memcpy(&p28, part + 28, 4); std::memcpy(&p32, part + 32, 4);
+            std::fprintf(stderr, "part%02d p7=%02x p221=%02x p254=%02x p28=%08x p32=%08x rcv44=%02x cc71=%02x cc74=%02x cc75=%02x f30=%02x f71=%02x f84=%02x f91=%02x cache272=%04x\n",
+                         ch, part[7], part[221], part[254], p28, p32, part[44], part[25], part[24], part[27], part[30], part[71], part[84], part[91],
+                         *reinterpret_cast<const uint16_t*>(part + 272));
+        }
+    }
 }
 
 void OriginalEngine::render(int16_t* pcm, int frames) {
@@ -519,13 +598,7 @@ void OriginalEngine::render(int16_t* pcm, int frames) {
         return;
     }
     std::memset(pcm, 0, static_cast<size_t>(frames) * 2 * sizeof(int16_t));
-    // An XP stereo-mix capture of the isolated chorus probe matches a
-    // 256-frame command-17(0)/command-7 cadence (side/mid and L/R
-    // correlation). The driver's drain tick affects voice/effect state, so
-    // keep this cadence even when the caller's audio block is 512.
-    constexpr int kTickFrames = 256;
     auto render_cmd7 = [&](int16_t* dst, int n) {
-        std::memset(dst, 0, static_cast<size_t>(n) * 2 * sizeof(int16_t));
         const int padded = (n + 15) & ~15;
         if (padded != n) {
             std::vector<int16_t> tmp(static_cast<size_t>(padded) * 2, 0);
@@ -540,12 +613,28 @@ void OriginalEngine::render(int16_t* pcm, int frames) {
             reinterpret_cast<uintptr_t>(dst));
         cmd(7, ptr, static_cast<uint32_t>(n));
     };
-    int pos = 0;
-    while (pos < frames) {
-        const int n = std::min(kTickFrames, frames - pos);
-        drain();
-        render_cmd7(pcm + static_cast<size_t>(pos) * 2, n);
-        pos += n;
+    size_t out_pos = 0;
+    while (out_pos < static_cast<size_t>(frames)) {
+        if (pending_pos_ >= pending_pcm_.size() / 2) {
+            // Normal DirectMusic playback feeds command 7 in fixed 432/448
+            // frame chunks from the driver's buffer schedule at unk_56F18.
+            // The schedule index starts at 1 (sub_157AD pre-increments it).
+            uint32_t tick = 0;
+            const uint32_t off = (++tick_index_ & 0x3F) * 4;
+            std::memcpy(&tick, image_ + (0x56F18 - kImageBase) + off, 4);
+            if (tick == 0) tick = 512;
+            tick = std::min<uint32_t>(tick, 4096);
+            pending_pcm_.assign(static_cast<size_t>(tick) * 2, 0);
+            drain();
+            render_cmd7(pending_pcm_.data(), static_cast<int>(tick));
+            pending_pos_ = 0;
+        }
+        const size_t avail = pending_pcm_.size() / 2 - pending_pos_;
+        const size_t take = std::min<size_t>(avail, static_cast<size_t>(frames) - out_pos);
+        std::memcpy(pcm + out_pos * 2, pending_pcm_.data() + pending_pos_ * 2,
+                    take * 2 * sizeof(int16_t));
+        pending_pos_ += take;
+        out_pos += take;
     }
 }
 }  // namespace sxg
