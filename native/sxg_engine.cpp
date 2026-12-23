@@ -3196,12 +3196,15 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
             const bool drum_max_filter =
                 drum_descriptor == nullptr || drum_descriptor[12] >= 16;
             put_u32(*voice, 72, drum_max_filter ? 0x07FF8000u : 0x07C00000u);
-            put_u32(*voice, 124, drum_max_filter ? 0x3F800000u : 0x3FC00000u);
+            // Driver dumps for drum voices show filter coefficient 0x3F600000
+            // (table47bc0[6]) and flag bit 0x4000 clear for maximal cutoff,
+            // unlike the melodic filter-type encoding.
+            put_u32(*voice, 124, drum_max_filter ? 0x3F600000u : 0x3F800000u);
             uint32_t vf = get_u32(*voice, 24);
             if (drum_max_filter) {
-                vf |= 0x4000u;
-            } else {
                 vf &= ~0x4000u;
+            } else {
+                vf |= 0x4000u;
             }
             if (drum_descriptor != nullptr && drum_descriptor[13] < 94) {
                 vf = (vf & ~3u) | 1u;
