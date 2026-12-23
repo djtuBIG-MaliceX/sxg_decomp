@@ -2509,6 +2509,7 @@ void NativeEngine::configure(const ParamTables& param_tables,
     voice_held_sustain_.fill(0);
     voice_held_sostenuto_.fill(0);
     voice_sostenuto_captured_.fill(0);
+    for (auto& slots : mono_voice_slots_) slots.fill(-1);
     voice_base_pitch_cents_.fill(0);
     voice_element_.fill(nullptr);
     voice_drum_desc_.fill(nullptr);
@@ -2584,6 +2585,7 @@ void NativeEngine::reset_voices() {
     voice_held_sustain_.fill(0);
     voice_held_sostenuto_.fill(0);
     voice_sostenuto_captured_.fill(0);
+    for (auto& slots : mono_voice_slots_) slots.fill(-1);
     voice_base_pitch_cents_.fill(0);
     voice_element_.fill(nullptr);
     voice_drum_desc_.fill(nullptr);
@@ -2791,6 +2793,7 @@ void NativeEngine::all_notes_off_part(int channel) {
     mono_note_count_[static_cast<size_t>(channel)] = 0;
     part_last_note_[static_cast<size_t>(channel)] = -1;
     part_last_velocity_[static_cast<size_t>(channel)] = 0;
+    mono_voice_slots_[static_cast<size_t>(channel)].fill(-1);
     const PartState& p = parts_[static_cast<size_t>(channel)];
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] != channel ||
@@ -2823,6 +2826,7 @@ void NativeEngine::all_sound_off_part(int channel) {
     mono_note_count_[static_cast<size_t>(channel)] = 0;
     part_last_note_[static_cast<size_t>(channel)] = -1;
     part_last_velocity_[static_cast<size_t>(channel)] = 0;
+    mono_voice_slots_[static_cast<size_t>(channel)].fill(-1);
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] == channel) {
             deactivate_index(i);
@@ -2848,6 +2852,7 @@ void NativeEngine::reset_all_parts() {
         map.fill(DrumSetupOverride{});
     }
     part_last_note_.fill(-1);
+    for (auto& slots : mono_voice_slots_) slots.fill(-1);
 }
 
 void NativeEngine::reset_controllers() {
@@ -3740,13 +3745,30 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
     }
 
     const uint32_t note_instance = next_note_instance_++;
+    int mono_spawn_index = 0;
     auto spawn_voice = [&](const uint8_t* elem, const SampleRecord* rec) -> bool {
         int voice_index = -1;
-        for (int i = 0; i < polyphony_; ++i) {
-            const uint32_t mask = params_.active_mask[static_cast<size_t>(i >> 5)];
-            if ((mask & (1u << (i & 31))) == 0) {
-                voice_index = i;
-                break;
+        const bool mono_mode = !is_drum && part.mono_poly == 0;
+        if (mono_mode && mono_spawn_index < 4) {
+            const int preferred =
+                mono_voice_slots_[static_cast<size_t>(channel)][static_cast<size_t>(mono_spawn_index)];
+            if (preferred >= 0 && preferred < polyphony_) {
+                voice_index = preferred;
+                if ((params_.active_mask[static_cast<size_t>(voice_index >> 5)] &
+                     (1u << (voice_index & 31))) != 0) {
+                    steal_voice(params_, voice_index);
+                    voice_note_[static_cast<size_t>(voice_index)] = -1;
+                    voice_channel_[static_cast<size_t>(voice_index)] = -1;
+                }
+            }
+        }
+        if (voice_index < 0) {
+            for (int i = 0; i < polyphony_; ++i) {
+                const uint32_t mask = params_.active_mask[static_cast<size_t>(i >> 5)];
+                if ((mask & (1u << (i & 31))) == 0) {
+                    voice_index = i;
+                    break;
+                }
             }
         }
         if (voice_index < 0) {
@@ -3776,6 +3798,11 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         if (voice == nullptr) {
             return false;
         }
+        if (mono_mode && mono_spawn_index < 4) {
+            mono_voice_slots_[static_cast<size_t>(channel)][static_cast<size_t>(mono_spawn_index)] =
+                static_cast<int8_t>(voice_index);
+        }
+        ++mono_spawn_index;
         init_note_template(*voice, envelope_rate_scale(params_.rate_hz), elem, note, part, velocity, *params_.tables);
         if (!is_drum && elem != nullptr) {
             filter_eg_[static_cast<size_t>(voice_index)] =
