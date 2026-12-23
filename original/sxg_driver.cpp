@@ -478,6 +478,9 @@ void OriginalEngine::configure(const std::string& metadata_path,
     for (int sub : {0x20, 0x40, 0x50, 0x05}) {
         cmd17(sub, 0);
     }
+    // Normal one-time init (sub_15488) selects the default drum kit table
+    // after loading metadata and sending command 17/0x50.
+    cmd(29, 0, 0);
     // Match the normal user-mode API open sequence (recMessage message 0):
     // command 24 marks the stream active, and command 22 disables the
     // dynamic CPU-load limiter (dword_573A0). Without command 22 the engine
@@ -516,23 +519,33 @@ void OriginalEngine::render(int16_t* pcm, int frames) {
         return;
     }
     std::memset(pcm, 0, static_cast<size_t>(frames) * 2 * sizeof(int16_t));
-    // The normal API drains/updates the engine before each command-7 render.
-    // Without this per-block command-17(0), work-item state transitions that
-    // apply NRPN-derived decay/release values are never ticked.
-    drain();
-    const int padded = (frames + 15) & ~15;
-    if (padded != frames) {
-        std::vector<int16_t> tmp(static_cast<size_t>(padded) * 2, 0);
-        const uint32_t tmp_ptr = static_cast<uint32_t>(
-            reinterpret_cast<uintptr_t>(tmp.data()));
-        cmd(7, tmp_ptr, static_cast<uint32_t>(padded));
-        std::memcpy(pcm, tmp.data(),
-                    static_cast<size_t>(frames) * 2 * sizeof(int16_t));
-        return;
+    // An XP stereo-mix capture of the isolated chorus probe matches a
+    // 256-frame command-17(0)/command-7 cadence (side/mid and L/R
+    // correlation). The driver's drain tick affects voice/effect state, so
+    // keep this cadence even when the caller's audio block is 512.
+    constexpr int kTickFrames = 256;
+    auto render_cmd7 = [&](int16_t* dst, int n) {
+        std::memset(dst, 0, static_cast<size_t>(n) * 2 * sizeof(int16_t));
+        const int padded = (n + 15) & ~15;
+        if (padded != n) {
+            std::vector<int16_t> tmp(static_cast<size_t>(padded) * 2, 0);
+            const uint32_t tmp_ptr = static_cast<uint32_t>(
+                reinterpret_cast<uintptr_t>(tmp.data()));
+            cmd(7, tmp_ptr, static_cast<uint32_t>(padded));
+            std::memcpy(dst, tmp.data(),
+                        static_cast<size_t>(n) * 2 * sizeof(int16_t));
+            return;
+        }
+        const uint32_t ptr = static_cast<uint32_t>(
+            reinterpret_cast<uintptr_t>(dst));
+        cmd(7, ptr, static_cast<uint32_t>(n));
+    };
+    int pos = 0;
+    while (pos < frames) {
+        const int n = std::min(kTickFrames, frames - pos);
+        drain();
+        render_cmd7(pcm + static_cast<size_t>(pos) * 2, n);
+        pos += n;
     }
-    const uint32_t ptr = static_cast<uint32_t>(
-        reinterpret_cast<uintptr_t>(pcm));
-    cmd(7, ptr, static_cast<uint32_t>(frames));
 }
-
 }  // namespace sxg

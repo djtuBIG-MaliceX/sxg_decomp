@@ -456,6 +456,31 @@ VST's mid/side balance much more closely. This is a driver-faithful change:
 the WDM driver's own CPU selection is no longer overridden, while VST remains
 an oracle for cases where its wrapper may initialize effects differently.
 
+### Original-player render tick (verified against XP capture)
+
+The driver's command-17(0) drain tick updates voice and effect-processing
+state, so the effective tick size affects chorus level/width. The player
+originally drained once per 512-frame render block, giving isolated chorus
+probe (CC91=0, CC93=127, CC94=0) side/mid `0.4066` and L/R correlation
+`0.716`. An XP PC Stereo Mix capture of the same probe
+(`F:/WinFast WorkArea/c127-xp.wav`) measured side/mid `0.601` and L/R
+correlation `0.4685`.
+
+`OriginalEngine::render` now keeps the caller's `--block` size (default 512)
+but executes command-17(0) and command-7 in 256-frame internal ticks. The
+resulting output matches the XP capture closely:
+
+| Metric | XP capture | Old 512 tick | New 256 tick |
+|---|---:|---:|---:|
+| Side/mid ratio | 0.6010 | 0.4066 | 0.6017 |
+| L/R correlation | 0.4685 | 0.7160 | 0.4683 |
+| Best aligned correlation | 1.0 | 0.9343 | 0.9848 |
+
+Best alignment is at a 222-sample offset; the XP capture is a stereo-mix
+loopback with slightly different record gain, so compare ratios/waveforms
+rather than absolute RMS. `cmd(29, 0, 0)` (default drum kit table selection)
+is also now sent during initialization, matching `sub_15488`.
+
 Examples:
 
 ```bash

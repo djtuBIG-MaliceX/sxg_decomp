@@ -124,6 +124,13 @@ refactoring, and check them whenever original playback diverges from VST:
   mix/effect kernels and produces chorus differences. The Python/Unicorn
   reference intentionally forces mode 1 and is not the authority for MMX-host
   WDM playback.
+- Render/drain cadence: keep the original player's internal 256-frame
+  command-17(0)/command-7 tick (even with a 512-frame audio block). The drain
+  tick changes voice/effect state; XP stereo-mix capture of the c127 chorus
+  probe matches the 256-frame cadence (side/mid and L/R correlation), while a
+  single 512-frame tick produces weaker/narrower chorus.
+- Normal one-time init includes `cmd(29, 0, 0)` after metadata/wave loading
+  (default drum kit table, from `sub_15488`).
 - Do not assume VST wrapper fields map directly to native engine state. Follow
   the driver's command/dispatcher semantics recorded in `docs/03-ioctl-config.md`.
 

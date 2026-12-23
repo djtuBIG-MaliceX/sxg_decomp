@@ -85,9 +85,16 @@ This section supersedes older status cells below where they conflict.
   driver's real CPU probe and selects mode 2 (MMX mix/effect kernels) on this
   host, matching normal XP playback. Mode 1 had made chorus output much
   narrower/weaker than VST. Isolated chorus probes and
-  `JazzJackrabbit_CDDeckstar_XG.mid` now match VST mid/side balance closely;
-  an XP recording should be used to resolve any remaining VST-vs-WDM
-  initialization differences.
+  `JazzJackrabbit_CDDeckstar_XG.mid` now match VST mid/side balance closely.
+- **Original-player render tick parity (XP capture)**: `OriginalEngine::render`
+  now runs command-17(0)/command-7 in 256-frame internal ticks while preserving
+  the caller's 512-frame `--block` size. The driver's drain tick affects
+  voice/effect state; against an XP PC Stereo Mix recording of the isolated
+  CC93=127/CC91=0/CC94=0 probe, side/mid moved from `0.4066` to `0.6017`
+  (XP `0.6010`), L/R correlation from `0.7160` to `0.4683` (XP `0.4685`), and
+  best aligned correlation from `0.9343` to `0.9848` (222-sample offset).
+  Also sends `cmd(29, 0, 0)` to select the default drum kit table as in
+  `sub_15488`.
 - **VST reference entrypoint / event queue**: `S-YXG50.dll` export `main`
   (`0x10003610`) returns the embedded `AEffect`; `sxg_vst_play` (32-bit)
   exercises it offline, keeping short MIDI + SysEx events in chronological
