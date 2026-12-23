@@ -41,6 +41,11 @@ void deactivate_voice(VoiceParamEngine& engine, int voice_index);
 void remove_spare_voice(VoiceParamEngine& engine, int pool_index);
 void steal_voice(VoiceParamEngine& engine, int voice_index);
 int select_steal_candidate(const VoiceParamEngine& engine, int limit = 512);
+int select_steal_candidate_reserved(
+    const VoiceParamEngine& engine, int limit,
+    const std::array<int8_t, 512>& voice_channel,
+    const std::array<int, 16>& part_counts,
+    const std::array<int, 16>& part_reserve);
 int release_voice(VoiceParamEngine& engine, int value);
 
 // Applies sub_16DE4(encoded, value). `voice_start` is invoked for the

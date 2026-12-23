@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
+#include <cstdlib>
 
 namespace sxg {
 
@@ -66,6 +68,19 @@ constexpr uint8_t kPanRightTable[128] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
+// byte_4F498: pan compensation added to chorus/variation send values
+// (sub_36F41) before they are stored as voice attenuation offsets.
+constexpr uint8_t kSendPanOffset[128] = {
+    0, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3,
+    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 6, 6, 6, 6, 6,
+    6, 7, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 9, 9, 9,
+    9, 9, 9, 12, 12, 12, 12, 12, 12, 12, 12, 14, 16, 16, 16, 16,
+    16, 16, 16, 16, 14, 12, 12, 12, 12, 12, 12, 12, 12, 9, 9, 9,
+    9, 9, 9, 8, 8, 8, 8, 8, 8, 8, 7, 7, 7, 7, 7, 6,
+    6, 6, 6, 6, 6, 5, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3,
+    3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 0,
+};
+
 constexpr uint8_t kElementPanOffset[15] = {
     0, 10, 19, 28, 37, 46, 55, 64, 73, 82, 91, 100, 109, 118, 127
 };
@@ -166,21 +181,235 @@ int sound_36393(int value, int sound85) {
     return (75 * (v - (q & 0xFF))) >> 1;
 }
 
-int melodic_pitch_eg_cents(const uint8_t* elem, const PartState& p,
+// byte_511E0 (CC72 release-time curve from sxgxgwdm.sys .rdata).
+constexpr uint8_t kReleaseCurve[96] = {
+    46, 46, 45, 44, 44, 43, 42, 41, 41, 41, 40, 39, 38, 37, 36, 35,
+    34, 34, 33, 33, 33, 32, 32, 31, 31, 30, 30, 29, 29, 28, 28, 27,
+    27, 26, 26, 25, 25, 25, 24, 24, 23, 23, 22, 22, 21, 21, 20, 20,
+    20, 19, 18, 18, 17, 17, 17, 16, 16, 15, 14, 14, 14, 13, 13, 12,
+    12, 11, 11, 10, 10, 9, 9, 9, 8, 8, 7, 7, 6, 6, 5, 5,
+    4, 4, 3, 3, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+};
+
+// sub_35F74 / sub_35ED7: filter velocity and key scaling offsets.
+int filter_velocity_offset(const uint8_t* elem, const PartState& p, int velocity) {
+    const uint8_t* curve =
+        static_cast<int8_t>(elem[5]) < 0 ? kFilterCurveB : kFilterCurveA;
+    const int sensitivity = static_cast<int>(elem[42]) - 64;
+    int v6 = 0;
+    if (sensitivity != 0) {
+        if (p.soft_pedal != 0 && sensitivity >= 0) {
+            int v3 = velocity - 32;
+            if (v3 <= 0) v3 = 1;
+            v6 = 36 * sensitivity * (128 - curve[v3]);
+        } else if (sensitivity < 0) {
+            v6 = -36 * sensitivity * curve[velocity & 0x7F];
+        } else {
+            v6 = 36 * sensitivity * (128 - curve[velocity & 0x7F]);
+        }
+    }
+    return (v6 >> 7) & 0xFF;
+}
+
+int filter_key_offset(const uint8_t* elem, int note) {
+    const int delta = static_cast<int>(elem[44]) - 64;
+    if (delta == 0) return 0;
+    const int value = 16 * delta * (note - static_cast<int>(elem[45]));
+    // sub_361D5 stores the low byte into work-item +91; sub_35F12 then
+    // adds it through a signed char, so negative offsets stay negative.
+    return static_cast<int8_t>((value >> 8) & 0xFF);
+}
+
+int filter_velocity_scale(const uint8_t* elem, int velocity) {
+    const int delta = static_cast<int>(elem[43]) - 64;
+    if (delta == 0) return 0;
+    const int v = 16 * delta;
+    const int value = v < 0 ? -(v * (128 - velocity)) : v * velocity;
+    // sub_35ED7 returns BYTE1(v7) as a signed char.
+    return static_cast<int8_t>((value >> 8) & 0xFF);
+}
+
+// sub_35F12: filter EG rate from element level byte and part time.
+int filter_eg_rate(const uint8_t* elem, const FilterEgState& state,
+                   int level_byte, int part_time) {
+    int a1 = static_cast<int8_t>(level_byte);
+    if (part_time != 64) {
+        const int v3 = kResonanceClamp[part_time & 0x7F];
+        const bool keep = part_time <= 64 ? (a1 >= v3) : (a1 <= v3);
+        if (!keep) a1 = v3;
+    }
+    if (a1 >= 63) return static_cast<int16_t>(0x8000);
+    // sub_35F12 keeps v4/v5 in char temporaries (8-bit signed wrap).  A
+    // negative key offset for notes below the split point must not become
+    // an unsigned 254 and force the rate to the instant 0x8000 entry.
+    int8_t v4 = static_cast<int8_t>(
+        static_cast<uint8_t>(state.key_scale) +
+        static_cast<uint8_t>(static_cast<int8_t>(level_byte)));
+    if (v4 < 0) v4 = 0;
+    int v5;
+    if (v4 < 63) {
+        int8_t tmp = static_cast<int8_t>(
+            static_cast<uint8_t>(state.vel_scale) + v4);
+        if (tmp < 0) tmp = 0;
+        v5 = tmp > 62 ? 62 : tmp;
+    } else {
+        v5 = 63;
+    }
+    return static_cast<int16_t>(kFilterTime[v5]);
+}
+
+// sub_35FE9: filter EG target level from element level byte.
+int16_t filter_eg_target(const FilterEgState& state, int level_byte) {
+    const int v = 2 * level_byte - 128;
+    const int value = (v - ((v * static_cast<int>(state.vel_curve)) >> 8)) << 6;
+    return static_cast<int16_t>(value);
+}
+
+void filter_eg_set_target(FilterEgState& s, int level_byte) {
+    const int16_t target = filter_eg_target(s, level_byte);
+    const bool rising = s.level <= target;
+    s.target = target;
+    if (!rising && s.rate != static_cast<int16_t>(0x8000)) {
+        s.rate = static_cast<int16_t>(-s.rate);
+    }
+}
+
+FilterEgState make_filter_eg(const uint8_t* elem, const PartState& p,
+                             int note, int velocity) {
+    FilterEgState s;
+    if (elem == nullptr) return s;
+    s.elem = elem;
+    s.note = static_cast<uint8_t>(note);
+    s.velocity = static_cast<uint8_t>(velocity);
+    s.vel_curve = filter_velocity_offset(elem, p, velocity);
+    s.key_scale = filter_key_offset(elem, note);
+    s.vel_scale = filter_velocity_scale(elem, velocity);
+    int attack = static_cast<int>(p.attack_time);
+    if (attack < 64 && elem[51] < elem[50]) attack = 64;
+    s.rate = filter_eg_rate(elem, s, elem[46], attack);
+    if (s.rate == static_cast<int16_t>(0x8000)) {
+        s.target = filter_eg_target(s, elem[51]);
+        s.level = s.target;
+    } else {
+        s.level = filter_eg_target(s, elem[50]);
+        filter_eg_set_target(s, elem[51]);
+    }
+    s.stage = 0;
+    s.initialized = true;
+    return s;
+}
+
+void filter_eg_transition(FilterEgState& s, const PartState& p) {
+    const uint8_t* elem = s.elem;
+    if (elem == nullptr) return;
+    s.level = s.target;
+    const int old = s.stage;
+    s.stage = static_cast<uint8_t>(old + 1);
+    if (old != 0) {
+        if (old - 1 != 0) return;
+    } else {
+        if (elem[51] != elem[52]) {
+            s.rate = filter_eg_rate(elem, s, elem[47], 64);
+            filter_eg_set_target(s, elem[52]);
+            return;
+        }
+        s.stage = 2;
+    }
+    if (elem[52] == elem[53]) {
+        s.stage = 3;
+        return;
+    }
+    s.rate = filter_eg_rate(elem, s, elem[48], p.decay_time);
+    filter_eg_set_target(s, elem[53]);
+}
+
+void filter_eg_advance(FilterEgState& s, const PartState& p) {
+    if (!s.initialized || s.elem == nullptr) return;
+    if (s.stage == 3 || s.stage == 5) return;
+    bool transition = false;
+    if (s.rate == static_cast<int16_t>(0x8000)) {
+        transition = true;
+    } else {
+        const int value = static_cast<int>(s.level) + static_cast<int>(s.rate);
+        s.level = static_cast<int16_t>(value);
+        if (s.rate < 0 ? s.level <= s.target : s.level >= s.target) {
+            transition = true;
+        }
+    }
+    if (transition) filter_eg_transition(s, p);
+}
+
+void filter_eg_release(FilterEgState& s, const PartState& p) {
+    if (!s.initialized || s.elem == nullptr) return;
+    const uint8_t* elem = s.elem;
+    if (elem[53] == elem[54] && s.stage == 3) {
+        s.stage = 5;
+        return;
+    }
+    s.stage = 4;
+    s.rate = filter_eg_rate(elem, s, elem[49], p.release_time);
+    filter_eg_set_target(s, elem[54]);
+}
+
+// sub_36411: pitch EG rate from element level byte and part time.
+int pitch_eg_rate(const uint8_t* elem, const PitchEgState& state,
+                  int level_byte, int part_time) {
+    int8_t v3 = static_cast<int8_t>(
+        static_cast<int8_t>(level_byte) +
+        static_cast<int8_t>(static_cast<int8_t>(64 - part_time) >> 2));
+    if (v3 < 0) v3 = 0;
+    if (v3 > 63) v3 = 63;
+    int8_t v4 = static_cast<int8_t>(
+        static_cast<uint8_t>(state.key_scale) + v3);
+    if (v4 < 0) v4 = 0;
+    int v5;
+    if (v4 < 63) {
+        int8_t v5s = static_cast<int8_t>(
+            static_cast<uint8_t>(state.vel_scale) + v4);
+        if (v5s < 0) v5s = 0;
+        v5 = v5s > 62 ? 62 : v5s;
+    } else {
+        v5 = 63;
+    }
+    return static_cast<int16_t>(kPitchEgTable[v5]);
+}
+
+int pitch_eg_value(const PitchEgState& s, int level_byte) {
+    const int delta = level_byte - 64;
+    return delta != 0 ? pitch_eg_curve(s.elem, s.vel_curve, delta) : 0;
+}
+
+void pitch_eg_set_target(PitchEgState& s, int level_byte) {
+    const int target = pitch_eg_value(s, level_byte);
+    const bool rising = s.level <= target;
+    s.target = static_cast<int16_t>(target);
+    if (!rising && s.rate != static_cast<int16_t>(0x8000)) {
+        s.rate = static_cast<int16_t>(-s.rate);
+    }
+}
+
+PitchEgState make_pitch_eg(const uint8_t* elem, const PartState& p,
                            int note, int velocity) {
-    if (elem == nullptr) return 0;
+    PitchEgState s;
+    if (elem == nullptr) return s;
+    s.elem = elem;
+    s.note = static_cast<uint8_t>(note);
+    s.velocity = static_cast<uint8_t>(velocity);
     const int v8 = static_cast<int>(elem[20]) - 64;
     int sound83 = 0;
     if (v8 != 0) {
         const int a2 = 16 * v8 * (note - static_cast<int>(elem[21]));
-        sound83 = (a2 >> 8) & 0xFF;
+        // sub_3666C stores the low byte of a2>>8 into work-item +83;
+        // sub_36411 adds it through a signed char.
+        sound83 = static_cast<int8_t>((a2 >> 8) & 0xFF);
     }
     const int v19 = static_cast<int>(elem[19]) - 64;
     int sound84 = 0;
     if (v19 != 0) {
         const int v6 = 16 * v19;
         const int v7 = v6 < 0 ? -(v6 * (128 - velocity)) : v6 * velocity;
-        sound84 = (v7 >> 8) & 0xFF;
+        // sub_363D5 returns BYTE1(v7) as a signed char.
+        sound84 = static_cast<int8_t>((v7 >> 8) & 0xFF);
     }
     const int v18 = static_cast<int>(elem[18]) - 64;
     int sound85 = 0;
@@ -189,49 +418,105 @@ int melodic_pitch_eg_cents(const uint8_t* elem, const PartState& p,
                                 : 36 * v18 * (128 - velocity);
         sound85 = (v6 >> 7) & 0xFF;
     }
-    int v26 = elem[22];
-    const int part_attack = static_cast<int>(p.attack_time) - 64;
-    if (part_attack > 0) {
-        const int lim = kAttackCurve[part_attack < 64 ? part_attack : 63];
-        if (lim < v26) v26 = lim;
+    s.key_scale = sound83;
+    s.vel_scale = sound84;
+    s.vel_curve = sound85;
+
+    int attack = elem[22];
+    const int peg_attack_off = static_cast<int>(p.xg_raw[0x6A]) - 64;
+    if (peg_attack_off > 0) {
+        const int lim = kAttackCurve[peg_attack_off < 64 ? peg_attack_off : 63];
+        if (lim < attack) attack = lim;
     } else {
-        v26 -= part_attack >> 1;
-        if (v26 > 63) v26 = 63;
+        attack -= peg_attack_off >> 1;
+        if (attack > 63) attack = 63;
     }
-    int v3 = v26 + ((64 - static_cast<int>(p.attack_time)) >> 2);
-    if (v3 < 0) v3 = 0;
-    if (v3 > 63) v3 = 63;
-    int v4 = sound83 + v3;
-    if (v4 < 0) v4 = 0;
-    int v5;
-    if (v4 < 63) {
-        v5 = sound84 + v4;
-        if (v5 > 62) v5 = 62;
+    s.rate = pitch_eg_rate(elem, s, attack, p.attack_time);
+    if (s.rate == static_cast<int16_t>(0x8000)) {
+        s.target = static_cast<int16_t>(pitch_eg_value(s, elem[27]));
+        s.level = s.target;
     } else {
-        v5 = 63;
+        int level = pitch_eg_value(s, elem[26]);
+        if (p.xg_raw[0x69] != 64) {
+            level += sound_36393(static_cast<int>(p.xg_raw[0x69]) - 64,
+                                 s.vel_curve);
+        }
+        s.level = static_cast<int16_t>(level);
+        pitch_eg_set_target(s, elem[27]);
     }
-    int sound64 = kPitchEgTable[v5];
-    int sound60 = 0;
-    if (sound64 == 0x8000) {
-        const int d = static_cast<int>(elem[27]) - 64;
-        sound60 = d != 0 ? pitch_eg_curve(elem, sound85, d) : 0;
-        return sound60 >> 2;
+    s.stage = 0;
+    s.initialized = true;
+    return s;
+}
+
+void pitch_eg_transition(PitchEgState& s, const PartState& p) {
+    const uint8_t* elem = s.elem;
+    if (elem == nullptr) return;
+    const int old = s.stage;
+    s.level = s.target;
+    s.stage = static_cast<uint8_t>(old + 1);
+    if (old != 0) {
+        if (old - 1 != 0) return;
+    } else {
+        if (elem[27] != elem[28]) {
+            s.rate = pitch_eg_rate(elem, s, elem[23], 64);
+            pitch_eg_set_target(s, elem[28]);
+            return;
+        }
+        s.stage = 2;
     }
-    const int d26 = static_cast<int>(elem[26]) - 64;
-    sound60 = d26 != 0 ? pitch_eg_curve(elem, sound85, d26) : 0;
-    // part[98] modulation offset (default 64 -> zero); not yet exposed in XG
-    // part state.
-    const int d27 = static_cast<int>(elem[27]) - 64;
-    const int sound62 = d27 != 0 ? pitch_eg_curve(elem, sound85, d27) : 0;
-    if (sound60 > sound62) {
-        sound64 = -sound64;
+    if (elem[28] == elem[29]) {
+        s.stage = 3;
+        return;
     }
-    sound60 += sound64;
-    if ((sound64 < 0 && sound60 <= sound62) ||
-        (sound64 >= 0 && sound60 >= sound62)) {
-        sound60 = sound62;
+    s.rate = pitch_eg_rate(elem, s, elem[24], p.decay_time);
+    pitch_eg_set_target(s, elem[29]);
+}
+
+void pitch_eg_advance(PitchEgState& s, const PartState& p) {
+    if (!s.initialized || s.elem == nullptr) return;
+    if (s.stage == 3 || s.stage == 5) return;
+    bool transition = false;
+    if (s.rate == static_cast<int16_t>(0x8000)) {
+        transition = true;
+    } else {
+        const int value = static_cast<int>(s.level) + static_cast<int>(s.rate);
+        s.level = static_cast<int16_t>(value);
+        if (s.rate < 0 ? s.level <= s.target : s.level >= s.target) {
+            transition = true;
+        }
     }
-    return sound60 >> 2;
+    if (transition) pitch_eg_transition(s, p);
+}
+
+void pitch_eg_release(PitchEgState& s, const PartState& p) {
+    if (!s.initialized || s.elem == nullptr) return;
+    const uint8_t* elem = s.elem;
+    if (elem[29] == elem[30] && s.stage == 3 && p.xg_raw[0x6B] == 64) {
+        s.stage = 5;
+        return;
+    }
+    s.stage = 4;
+    int v12 = elem[25];
+    const int rel_off = static_cast<int>(p.xg_raw[0x6C]) - 64;
+    if (rel_off > 0) {
+        const int lim = kReleaseCurve[rel_off < 95 ? rel_off : 95];
+        if (v12 > lim) v12 = lim;
+    } else {
+        v12 -= rel_off >> 1;
+        if (v12 > 63) v12 = 63;
+    }
+    s.rate = pitch_eg_rate(elem, s, v12, p.release_time);
+    int target = pitch_eg_value(s, elem[30]);
+    if (p.xg_raw[0x6B] != 64) {
+        target += sound_36393(static_cast<int>(p.xg_raw[0x6B]) - 64,
+                              s.vel_curve);
+    }
+    const bool rising = s.level <= target;
+    s.target = static_cast<int16_t>(target);
+    if (!rising && s.rate != static_cast<int16_t>(0x8000)) {
+        s.rate = static_cast<int16_t>(-s.rate);
+    }
 }
 
 int melodic_sound117(const PreVoiceInfo& info, const uint8_t* elem, int note) {
@@ -271,7 +556,9 @@ int part_aftertouch_filter_units(const PartState& p, int note);
 
 MelodicFilter compute_melodic_filter(const uint8_t* elem, const PartState& p,
                                      int note, int velocity,
-                                     const ParamTables& tables) {
+                                     const ParamTables& tables,
+                                     int filter_eg_offset = 0,
+                                     bool has_filter_eg = false) {
     MelodicFilter result;
     if (elem == nullptr) {
         return result;
@@ -356,7 +643,8 @@ MelodicFilter compute_melodic_filter(const uint8_t* elem, const PartState& p,
     }
 
     const int part_cutoff = 16 * (static_cast<int>(p.brightness) - 64);
-    int cutoff = part_cutoff + part_aftertouch_filter_units(p, note) + sound26 + sound28;
+    const int dynamic_offset = has_filter_eg ? filter_eg_offset : sound28;
+    int cutoff = part_cutoff + part_aftertouch_filter_units(p, note) + sound26 + dynamic_offset;
     if (cutoff <= 2048) cutoff = 1;
     if (cutoff > 4095) cutoff = 4095;
     const int word_cutoff = cutoff & 0x7FF;
@@ -525,15 +813,6 @@ constexpr uint32_t kEnvRateTable[128] = {
     1015808u, 1015808u, 1015808u, 1015808u, 1015808u, 1015808u, 1015808u, 1015808u,
 };
 
-// byte_511E0 (CC72 release-time curve from sxgxgwdm.sys .rdata).
-constexpr uint8_t kReleaseCurve[96] = {
-    46, 46, 45, 44, 44, 43, 42, 41, 41, 41, 40, 39, 38, 37, 36, 35,
-    34, 34, 33, 33, 33, 32, 32, 31, 31, 30, 30, 29, 29, 28, 28, 27,
-    27, 26, 26, 25, 25, 25, 24, 24, 23, 23, 22, 22, 21, 21, 20, 20,
-    20, 19, 18, 18, 17, 17, 17, 16, 16, 15, 14, 14, 14, 13, 13, 12,
-    12, 11, 11, 10, 10, 9, 9, 9, 8, 8, 7, 7, 6, 6, 5, 5,
-    4, 4, 3, 3, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-};
 
 constexpr uint32_t kTable480D0[4] = {0, 0, 0x07FFFFFFu, 0x07FFFFFFu};
 constexpr uint32_t kTable480F0[4] = {0, 0x03FFFFFFu, 0xFBFFFFFFu, 0xF8000000u};
@@ -596,7 +875,7 @@ void init_note_template(VoiceParamState& v, uint32_t rate_scale,
                         int velocity, const ParamTables& tables) {
     v.bytes.fill(0);
     const struct { int off; uint32_t value; } fields[] = {
-        {24, 0xC00C00C2u}, {60, 0x000073B0u}, {64, 0x03FF0000u},
+        {24, 0x000C00C2u}, {60, 0x000073B0u}, {64, 0x03FF0000u},
         {68, 0x07C00000u}, {72, 0x07C00000u}, {76, 0x00000120u},
         {80, 0x00000040u}, {84, 0x00000040u}, {104, 0x000000D8u},
         {112, 0x000007F8u}, {116, 0x000007F8u}, {120, 0x000007FFu},
@@ -862,32 +1141,33 @@ void NativeEngine::reset_effect_dsp() {
         var_22518_.delay = variation_delay_.data();
     }
 
-    // Generic default coefficient sets for the ported chorus kernels. These
-    // keep the kernels stable and audible until XG edit parameters refine them.
+    // Default driver chorus coefficient state captured from the original
+    // startup configuration at 44.1 kHz (sub_2069C + sub_1A2FD/sub_1A59A).
+    // These are the actual driver globals, not generic filter values.
     auto init_chorus_common = [](auto& s) {
-        s.cbce0 = 0.7f; s.cbcdc = 0.0f; s.cbce4 = 0.0f;
-        s.cbce8 = 0.7f; s.cbcec = 0.7f; s.cbcf0 = 0.0f;
-        s.cbcac = 0.7f; s.cbca8 = 0.0f; s.cbcb0 = 0.0f;
-        s.cbcb4 = 0.7f; s.cbcb8 = 0.7f; s.cbcbc = 0.0f;
-        s.cbbdc = 0.0001f;
-        s.cbc20 = 800.0f;
-        s.cbc4c = 0.5f;
-        s.cbc58 = 800.0f;
-        s.cbcf4 = 0.5f; s.cbd38 = 0.5f;
-        s.cbcc0 = 0.3f; s.cbcf8 = 0.5f; s.cbd5c = 0.5f;
-        s.cc068 = 1.0f; s.cbd18 = 1.0f; s.cbd14 = 0.0f;
-        s.cbedc = 0; s.cbee0 = 1; s.cbef0 = 0; s.cbef4 = 1;
-        s.cbf24 = 0; s.cbf10 = 1;
+        s.cbce0 = 1.4140625f; s.cbcdc = -1.2890625f; s.cbce4 = 0.91015625f;
+        s.cbce8 = -0.4296875f; s.cbcec = 1.0f; s.cbcf0 = 0.4296875f;
+        s.cbcac = 1.4140625f; s.cbca8 = -1.2890625f; s.cbcb0 = 0.91015625f;
+        s.cbcb4 = -0.4296875f; s.cbcb8 = 1.0f; s.cbcbc = 0.4296875f;
+        s.cbc20 = 324.0f; s.cbc4c = 1.0f; s.cbc58 = 324.0f;
+        s.cbcf4 = 0.1484375f; s.cbd38 = 0.984375f;
+        s.cbcc0 = 0.1484375f; s.cbcf8 = 1.0f; s.cbd5c = 0.984375f;
+        s.cbd18 = 0.96875f; s.cbd14 = 0.03125f;
+        s.cbbdc = 0.00006103515625f;
+        s.cc068 = 1.0f;
+        s.cbedc = 566; s.cbee0 = 567; s.cbef0 = 566; s.cbef4 = 567;
+        s.cbf24 = 0; s.cbf10 = 0;
     };
     init_chorus_common(chorus_21e4c_);
     init_chorus_common(chorus_21af4_);
-    chorus_21af4_.cbc88 = 0.75f;
-    chorus_21af4_.cbc94 = 800.0f;
-    chorus_21af4_.cbd60 = 0.5f;
-    chorus_21af4_.cbf04 = 0;
-    chorus_21af4_.cbf08 = 1;
-    chorus_21af4_.cbf1c = 0;
-    chorus_21af4_.cbf20 = 1;
+    chorus_21af4_.cbc88 = 0.0f;
+    chorus_21af4_.cbc94 = 324.0f;
+    chorus_21af4_.cbd60 = 0.0f;
+    chorus_21af4_.cbd3c = 0.0f;
+    chorus_21af4_.cbf04 = 630;
+    chorus_21af4_.cbf08 = 631;
+    chorus_21af4_.cbf1c = 630;
+    chorus_21af4_.cbf20 = 631;
 
     // Default delay/echo coefficient set for variation type 0x05/0x06.
     var_23308_.cbd94 = 0.0001f;
@@ -923,15 +1203,18 @@ void NativeEngine::reset_xg_effects() {
         e.part = 127;
         e.control_depth = {{0, 0, 0, 0, 0}};
     }
-    // S-YXG50 startup state observed in sub_2069C: reverb HALL1, chorus and
-    // variation types off; the effects engine is then enabled by config.
+    // Normal startup arms all three effect type bytes to 1 (HALL1 / CHORUS1
+    // / variation type 1), matching command 14/9 0x01010001 in normal driver
+    // initialization. Enables are applied by update_effect_config().
     xg_effects_[0].type_msb = 1;
     xg_effects_[0].type_lsb = 0;
     xg_effects_[0].active = true;
-    xg_effects_[1].type_msb = 0;
-    xg_effects_[1].active = false;
-    xg_effects_[2].type_msb = 0;
-    xg_effects_[2].active = false;
+    xg_effects_[1].type_msb = 1;
+    xg_effects_[1].type_lsb = 0;
+    xg_effects_[1].active = true;
+    xg_effects_[2].type_msb = 1;
+    xg_effects_[2].type_lsb = 0;
+    xg_effects_[2].active = true;
     master_volume_ = 127;
     master_tune_cents_ = 0;
     transpose_semitones_ = 0;
@@ -1207,6 +1490,13 @@ void NativeEngine::update_effect_config() {
     effects_.slice2_to1_r = effects_.slice2_to1_l;
     if (!cho_to_rev) mask |= 0x80u;
     effects_.disable_mask = mask;
+    if (std::getenv("SXG_DEBUG_FX") != nullptr) {
+        std::fprintf(stderr, "FX rev=%d cho=%d var=%d mask=%x k2=%p s2=%g/%g to0=%g/%g\n",
+                     int(rev_on), int(cho_on), int(var_on), mask,
+                     reinterpret_cast<void*>(effects_.kernel_slice2),
+                     effects_.slice2_l, effects_.slice2_r,
+                     effects_.slice2_to0_l, effects_.slice2_to0_r);
+    }
 }
 
 void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, size_t len) {
@@ -1645,7 +1935,9 @@ void NativeEngine::configure(const ParamTables& param_tables,
     params_.pitch_scale = 256;
     params_.pitch_bias = 256;
     params_.pending_initial = 128;
-    params_.flags_6E0F0 = 0x40000000;
+    // Command 4/2 enables the bit-30 kernel path; command 4/3 enables the
+    // per-voice filter update path (bit 27, sub_1826A case 3).
+    params_.flags_6E0F0 = 0x48000000;
     params_.group_data.fill(0);
     params_.pending_frames.fill(0);
     params_.diagnostics.fill(0);
@@ -1674,6 +1966,10 @@ void NativeEngine::configure(const ParamTables& param_tables,
     voice_porta_remaining_.fill(0.0f);
     voice_porta_rate_.fill(0.0f);
     voice_lfo_phase_.fill(0.0f);
+    for (auto& st : filter_eg_) st = FilterEgState{};
+    for (auto& st : pitch_eg_) st = PitchEgState{};
+    eg_tick_index_ = 0;
+    eg_frames_until_tick_ = 0;
     reset_all_parts();
     reset_all_voices(params_);
 
@@ -1742,6 +2038,10 @@ void NativeEngine::reset_voices() {
     voice_porta_remaining_.fill(0.0f);
     voice_porta_rate_.fill(0.0f);
     voice_lfo_phase_.fill(0.0f);
+    for (auto& st : filter_eg_) st = FilterEgState{};
+    for (auto& st : pitch_eg_) st = PitchEgState{};
+    eg_tick_index_ = 0;
+    eg_frames_until_tick_ = 0;
 }
 
 void NativeEngine::set_sample_rate(int rate_hz) {
@@ -1788,6 +2088,12 @@ void NativeEngine::deactivate_index(int index) {
     voice_is_drum_[static_cast<size_t>(index)] = 0;
     voice_porta_remaining_[static_cast<size_t>(index)] = 0.0f;
     voice_lfo_phase_[static_cast<size_t>(index)] = 0.0f;
+    filter_eg_[static_cast<size_t>(index)] = FilterEgState{};
+    pitch_eg_[static_cast<size_t>(index)] = PitchEgState{};
+    voice_delayed_decay_pending_[static_cast<size_t>(index)] = 0;
+    voice_delayed_decay_target_[static_cast<size_t>(index)] = 0;
+    voice_delayed_decay_rate_[static_cast<size_t>(index)] = 0;
+    voice_last_sample_pos_[static_cast<size_t>(index)] = 0;
 }
 
 void NativeEngine::release_voice(int index, int channel) {
@@ -1816,6 +2122,7 @@ void NativeEngine::release_voice(int index, int channel) {
     const uint32_t step =
         scale * kEnvRateTable[static_cast<uint32_t>(release_index) & 127u];
     apply_release(*voice, step);
+    release_eg(index, channel);
     voice_note_[static_cast<size_t>(index)] = -1;
     // Keep the channel association until the renderer retires the voice so
     // All Sound Off / Reset All Controllers can still reach its release tail.
@@ -1907,6 +2214,152 @@ void NativeEngine::reset_controllers(int channel) {
     refresh_voice_pitch(channel);
 }
 
+void NativeEngine::init_filter_eg(int index, int channel, int note, int velocity) {
+    if (index < 0 || index >= 512 || channel < 0 || channel >= 16) return;
+    const uint8_t* elem = voice_element_[static_cast<size_t>(index)];
+    if (elem == nullptr || voice_is_drum_[static_cast<size_t>(index)] != 0) {
+        filter_eg_[static_cast<size_t>(index)] = FilterEgState{};
+        return;
+    }
+    filter_eg_[static_cast<size_t>(index)] =
+        make_filter_eg(elem, parts_[static_cast<size_t>(channel)], note, velocity);
+}
+
+void NativeEngine::init_pitch_eg(int index, int channel, int note, int velocity) {
+    if (index < 0 || index >= 512 || channel < 0 || channel >= 16) return;
+    const uint8_t* elem = voice_element_[static_cast<size_t>(index)];
+    if (elem == nullptr || voice_is_drum_[static_cast<size_t>(index)] != 0) {
+        pitch_eg_[static_cast<size_t>(index)] = PitchEgState{};
+        return;
+    }
+    pitch_eg_[static_cast<size_t>(index)] =
+        make_pitch_eg(elem, parts_[static_cast<size_t>(channel)], note, velocity);
+}
+
+void NativeEngine::apply_voice_eg(int index, int channel) {
+    if (index < 0 || index >= 512 || channel < 0 || channel >= 16) return;
+    if ((params_.active_mask[static_cast<size_t>(index >> 5)] &
+         (1u << (index & 31))) == 0) return;
+    if (voice_is_drum_[static_cast<size_t>(index)] != 0) return;
+    VoiceParamState* voice = params_.voices[static_cast<size_t>(index)];
+    const uint8_t* elem = voice_element_[static_cast<size_t>(index)];
+    if (voice == nullptr || elem == nullptr || params_.tables == nullptr) return;
+    const PartState& part = parts_[static_cast<size_t>(channel)];
+    const int note = filter_eg_[static_cast<size_t>(index)].initialized
+        ? static_cast<int>(filter_eg_[static_cast<size_t>(index)].note)
+        : voice_note_[static_cast<size_t>(index)];
+    const int velocity = static_cast<int>(voice_velocity_[static_cast<size_t>(index)]);
+    const FilterEgState& fe = filter_eg_[static_cast<size_t>(index)];
+    if (note >= 0) {
+        const MelodicFilter filter = compute_melodic_filter(
+            elem, part, note, velocity, *params_.tables,
+            static_cast<int>(fe.level) >> 2, fe.initialized);
+        put_u32(*voice, 72, filter.cutoff_field);
+        put_u32(*voice, 124, filter.coefficient_bits);
+        uint32_t vf = get_u32(*voice, 24);
+        if (filter.filter_type == 4) vf |= 0x4000u;
+        else vf &= ~0x4000u;
+        put_u32(*voice, 24, vf);
+    }
+    const int base = static_cast<int>(voice_base_pitch_cents_[static_cast<size_t>(index)]) +
+                     (static_cast<int>(pitch_eg_[static_cast<size_t>(index)].level) >> 2) +
+                     part_pitch_offset_cents(part) +
+                     static_cast<int>(part.note_shift) * 100 +
+                     transpose_semitones_ * 100 + master_tune_cents_ +
+                     part_aftertouch_pitch_cents(part, note);
+    const uint16_t word = pitch_word_from_cents(base);
+    put_u32(*voice, 340, word);
+    put_u32(*voice, 60, pitch_rate_from_word(word, params_.rate_hz));
+}
+
+void NativeEngine::release_eg(int index, int channel) {
+    if (index < 0 || index >= 512 || channel < 0 || channel >= 16) return;
+    if (voice_is_drum_[static_cast<size_t>(index)] != 0) return;
+    const PartState& part = parts_[static_cast<size_t>(channel)];
+    filter_eg_release(filter_eg_[static_cast<size_t>(index)], part);
+    pitch_eg_release(pitch_eg_[static_cast<size_t>(index)], part);
+    apply_voice_eg(index, channel);
+}
+
+void NativeEngine::advance_eg_tick() {
+    for (int i = 0; i < 512; ++i) {
+        if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+             (1u << (i & 31))) == 0) continue;
+        const int ch = voice_channel_[static_cast<size_t>(i)];
+        if (ch < 0 || ch >= 16) continue;
+        if (voice_is_drum_[static_cast<size_t>(i)] != 0) continue;
+        const PartState& part = parts_[static_cast<size_t>(ch)];
+        filter_eg_advance(filter_eg_[static_cast<size_t>(i)], part);
+        pitch_eg_advance(pitch_eg_[static_cast<size_t>(i)], part);
+        apply_voice_eg(i, ch);
+        if (std::getenv("SXG_DEBUG_EG") != nullptr) {
+            const auto& fe = filter_eg_[static_cast<size_t>(i)];
+            VoiceParamState* v = params_.voices[static_cast<size_t>(i)];
+            const PartState& pp = parts_[static_cast<size_t>(ch)];
+            float f136=0,f140=0; if(v){std::memcpy(&f136, v->bytes.data()+136, 4); std::memcpy(&f140, v->bytes.data()+140, 4);}
+            std::fprintf(stderr, "EG idx=%d ch=%d br=%d stage=%u lvl=%d tgt=%d rate=%d flags=%08x f64=%08x f264=%08x f268=%08x f332=%08x f272=%08x f68=%08x f72=%08x f124=%08x f76=%u f80=%u f84=%u f112=%u f136=%g f140=%g\n",
+                         i, ch, int(pp.brightness), fe.stage, fe.level, fe.target, fe.rate,
+                         v ? get_u32(*v,24):0, v ? get_u32(*v,64):0, v ? get_u32(*v,264):0,
+                         v ? get_u32(*v,268):0, v ? get_u32(*v,332):0, v ? get_u32(*v,272):0,
+                         v ? get_u32(*v,68):0, v ? get_u32(*v,72):0,
+                         v ? get_u32(*v,124):0, v?get_u32(*v,76):0, v?get_u32(*v,80):0, v?get_u32(*v,84):0, v?get_u32(*v,112):0, f136, f140);
+        }
+    }
+    eg_frames_until_tick_ = static_cast<int32_t>(
+        eg_tick_schedule_[(++eg_tick_index_) & 15u]);
+}
+
+void NativeEngine::refresh_voice_eg_rates(int channel) {
+    if (channel < 0 || channel >= 16) return;
+    const PartState& part = parts_[static_cast<size_t>(channel)];
+    for (int i = 0; i < 512; ++i) {
+        if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
+        if (voice_is_drum_[static_cast<size_t>(i)] != 0) continue;
+        FilterEgState& fe = filter_eg_[static_cast<size_t>(i)];
+        PitchEgState& pe = pitch_eg_[static_cast<size_t>(i)];
+        if (fe.initialized && fe.elem != nullptr && fe.stage != 3 && fe.stage != 5) {
+            int attack = static_cast<int>(part.attack_time);
+            if (attack < 64 && fe.elem[51] < fe.elem[50]) attack = 64;
+            if (fe.stage == 4) {
+                fe.rate = filter_eg_rate(fe.elem, fe, fe.elem[49], part.release_time);
+            } else if (fe.stage == 0) {
+                fe.rate = filter_eg_rate(fe.elem, fe, fe.elem[46], attack);
+            } else if (fe.stage == 1) {
+                fe.rate = filter_eg_rate(fe.elem, fe, fe.elem[47], 64);
+            } else if (fe.stage == 2) {
+                fe.rate = filter_eg_rate(fe.elem, fe, fe.elem[48], part.decay_time);
+            }
+            if (fe.level > fe.target && fe.rate != static_cast<int16_t>(0x8000)) {
+                fe.rate = static_cast<int16_t>(-fe.rate);
+            }
+        }
+        if (pe.initialized && pe.elem != nullptr && pe.stage != 3 && pe.stage != 5) {
+            if (pe.stage == 4) {
+                pe.rate = pitch_eg_rate(pe.elem, pe, pe.elem[25], part.release_time);
+            } else if (pe.stage == 0) {
+                int attack = pe.elem[22];
+                const int delta = static_cast<int>(part.xg_raw[0x6A]) - 64;
+                if (delta > 0) {
+                    const int lim = kAttackCurve[delta < 64 ? delta : 63];
+                    if (lim < attack) attack = lim;
+                } else {
+                    attack -= delta >> 1;
+                    if (attack > 63) attack = 63;
+                }
+                pe.rate = pitch_eg_rate(pe.elem, pe, attack, part.attack_time);
+            } else if (pe.stage == 1) {
+                pe.rate = pitch_eg_rate(pe.elem, pe, pe.elem[23], 64);
+            } else if (pe.stage == 2) {
+                pe.rate = pitch_eg_rate(pe.elem, pe, pe.elem[24], part.decay_time);
+            }
+            if (pe.level > pe.target && pe.rate != static_cast<int16_t>(0x8000)) {
+                pe.rate = static_cast<int16_t>(-pe.rate);
+            }
+        }
+        apply_voice_eg(i, channel);
+    }
+}
+
 void NativeEngine::refresh_voice_pitch(int channel) {
     const PartState& rp = parts_[static_cast<size_t>(channel)];
     const int offset = part_pitch_offset_cents(rp) +
@@ -1922,9 +2375,11 @@ void NativeEngine::refresh_voice_pitch(int channel) {
         }
         const int note_i = voice_note_[static_cast<size_t>(i)];
         const int at_cents = part_aftertouch_pitch_cents(rp, note_i);
+        const int peg_cents =
+            static_cast<int>(pitch_eg_[static_cast<size_t>(i)].level) >> 2;
         const uint16_t word = pitch_word_from_cents(
             static_cast<int>(voice_base_pitch_cents_[static_cast<size_t>(i)]) +
-            offset + at_cents);
+            offset + at_cents + peg_cents);
         put_u32(*voice, 340, word);
         put_u32(*voice, 60, pitch_rate_from_word(word, params_.rate_hz));
     }
@@ -1968,9 +2423,11 @@ void NativeEngine::refresh_voice_filter(int channel) {
         if (elem == nullptr || params_.tables == nullptr) continue;
         const int note = voice_note_[static_cast<size_t>(i)];
         if (note < 0) continue;
+        const FilterEgState& fe = filter_eg_[static_cast<size_t>(i)];
         const MelodicFilter filter = compute_melodic_filter(
             elem, part, note, voice_velocity_[static_cast<size_t>(i)],
-            *params_.tables);
+            *params_.tables,
+            static_cast<int>(fe.level) >> 2, fe.initialized);
         put_u32(*voice, 72, filter.cutoff_field);
         put_u32(*voice, 124, filter.coefficient_bits);
         uint32_t vf = get_u32(*voice, 24);
@@ -2165,12 +2622,23 @@ void NativeEngine::control_change(int channel, int cc, int value) {
         case 7:
         case 11:
         case 67:
+            refresh_voice_gain(channel);
+            refresh_voice_envelope(channel);
+            break;
         case 10:
+            refresh_voice_pan(channel);
+            break;
         case 71:
         case 74:
+            refresh_voice_filter(channel);
+            break;
+        case 72:
         case 73:
         case 75:
             refresh_voice_envelope(channel);
+            refresh_voice_eg_rates(channel);
+            refresh_voice_filter(channel);
+            refresh_voice_pitch(channel);
             break;
         case 64:
             if (v < 64) {
@@ -2402,7 +2870,20 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
             }
         }
         if (voice_index < 0) {
-            voice_index = select_steal_candidate(params_, polyphony_);
+            std::array<int, 16> part_counts{};
+            std::array<int, 16> part_reserve{};
+            for (int ch = 0; ch < 16; ++ch) {
+                part_reserve[static_cast<size_t>(ch)] =
+                    parts_[static_cast<size_t>(ch)].element_reserve;
+            }
+            for (int i = 0; i < polyphony_; ++i) {
+                if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+                     (1u << (i & 31))) == 0) continue;
+                const int ch = voice_channel_[static_cast<size_t>(i)];
+                if (ch >= 0 && ch < 16) ++part_counts[static_cast<size_t>(ch)];
+            }
+            voice_index = select_steal_candidate_reserved(
+                params_, polyphony_, voice_channel_, part_counts, part_reserve);
             if (voice_index < 0) {
                 voice_index = 0;
             } else {
@@ -2416,6 +2897,15 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
             return false;
         }
         init_note_template(*voice, envelope_rate_scale(params_.rate_hz), elem, note, part, velocity, *params_.tables);
+        if (!is_drum && elem != nullptr) {
+            filter_eg_[static_cast<size_t>(voice_index)] =
+                make_filter_eg(elem, part, note, velocity);
+            pitch_eg_[static_cast<size_t>(voice_index)] =
+                make_pitch_eg(elem, part, note, velocity);
+        } else {
+            filter_eg_[static_cast<size_t>(voice_index)] = FilterEgState{};
+            pitch_eg_[static_cast<size_t>(voice_index)] = PitchEgState{};
+        }
         if (is_drum) {
             const uint32_t scale = envelope_rate_scale(params_.rate_hz);
             put_u32(*voice, 292,
@@ -2531,9 +3021,6 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
                          static_cast<int>(rec->base_key_candidate)) +
                       static_cast<int>(static_cast<int8_t>(rec->tone_candidate)) +
                       element_tune;
-        if (!is_drum && elem != nullptr) {
-            pitch_cents += melodic_pitch_eg_cents(elem, part, note, velocity);
-        }
         if (drum_override != nullptr) {
             if ((drum_override->mask & (1u << 4)) != 0) {
                 pitch_cents += (static_cast<int>(drum_override->pitch_coarse) - 64) * 100;
@@ -2607,15 +3094,26 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
             }
         }
         put_u32(*voice, 104, static_cast<uint32_t>(kSendLevel[rev_send & 0x7Fu]) * 8u);
-        // S-YXG50's chorus-send path indexes byte_4F418 with CC93/2 on melody.
-        const uint32_t cho_index = is_drum
-            ? static_cast<uint32_t>(cho_send & 0x7Fu)
-            : static_cast<uint32_t>((cho_send >> 1) & 0x7Fu);
-        put_u32(*voice, 112, static_cast<uint32_t>(kSendLevel[cho_index]) * 8u);
-        put_u32(*voice, 116, static_cast<uint32_t>(kSendLevel[var_send & 0x7Fu]) * 8u);
+        // sub_36F41: chorus and variation sends add the pan-dependent
+        // compensation byte_4F498[element_pan]; the reverb send does not.
+        int element_pan = 64;
+        if (elem != nullptr) {
+            const int code = elem[65] & 0x7F;
+            if (code < 15) element_pan = kElementPanOffset[code];
+        }
+        const int send_pan_off = kSendPanOffset[element_pan & 0x7F];
+        auto send_byte = [&](uint8_t value) -> uint8_t {
+            int v = static_cast<int>(kSendLevel[value & 0x7Fu]) + send_pan_off;
+            if (v > 255) v = 255;
+            return static_cast<uint8_t>(v);
+        };
+        put_u32(*voice, 112, static_cast<uint32_t>(send_byte(cho_send)) * 8u);
+        put_u32(*voice, 116, static_cast<uint32_t>(send_byte(var_send)) * 8u);
         if (!is_drum && elem != nullptr && params_.tables != nullptr) {
+            const FilterEgState& fe = filter_eg_[static_cast<size_t>(voice_index)];
             const MelodicFilter filter =
-                compute_melodic_filter(elem, part, note, velocity, *params_.tables);
+                compute_melodic_filter(elem, part, note, velocity, *params_.tables,
+                                       static_cast<int>(fe.level) >> 2, fe.initialized);
             put_u32(*voice, 72, filter.cutoff_field);
             put_u32(*voice, 124, filter.coefficient_bits);
             uint32_t voice_flags = get_u32(*voice, 24);
@@ -2626,7 +3124,9 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
             }
             put_u32(*voice, 24, voice_flags);
         }
-        int total_pitch_cents = pitch_cents + part_pitch_offset_cents(part) +
+        const int peg_cents =
+            is_drum ? 0 : static_cast<int>(pitch_eg_[static_cast<size_t>(voice_index)].level) >> 2;
+        int total_pitch_cents = pitch_cents + peg_cents + part_pitch_offset_cents(part) +
                                 static_cast<int>(part.note_shift) * 100 +
                                 transpose_semitones_ * 100 +
                                 master_tune_cents_;
@@ -2648,6 +3148,14 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
                 porta_rate = 1200.0f / (0.05f + (static_cast<float>(part.portamento_time) / 127.0f) * 2.0f);
                 if (porta_rate < 60.0f) porta_rate = 60.0f;
             }
+        }
+        // The driver sets voice flag bit 31 when chorus/variation sends are
+        // active; the renderer only emits slices 2/3 for those voices.
+        {
+            uint32_t vf = get_u32(*voice, 24);
+            if (cho_send != 0 || var_send != 0) vf |= 0x80000000u;
+            else vf &= ~0x80000000u;
+            put_u32(*voice, 24, vf);
         }
         const uint16_t pitch_word = pitch_word_from_cents(start_pitch_cents);
         put_u32(*voice, 340, pitch_word);
@@ -2674,6 +3182,31 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
             }
         }
         start_voice(params_, voice_index);
+        if (!is_drum && elem != nullptr && params_.tables != nullptr) {
+            int sound106 = (16 * (static_cast<int>(elem[66]) - 64) *
+                            (note - static_cast<int>(elem[67]))) / 256;
+            const int cc75_delta = static_cast<int>(part.decay_time) - 64;
+            const int adjust = cc75_delta > 0
+                ? (112 * cc75_delta) >> 8 : cc75_delta >> 2;
+            int level = static_cast<int>(elem[71]) + sound106 - adjust;
+            if (level < 0) level = 0;
+            if (level > 63) level = 63;
+            voice_delayed_decay_rate_[static_cast<size_t>(voice_index)] =
+                static_cast<uint8_t>(2 * level);
+            voice_delayed_decay_target_[static_cast<size_t>(voice_index)] =
+                static_cast<uint8_t>(-2 * (static_cast<int>(elem[74]) + 1));
+            voice_delayed_decay_pending_[static_cast<size_t>(voice_index)] = 1;
+            voice_last_sample_pos_[static_cast<size_t>(voice_index)] =
+                get_u32(*voice, 32);
+        } else {
+            voice_delayed_decay_pending_[static_cast<size_t>(voice_index)] = 0;
+            voice_last_sample_pos_[static_cast<size_t>(voice_index)] = 0;
+        }
+        if (std::getenv("SXG_DEBUG_EG") != nullptr) {
+            std::fprintf(stderr, "SPAWN idx=%d flags=%08x f68=%08x f72=%08x f260=%08x f24=%08x\n",
+                         voice_index, get_u32(*voice, 24), get_u32(*voice, 68), get_u32(*voice, 72),
+                         get_u32(*voice, 260), get_u32(*voice, 24));
+        }
         voice_release_base_[static_cast<size_t>(voice_index)] =
             is_drum ? static_cast<uint8_t>(drum_release_base)
                     : (elem != nullptr ? elem[72] : 0);
@@ -2738,15 +3271,17 @@ void NativeEngine::note_off(int channel, int note) {
     }
     const PartState& part = parts_[static_cast<size_t>(channel)];
     if (part.xg_raw[0x35] == 0) return;
-    bool drum_rcv_off = false;
+    bool drum_rcv_off = parts_[static_cast<size_t>(channel)].part_mode != 0;
     if (parts_[static_cast<size_t>(channel)].part_mode != 0 &&
         note >= 0 && note < 128) {
         const DrumSetupOverride& d = drum_setup_[static_cast<size_t>(note)];
         if ((d.mask & (1u << 11)) != 0) {
+            // Explicit XG Drum Setup Rcv Note Off=0 means ignore Note Off;
+            // otherwise note-off releases the voice so looped drum samples
+            // cannot sustain forever.
             if (d.rcv_note_off == 0) {
                 return;
             }
-            drum_rcv_off = true;
         }
     }
     for (int i = 0; i < 512; ++i) {
@@ -2755,8 +3290,6 @@ void NativeEngine::note_off(int channel, int note) {
             continue;
         }
         if (voice_is_drum_[static_cast<size_t>(i)] != 0 && !drum_rcv_off) {
-            // Drum instruments default to one-shot playback; Note Off is
-            // ignored unless Drum Setup explicitly enables Rcv NOTE OFF.
             continue;
         }
         voice_note_[static_cast<size_t>(i)] = -1;
@@ -2800,6 +3333,7 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
         if (voice == nullptr) continue;
         const PartState& part = parts_[static_cast<size_t>(ch)];
         int base = static_cast<int>(voice_base_pitch_cents_[static_cast<size_t>(i)]) +
+                   (static_cast<int>(pitch_eg_[static_cast<size_t>(i)].level) >> 2) +
                    part_pitch_offset_cents(part) +
                    static_cast<int>(part.note_shift) * 100 +
                    transpose_semitones_ * 100 + master_tune_cents_ +
@@ -2865,9 +3399,49 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
     var_simple_.sample_rate = params_.rate_hz;
     const int ml = master_l * static_cast<int>(master_volume_) / 127;
     const int mr = master_r * static_cast<int>(master_volume_) / 127;
-    return render_engine_block(params_, env_, frames, ring_.data(), ring_states_,
-                               out_state_, temp_.data(), pcm, ratio, ml,
-                               mr, &effects_, &effect_state_);
+    // Follow the driver's 432/448-frame render/drain schedule. The EG work
+    // items advance at each command-17(0) drain, so render in schedule-sized
+    // chunks and refresh filter/pitch voice state between chunks.
+    if (eg_frames_until_tick_ <= 0) {
+        advance_eg_tick();
+    }
+    const bool silent = render_engine_block(
+        params_, env_, frames, ring_.data(), ring_states_,
+        out_state_, temp_.data(), pcm, ratio, ml, mr,
+        &effects_, &effect_state_);
+    for (int i = 0; i < 512; ++i) {
+        if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+             (1u << (i & 31))) == 0) continue;
+        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
+        if (voice == nullptr) continue;
+        if (voice_delayed_decay_pending_[static_cast<size_t>(i)] != 0) {
+            const uint32_t pos = get_u32(*voice, 32);
+            if (pos < voice_last_sample_pos_[static_cast<size_t>(i)] &&
+                voice_is_drum_[static_cast<size_t>(i)] == 0 &&
+                params_.tables != nullptr) {
+                const uint8_t rate_byte =
+                    voice_delayed_decay_rate_[static_cast<size_t>(i)] & 0x7Fu;
+                put_u32(*voice, 292,
+                        static_cast<uint32_t>(params_.pitch_scale *
+                            static_cast<int32_t>(params_.tables->table47cc0[rate_byte])));
+                put_u32(*voice, 280,
+                        static_cast<uint32_t>(
+                            voice_delayed_decay_target_[static_cast<size_t>(i)]) << 19);
+                if (get_u32(*voice, 272) == 1) {
+                    put_u32(*voice, 264, get_u32(*voice, 280));
+                    put_u32(*voice, 268, get_u32(*voice, 292));
+                }
+                voice_delayed_decay_pending_[static_cast<size_t>(i)] = 0;
+            }
+            voice_last_sample_pos_[static_cast<size_t>(i)] = pos;
+        }
+        if ((get_u32(*voice, 24) & 0x20000u) != 0) {
+            deactivate_index(i);
+        }
+    }
+    eg_frames_until_tick_ -= frames;
+    if (eg_frames_until_tick_ < 0) eg_frames_until_tick_ = 0;
+    return silent;
 }
 
 }  // namespace sxg

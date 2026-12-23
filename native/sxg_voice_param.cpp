@@ -293,6 +293,58 @@ int select_steal_candidate(const VoiceParamEngine& engine, int limit) {
     return result;
 }
 
+int select_steal_candidate_reserved(
+    const VoiceParamEngine& engine, int limit,
+    const std::array<int8_t, 512>& voice_channel,
+    const std::array<int, 16>& part_counts,
+    const std::array<int, 16>& part_reserve) {
+    if (limit < 1) limit = 1;
+    if (limit > 512) limit = 512;
+    auto better = [&](int candidate, int current) -> bool {
+        if (current < 0) return true;
+        const int32_t cur_data = engine.group_data[static_cast<size_t>(2 * candidate)];
+        const int32_t old_data = engine.group_data[static_cast<size_t>(2 * current)];
+        if (cur_data < old_data) return true;
+        if (cur_data > old_data) return false;
+        VoiceParamState* cur = engine.voices[static_cast<size_t>(candidate)];
+        VoiceParamState* old = engine.voices[static_cast<size_t>(current)];
+        if (cur == nullptr || old == nullptr) return false;
+        const int32_t v4 = I(cur, 272);
+        const int32_t old272 = I(old, 272);
+        if (v4 < old272) return true;
+        if (v4 > old272) return false;
+        const int32_t v6 = I(cur, 64);
+        const int32_t old64 = I(old, 64);
+        if (v4 != 0) return v6 < old64;
+        return v6 > old64;
+    };
+    int preferred = -1;
+    int fallback = -1;
+    uint32_t bit = 1;
+    int group = 0;
+    for (int i = 0; i < limit; ++i) {
+        if (bit == 0) {
+            ++group;
+            bit = 1;
+        }
+        if ((bit & engine.active_mask[static_cast<size_t>(group)]) == 0) {
+            bit <<= 1;
+            continue;
+        }
+        const int ch = voice_channel[static_cast<size_t>(i)];
+        const bool above_reserve =
+            ch < 0 || ch >= 16 ||
+            part_counts[static_cast<size_t>(ch)] > part_reserve[static_cast<size_t>(ch)];
+        if (above_reserve) {
+            if (better(i, preferred)) preferred = i;
+        } else if (better(i, fallback)) {
+            fallback = i;
+        }
+        bit <<= 1;
+    }
+    return preferred >= 0 ? preferred : fallback;
+}
+
 int release_voice(VoiceParamEngine& engine, int value) {
     int result = 0;
     for (int i = 0; i < engine.spare_count; ++i) {

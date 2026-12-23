@@ -40,6 +40,36 @@ struct XgEffectState {
     bool active = false;
 };
 
+// State of the driver's per-voice filter and pitch EG work-item machines
+// (sub_361D5/sub_36194/sub_36057 and sub_3666C/sub_36825/sub_36529).
+struct FilterEgState {
+    const uint8_t* elem = nullptr;
+    int16_t level = 0;    // work-item +70 (pre-shift)
+    int16_t target = 0;   // work-item +72
+    int16_t rate = 0;     // work-item +74 (signed; 0x8000 = instant)
+    int16_t key_scale = 0;
+    int16_t vel_scale = 0;
+    int16_t vel_curve = 0;
+    uint8_t stage = 0;    // work-item +9
+    uint8_t note = 0;
+    uint8_t velocity = 0;
+    bool initialized = false;
+};
+
+struct PitchEgState {
+    const uint8_t* elem = nullptr;
+    int16_t level = 0;    // work-item +60
+    int16_t target = 0;   // work-item +62
+    int16_t rate = 0;     // work-item +64 (signed; 0x8000 = instant)
+    int16_t key_scale = 0;
+    int16_t vel_scale = 0;
+    int16_t vel_curve = 0;
+    uint8_t stage = 0;    // work-item +6
+    uint8_t note = 0;
+    uint8_t velocity = 0;
+    bool initialized = false;
+};
+
 class NativeEngine {
 public:
     struct DrumSetupOverride {
@@ -177,6 +207,22 @@ private:
     std::array<float, 512> voice_porta_remaining_{};
     std::array<float, 512> voice_porta_rate_{};
     std::array<float, 512> voice_lfo_phase_{};
+    std::array<FilterEgState, 512> filter_eg_{};
+    std::array<PitchEgState, 512> pitch_eg_{};
+    // AWM amplitude envelope: after the sample has reached its first loop
+    // boundary, the driver switches stage-1 rate/target from element bytes
+    // 73/70 to the delayed decay derived from bytes 71/74 and part CC75.
+    std::array<uint8_t, 512> voice_delayed_decay_pending_{};
+    std::array<uint8_t, 512> voice_delayed_decay_target_{};
+    std::array<uint8_t, 512> voice_delayed_decay_rate_{};
+    std::array<uint32_t, 512> voice_last_sample_pos_{};
+    // Driver block schedule at unk_56F18 (VA 0x56F18): 432/448-frame ticks.
+    std::array<uint16_t, 16> eg_tick_schedule_{{
+        432, 448, 432, 448, 432, 448, 432, 448,
+        448, 432, 448, 432, 448, 432, 448, 448,
+    }};
+    uint32_t eg_tick_index_ = 0;
+    int32_t eg_frames_until_tick_ = 0;
 
     void release_voice(int index, int channel);
     void refresh_voice_pitch(int channel);
@@ -192,6 +238,12 @@ private:
     void refresh_voice_gain(int channel);
     void refresh_voice_pan(int channel);
     void refresh_voice_sends(int channel);
+    void init_filter_eg(int index, int channel, int note, int velocity);
+    void init_pitch_eg(int index, int channel, int note, int velocity);
+    void release_eg(int index, int channel);
+    void advance_eg_tick();
+    void apply_voice_eg(int index, int channel);
+    void refresh_voice_eg_rates(int channel);
 };
 
 }  // namespace sxg

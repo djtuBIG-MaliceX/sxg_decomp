@@ -277,7 +277,20 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
                               : (v63 >> 16) - I(a1, 312) - 2047;
                     SI(a1, 24, v62 | 0x8000);
                 }
-                SF(a1, 140, t45[static_cast<u32>(v64)]);
+                // dword_45BB8 is indexed by 2047 - (cutoff >> 16) in the
+                // original driver: a higher cutoff (closer to 2047) selects a
+                // larger gain, while a closed filter selects near-zero gain.
+                // The decompiler's signed expression for v64 is inverted when
+                // lowered directly; use the observed table index here.
+                const int cutoff_part = static_cast<int>(v63 >> 16);
+                const int g312 = I(a1, 312);
+                const int gain_index = cutoff_part < g312
+                    ? -1
+                    : 2047 + g312 - cutoff_part;
+                const float embedded_gain =
+                    (gain_index >= 0 && gain_index < 2048)
+                        ? t45[static_cast<u32>(gain_index)] : 0.0f;
+                SF(a1, 140, embedded_gain);
             }
             v65 = I(a1, 24);
             if ((0x40000u & static_cast<u32>(v65)) == 0) break;
