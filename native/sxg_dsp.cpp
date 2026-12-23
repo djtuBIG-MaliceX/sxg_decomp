@@ -271,7 +271,8 @@ inline void mix_stereo(float* dst, const float* src, int frames,
 
 void effect_wrap_slice1(float* ring, int frames, uint32_t disable_mask,
                         EffectState& state, EffectKernel kernel,
-                        void* kernel_context, float to0_l, float to0_r) {
+                        void* kernel_context, float to0_l, float to0_r,
+                        float pre_lpf) {
     if (frames == 0 || (disable_mask & 1u) != 0) {
         return;
     }
@@ -281,6 +282,15 @@ void effect_wrap_slice1(float* ring, int frames, uint32_t disable_mask,
         return;
     }
     state.ce888 = 0;
+    if (pre_lpf > 0.0f && pre_lpf < 0.999f) {
+        for (int f = 0; f < frames; ++f) {
+            const int j = 2 * f;
+            state.pre_lpf1_l += pre_lpf * (s1[j] - state.pre_lpf1_l);
+            state.pre_lpf1_r += pre_lpf * (s1[j + 1] - state.pre_lpf1_r);
+            s1[j] = state.pre_lpf1_l;
+            s1[j + 1] = state.pre_lpf1_r;
+        }
+    }
     if (kernel != nullptr) {
         kernel(ring, frames, kernel_context);
     }
@@ -300,7 +310,7 @@ void effect_wrap_slice1(float* ring, int frames, uint32_t disable_mask,
 void effect_wrap_slice2(float* ring, int frames, uint32_t disable_mask,
                         EffectState& state, EffectKernel kernel,
                         float to1_l, float to1_r, float to0_l, float to0_r,
-                        void* kernel_context) {
+                        void* kernel_context, float pre_lpf) {
     if (frames == 0 || (disable_mask & 2u) != 0) {
         return;
     }
@@ -311,6 +321,15 @@ void effect_wrap_slice2(float* ring, int frames, uint32_t disable_mask,
         return;
     }
     state.ce88c = 0;
+    if (pre_lpf > 0.0f && pre_lpf < 0.999f) {
+        for (int f = 0; f < frames; ++f) {
+            const int j = 2 * f;
+            state.pre_lpf2_l += pre_lpf * (s2[j] - state.pre_lpf2_l);
+            state.pre_lpf2_r += pre_lpf * (s2[j + 1] - state.pre_lpf2_r);
+            s2[j] = state.pre_lpf2_l;
+            s2[j + 1] = state.pre_lpf2_r;
+        }
+    }
     if (kernel != nullptr) {
         kernel(ring, frames, kernel_context);
     }

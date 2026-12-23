@@ -83,10 +83,12 @@ void process_effect_ring(float* ring, int frames, const EffectConfig& effects,
                             effects.slice2_to1_r, effects.slice2_to0_l,
                             effects.slice2_to0_r,
                             effects.kernel_context2 != nullptr
-                                ? effects.kernel_context2 : effects.kernel_context);
+                                ? effects.kernel_context2 : effects.kernel_context,
+                            effects.pre_lpf2);
     dsp::effect_wrap_slice1(ring, frames, effects.disable_mask, state,
                             effects.kernel_slice1, effects.kernel_context,
-                            effects.slice1_to0_l, effects.slice1_to0_r);
+                            effects.slice1_to0_l, effects.slice1_to0_r,
+                            effects.pre_lpf1);
 }
 
 bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,

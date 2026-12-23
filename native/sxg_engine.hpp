@@ -38,6 +38,8 @@ struct XgEffectState {
     uint8_t part = 127;
     std::array<int8_t, 5> control_depth{{0, 0, 0, 0, 0}};
     int8_t gs_reverb_macro = -1;
+    uint8_t pre_lpf = 0;
+    uint8_t character = 0;
     bool active = false;
 };
 

@@ -24,6 +24,8 @@ struct EffectState {
     int32_t ce888 = 0;  // reverb/slice1 activity latch
     int32_t ce88c = 0;  // chorus/slice2 activity latch
     int32_t ce890 = 0;  // variation/slice3 activity latch
+    float pre_lpf1_l = 0.0f, pre_lpf1_r = 0.0f;
+    float pre_lpf2_l = 0.0f, pre_lpf2_r = 0.0f;
 };
 
 using EffectKernel = void (*)(float* ring, int frames, void* context);
@@ -69,14 +71,14 @@ void scale_slice_stereo(float* slice, int frames, float left, float right);
 void effect_wrap_slice1(float* ring, int frames, uint32_t disable_mask,
                         EffectState& state, EffectKernel kernel,
                         void* kernel_context = nullptr, float to0_l = 1.0f,
-                        float to0_r = 1.0f);
+                        float to0_r = 1.0f, float pre_lpf = 0.0f);
 
 // sub_251F5: optional slice2 kernel wrapper, activity latch, slice2->slice1
 // and slice2->slice0 mixes. The kernel callback corresponds to off_5731C[0].
 void effect_wrap_slice2(float* ring, int frames, uint32_t disable_mask,
                         EffectState& state, EffectKernel kernel,
                         float to1_l, float to1_r, float to0_l, float to0_r,
-                        void* kernel_context = nullptr);
+                        void* kernel_context = nullptr, float pre_lpf = 0.0f);
 
 // sub_25374: optional slice3 kernel wrapper, activity latch, slice3->slice2,
 // slice3->slice1, and slice3->slice0 mixes. The kernel callback corresponds to

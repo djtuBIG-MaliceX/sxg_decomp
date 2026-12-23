@@ -1434,6 +1434,11 @@ void NativeEngine::update_effect_config() {
         }
         applied_chorus_type_ = chorus_preset_type;
     }
+    // GS pre-LPF values 1..7 apply a gentle one-pole low-pass to effect sends.
+    effects_.pre_lpf1 = rev.pre_lpf == 0 ? 0.0f
+        : std::max(0.10f, 0.95f - 0.11f * static_cast<float>(rev.pre_lpf));
+    effects_.pre_lpf2 = cho.pre_lpf == 0 ? 0.0f
+        : std::max(0.10f, 0.95f - 0.11f * static_cast<float>(cho.pre_lpf));
     // Apply reverb edit parameters when present; keep the exact ported
     // default coefficients when the patch has not sent any reverb edit data.
     bool rev_has_params = false;
@@ -1847,8 +1852,8 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
                 update_effect_config();
                 break;
             }
-            case 0x31: xg_effects_[0].type_lsb = value; break; // REVERB CHARACTER
-            case 0x32: break; // REVERB PRE-LPF
+            case 0x31: xg_effects_[0].character = value; update_effect_config(); break; // REVERB CHARACTER
+            case 0x32: xg_effects_[0].pre_lpf = value; update_effect_config(); break; // REVERB PRE-LPF
             case 0x33: xg_effects_[0].return_level = value; update_effect_config(); break; // REVERB LEVEL
             case 0x34: xg_effects_[0].params[0] = value; update_effect_config(); break; // REVERB TIME
             case 0x35: xg_effects_[0].params[1] = value; update_effect_config(); break; // DELAY FEEDBACK
@@ -1861,7 +1866,7 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
                 update_effect_config();
                 break;
             }
-            case 0x39: break; // CHORUS PRE-LPF
+            case 0x39: xg_effects_[1].pre_lpf = value; update_effect_config(); break; // CHORUS PRE-LPF
             case 0x3A: xg_effects_[1].return_level = value; update_effect_config(); break;
             case 0x3B: xg_effects_[1].params[4] = value; update_effect_config(); break; // FEEDBACK
             case 0x3C: xg_effects_[1].params[3] = value; update_effect_config(); break; // DELAY

@@ -56,6 +56,9 @@ struct EffectConfig {
     float slice3_to1_r = 0.0f;      // flt_CBC0C
     float slice3_to0_l = 0.70703125f; // flt_CBC18
     float slice3_to0_r = 0.70703125f; // flt_CBBF4
+    // Optional one-pole pre-LPF applied to effect send slices (0 = bypass).
+    float pre_lpf1 = 0.0f;
+    float pre_lpf2 = 0.0f;
 
     // Effect kernel hooks (off_57318/1C/20). Null means no kernel.
     dsp::EffectKernel kernel_slice1 = nullptr;
