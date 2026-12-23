@@ -19,8 +19,8 @@
 
 namespace {
 
-constexpr const char* kPluginId = "com.syGX50.syxg50.synth";
-constexpr const char* kPluginName = "S-YXG50 XG Synth";
+constexpr const char* kPluginId = "com.codingchords.GSYX";
+constexpr const char* kPluginName = "sxg_decomp";
 
 std::string g_plugin_path;
 
