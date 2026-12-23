@@ -67,16 +67,28 @@ target_compile_options(sxg_native_play PRIVATE
 
 option(SXG_BUILD_CLAP "Build the CLAP synthesizer plugin" ON)
 if(SXG_BUILD_CLAP AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../extern/clap/include/clap/clap.h")
-    add_library(syxg50_clap SHARED clap/sxg_clap_plugin.cpp)
+    add_library(syxg50_clap MODULE clap/sxg_clap_plugin.cpp)
     target_include_directories(syxg50_clap PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/../extern/clap/include
     )
     target_link_libraries(syxg50_clap PRIVATE sxg_native_core)
-    set_target_properties(syxg50_clap PROPERTIES
-        PREFIX ""
-        SUFFIX ".clap"
-    )
+    if(APPLE)
+        set_target_properties(syxg50_clap PROPERTIES
+            BUNDLE TRUE
+            BUNDLE_EXTENSION "clap"
+            MACOSX_BUNDLE_GUI_IDENTIFIER "com.syxg50.clap"
+            MACOSX_BUNDLE_BUNDLE_NAME "S-YXG50"
+            MACOSX_BUNDLE_BUNDLE_VERSION "1.0.0"
+            MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0.0"
+            MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/clap/Info.plist.in"
+        )
+    else()
+        set_target_properties(syxg50_clap PROPERTIES
+            PREFIX ""
+            SUFFIX ".clap"
+        )
+    endif()
     target_compile_options(syxg50_clap PRIVATE
         $<$<CXX_COMPILER_ID:MSVC>:/W3>
         $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -O2>

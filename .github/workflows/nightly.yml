@@ -246,14 +246,15 @@ jobs:
           set -e
           ./build-macos/native/sxg_native_play --help >/dev/null 2>&1
           ./build-macos/native/sxg_native_tool --help >/dev/null 2>&1 || test $? -eq 2
-          test -f build-macos/native/syxg50_clap.clap
+          test -d build-macos/native/syxg50_clap.clap
 
       - name: Package macOS archive
         run: |
           set -e
           stage=stage/syxg50-macos-x64
           mkdir -p "$stage" dist
-          cp build-macos/native/sxg_native_play build-macos/native/sxg_native_tool build-macos/native/syxg50_clap.clap "$stage/"
+          cp build-macos/native/sxg_native_play build-macos/native/sxg_native_tool "$stage/"
+          cp -R build-macos/native/syxg50_clap.clap "$stage/"
           cp config.ini LICENSE.md "$stage/"
           tar -C stage -czf dist/syxg50-macos-x64.tar.gz syxg50-macos-x64
 

@@ -50,7 +50,7 @@ cmake --build build-win64 --config Release
 
 ### Linux and macOS support
 
-The root `CMakeLists.txt` only adds the 32-bit Windows-only `original/` harnesses when `WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4`; the portable native tools, CLAP plugin, and tests configure on Linux and macOS. On Linux, install `cmake`, `ninja-build`, `g++`, `pkg-config`, and `libasound2-dev` so ALSA enables real audio/MIDI; without ALSA the tools still build with the silent audio backend and no live MIDI input. On macOS the native audio/MIDI backends link `AudioToolbox`, `CoreAudio`, and `CoreMIDI`. The CLAP target currently builds a flat `syxg50_clap.clap` on macOS; a proper CLAP bundle (`Contents/MacOS`, `Info.plist`) and ad-hoc signing remain future packaging work. Every player CLI exposes `--list-devices` to list non-null stereo audio outputs and MIDI inputs.
+The root `CMakeLists.txt` only adds the 32-bit Windows-only `original/` harnesses when `WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4`; the portable native tools, CLAP plugin, and tests configure on Linux and macOS. On Linux, install `cmake`, `ninja-build`, `g++`, `pkg-config`, and `libasound2-dev` so ALSA enables real audio/MIDI; without ALSA the tools still build with the silent audio backend and no live MIDI input. On macOS the native audio/MIDI backends link `AudioToolbox`, `CoreAudio`, and `CoreMIDI`. On macOS the CLAP target builds a standard `syxg50_clap.clap` bundle (`Contents/MacOS`, `Info.plist`); ad-hoc signing remains future packaging work. Every player CLI exposes `--list-devices` to list non-null stereo audio outputs and MIDI inputs.
 
 ## Reverse-engineering inputs
 
@@ -81,7 +81,7 @@ Bot-friendly research dump all located in [`docs/`](docs/README.md).
 
 There are most certainly going to be inaccuracies with this reverse-engineered attempt, but there will be best attempts at retaining the overall spirit of what is supposed to be a black-box reverse-engineering of a wonderful MIDI synthesizer.  Find something, say something.
 
-**Linux and macOS support:** The portable native engine, CLAP plugin, and tests build on Linux (ALSA enabled when `libasound2-dev` is installed) and macOS (AudioQueue/CoreAudio/CoreMIDI). Nightly CI now builds and tests Linux x86_64 and Intel macOS in addition to Windows. `sxg_original_play` and `sxg_vst_play` remain Windows-only, and the macOS CLAP bundle/Info.plist packaging is still future work.
+**Linux and macOS support:** The portable native engine, CLAP plugin, and tests build on Linux (ALSA enabled when `libasound2-dev` is installed) and macOS (AudioQueue/CoreAudio/CoreMIDI). Nightly CI now builds and tests Linux x86_64 and Intel macOS in addition to Windows. `sxg_original_play` and `sxg_vst_play` remain Windows-only; macOS CLAP bundle packaging is wired, with code signing left as future work.
 
 
 Of course, this repository only exists thanks to significant advancements in AI-assisted development, as well as other resources available over the years:
