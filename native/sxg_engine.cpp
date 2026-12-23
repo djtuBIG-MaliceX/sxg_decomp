@@ -1441,6 +1441,7 @@ void NativeEngine::update_effect_config() {
         : std::max(0.10f, 0.95f - 0.11f * static_cast<float>(cho.pre_lpf));
     // Apply reverb edit parameters when present; keep the exact ported
     // default coefficients when the patch has not sent any reverb edit data.
+    float rev_wet_gain = 1.0f;
     bool rev_has_params = false;
     for (uint16_t v : rev.params) {
         if ((v & 0x7Fu) != 0) { rev_has_params = true; break; }
@@ -1479,8 +1480,7 @@ void NativeEngine::update_effect_config() {
         }
         const float wet_param = static_cast<float>(rev.params[9] & 0x7Fu) / 127.0f;
         if (wet_param > 0.0f) {
-            effects_.slice1_to0_l *= wet_param;
-            effects_.slice1_to0_r *= wet_param;
+            rev_wet_gain = wet_param;
         }
     }
 
@@ -1540,8 +1540,8 @@ void NativeEngine::update_effect_config() {
     };
     float rev_pl = 1.0f, rev_pr = 1.0f;
     pan_gains(rev.pan, rev_pl, rev_pr);
-    effects_.slice1_to0_l = rev_pl;
-    effects_.slice1_to0_r = rev_pr;
+    effects_.slice1_to0_l = rev_pl * rev_wet_gain;
+    effects_.slice1_to0_r = rev_pr * rev_wet_gain;
     float cho_pl = 1.0f, cho_pr = 1.0f;
     pan_gains(cho.pan, cho_pl, cho_pr);
     effects_.slice2_to0_l = 0.35546875f * cho_pl;

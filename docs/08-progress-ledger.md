@@ -96,7 +96,7 @@ fully wired into normal playback.
 | Feature | Status | Notes |
 |---|---|---|
 | Reverb kernel `sub_216F4` | DONE | Ported and wired; default state and type presets 1–19 loaded from `sxg_effect_presets.cpp`. |
-| Reverb type/return/pan/send/SysEx params | PARTIAL | XG Type MSB/LSB -> internal preset mapping (Hall 1/2, Room 1/2/3, Stage 1/2, Plate) and GS macro presets captured from the driver; return level now scales the kernel output taps, and reverb/chorus parameter updates refresh the effect config. Residual: captured GS presets use macro defaults and character remains approximate; GS time now nudges only the preset main feedback (the old 0.90..0.99 rewrite over-lengthened plate tails); MIRROR mono RMS ratio is ~0.914 (stereo 0.929) after GS drum setup and GS time fixes (was 1.37x). |
+| Reverb type/return/pan/send/SysEx params | PARTIAL | XG Type MSB/LSB -> internal preset mapping (Hall 1/2, Room 1/2/3, Stage 1/2, Plate) and GS macro presets captured from the driver; return level now scales the kernel output taps, reverb dry/wet edit parameter (param 9) now survives pan assignment, and reverb/chorus parameter updates refresh the effect config. Residual: captured GS presets use macro defaults and character remains approximate; GS time now nudges only the preset main feedback (the old 0.90..0.99 rewrite over-lengthened plate tails); MIRROR mono RMS ratio is ~0.914 (stereo 0.929) after GS drum setup and GS time fixes (was 1.37x). |
 | Chorus kernels `sub_21AF4`/`sub_21E4C` | DONE | Both ported and selected by type/macro; presets 1–20 loaded. |
 | Chorus parameters/return/pan/send-to-reverb | PARTIAL | Rate/depth/delay edit mapping and return/pan/send-to-reverb wired; feedback and remaining edit fields are not mapped; exact parity not fully verified. |
 | Variation simple families `01..0B`, `14..16`, `41..4E` plus fallback `12`/`1A..4E` | PARTIAL | Portable fallback kernels wired; unknown type numbers now select the simple fallback instead of disabling; parameter maps approximate. |
@@ -204,6 +204,9 @@ This section supersedes older status cells below where they conflict.
 - **QS300 4B bulk capture**: Yamaha `43 0n 4B` bulk and parameter-change
   forms are classified as XG bulk dumps, and `NativeEngine` retains the raw
   payload/address through `qs300_bulk()`; live voice import remains separate.
+- **Reverb dry/wet edit parameter**: fixed `rev.params[9]` wet gain being
+  applied before return pan setup and then overwritten; pan and wet gain now
+  combine. Probe with param 9 = none/64/2 shows expected reverb tail scaling.
 - **Variation control-depth summation**: simple variation modulation now sums
   active MW/Bend/CAT/AC1/AC2 control-depth contributions across routed parts
   rather than averaging over all 16 parts; default zero-control behavior unchanged.
