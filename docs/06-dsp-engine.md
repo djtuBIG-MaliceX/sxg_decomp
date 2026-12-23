@@ -253,15 +253,17 @@ The optional kernel is enabled when `(*(BYTE*)(engine+450803) & 0x40)` is set.
 | 3 | `sub_18995` | 4/3-style interpolation path (33.075→44.1 kHz) |
 | 4 | direct copy | no resampling (44.1→44.1) |
 
-At 44.1 kHz the original driver runs voices at **33.075 kHz** and resamples
-each ring slice with ratio code **3** (3 internal frames → 4 output frames,
-linear interpolation) before the effect chain; the output converter then uses
-ratio 4. The native engine now mirrors this: `params_.rate_hz` is the internal
-voice clock, `render_block` voice frames are `3/4` of output frames, the mix
-kernel runs before effects, and output conversion is direct at 44.1 kHz.
-Isolated dry drum probe: native vs original mode-1 waveform correlation
-`0.9999999999`, zero lag, RMS ratio `1.000`, and equal energy in all six
-1000–22050 Hz spectral bands.
+At 44.1 kHz the original driver runs voices **and the optional effect chain**
+at **33.075 kHz** (384 frames per 512 output frames). The mix kernel runs at
+the internal rate with ratio code 4 (direct), the effect chain processes those
+internal frames, and only the output converter resamples ratio code **3**
+(3 internal frames → 4 output frames, linear interpolation) to 44.1 kHz. The
+native engine now mirrors this order: `params_.rate_hz` is the internal voice
+clock, `render_block` voice frames are `3/4` of output frames, effects process
+those internal frames, and output conversion performs the 33.075→44.1 kHz
+resample. Isolated dry drum probe: native vs original mode-1 waveform
+correlation `0.9999999999`, zero lag, RMS ratio `1.000`, and equal energy in
+all six 1000–22050 Hz spectral bands.
 
 The float mix kernels (`sub_18D6E`, `sub_18DBA`, `sub_18D3F`, `sub_18C7D`)
 operate on stereo float pairs. `sub_18DBA` calls `sub_18C7D`, which converts

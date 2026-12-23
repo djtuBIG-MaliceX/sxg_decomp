@@ -1464,7 +1464,9 @@ void NativeEngine::update_effect_config() {
     }
     if (cho_on && cho_has_params) {
         auto apply_cho_params = [&](auto& cs) {
-            const float rate_hz = output_rate_hz_ > 0 ? static_cast<float>(output_rate_hz_) : 44100.0f;
+            const float rate_hz = params_.rate_hz > 0
+                ? static_cast<float>(params_.rate_hz)
+                : (output_rate_hz_ > 0 ? static_cast<float>(output_rate_hz_) : 44100.0f);
             const float lfo_param = static_cast<float>(cho.params[0] & 0x7Fu);
             const float lfo_hz = 0.05f * std::pow(800.0f, lfo_param / 127.0f);
             cs.cbbdc = std::max(0.000001f, lfo_hz * 8.0f / rate_hz);
@@ -1576,7 +1578,8 @@ void NativeEngine::update_effect_config() {
             for (size_t i = 0; i < var.params.size(); ++i) {
                 var_simple_.params[i] = static_cast<uint8_t>(var.params[i] & 0x7Fu);
             }
-            var_simple_.sample_rate = output_rate_hz_;
+            var_simple_.sample_rate = params_.rate_hz > 0
+                ? params_.rate_hz : output_rate_hz_;
             effects_.kernel_slice3 = &render_variation_simple_kernel;
             effects_.kernel_context3 = &var_simple_;
             var_simple_selected = true;
@@ -4452,7 +4455,8 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
     }
     var_simple_.control[0] =
         std::max(-1.0f, std::min(1.0f, control_sum));
-    var_simple_.sample_rate = output_rate_hz_;
+    var_simple_.sample_rate = params_.rate_hz > 0
+        ? params_.rate_hz : output_rate_hz_;
     // The simple variation family applies control depths internally. For the
     // ported driver kernels, apply the same summed MW/bend/CAT/AC control as
     // a wet-drive modulation around the nominal send gain.
@@ -4606,8 +4610,11 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
         put_u32(*voice, 340, word);
         put_u32(*voice, 60, pitch_rate_from_word(word, params_.rate_hz));
     }
+    (void)ratio;
     const int mix_ratio = output_rate_hz_ == 44100 ? 3 : 4;
-    const int output_ratio = ratio > 0 ? ratio : 4;
+    // The original driver runs effects at the internal voice clock and uses
+    // the output converter to resample 33.075 kHz -> 44.1 kHz (ratio 3).
+    const int output_ratio = mix_ratio;
     const bool silent = render_engine_block(
         params_, env_, frames, ring_.data(), ring_states_,
         out_state_, temp_.data(), pcm, mix_ratio, output_ratio, ml, mr,

@@ -129,10 +129,12 @@ bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
             render_voice_to_ring(voices[i], env, voice_frames);
         }
     }
-    dsp::mix_ring(ring, frames, mix_ratio, ring_states, temp);
+    // Effects run on the internal voice clock (33.075 kHz at 44.1 kHz
+    // output), matching the original driver: mix kernel direct, optional
+    // effect chain, then output conversion resamples to the output rate.
     if (effects != nullptr) {
         dsp::EffectState local_state;
-        process_effect_ring(ring, frames, *effects,
+        process_effect_ring(ring, internal_frames, *effects,
                             effect_state != nullptr ? *effect_state : local_state);
     }
     if (pcm_out != nullptr) {
