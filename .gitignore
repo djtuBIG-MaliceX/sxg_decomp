@@ -1,14 +1,21 @@
 # Original driver files and source banks (not redistributed)
-/sxgxgwdm.sys
-/sxgapi32.dll
-/sxgmacpl.cpl
-/sxgtkbar.exe
-/sxgbin21.tbl
-/sxgbin41.tbl
-/sxgwave2.tbl
-/sxgwave4.tbl
-/sxgmasys.tbl
+sxgxgwdm.sys
+sxgapi32.dll
+sxgmacpl.cpl
+sxgtkbar.exe
+sxgbin21.tbl
+sxgbin41.tbl
+sxgwave2.tbl
+sxgwave4.tbl
+sxgmasys.tbl
 /rom/decrypted/*.plain.bin
+*.dll
+*.sys
+*.vxd
+*.tbl
+*.obj
+*.a
+*.o
 
 # Local build/test output
 /build*/
