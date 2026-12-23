@@ -142,7 +142,7 @@ fully wired into normal playback.
 | `PuyoPuyo2_AreaC_XG.mid` | Native/original RMS ratio 0.95, envelope correlation 0.953, spectral correlation 0.966. |
 | `Alundra_TheVillageOfInoa.mid` | RMS ratio 0.95, envelope correlation 0.963, spectral correlation 0.950. |
 | `GM/mm2.mid` | RMS ratio 0.91, envelope correlation 0.983, spectral correlation 0.962. |
-| `nrpndecay.mid` | RMS ratio 0.924, envelope correlation 0.998, spectral correlation 0.787 (was 0.89/0.993/0.757) — delayed-decay transitions now wait for a subsequent 432/448 work-item tick, bringing drum-38 DT0/64/127 early trajectories and the midi envelope closer; residual high-frequency/attack-timing spectral delta remains. |
+| `nrpndecay.mid` | RMS ratio 0.924, envelope correlation 0.998, spectral correlation 0.787 (was 0.89/0.993/0.757) — delayed-decay transitions now wait for a subsequent 432/448 work-item tick, bringing drum-38 DT0/64/127 early trajectories and the midi envelope closer; residual high-frequency/attack-timing spectral delta remains. Probe data: original early drum attack field268 is ~0x1449e116 while native uses ~0x2893c240 (2x); halving the drum attack shortcut did not improve overall nrpndecay (RMS/spec unchanged, drum-38 DT64 slightly worse) and was reverted. |
 | `MIRROR.MID` | Mono RMS ratio 0.922 (stereo 0.940), envelope correlation 0.951, spectral correlation 0.950 (was 1.37/0.869/0.879) — GS routing/bend/drum channels, GS Drum Setup maps 1/2, and GS reverb macro/time behavior now track; dry/fx-off RMS ratio 1.05; GS character rebuild remains approximate. |
 | Builds | Native all targets (`sxg_native_tool`, `sxg_native_play`, `syxg50_clap`) and 32-bit original/VST player targets build successfully after the latest changes. |
 
