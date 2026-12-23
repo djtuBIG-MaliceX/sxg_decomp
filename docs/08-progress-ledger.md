@@ -31,7 +31,7 @@ fully wired into normal playback.
 | Key On / Off, velocity, note limits, velocity limits | DONE | `NativeEngine::note_on/note_off`, per-element note/velocity ranges, per-part note/velocity limits, velocity curves/attenuation. Drum one-shot rule below. |
 | CC0/32 Bank Select MSB/LSB | PARTIAL | Stored and applied at note-on; GM disables Bank Select; XG bank127 drum selection and GS section-0 drum map work. GS bank/tone-map remapping beyond that subset is incomplete. |
 | CC1 Modulation | DONE | Per-voice vibrato LFO uses part modulation depth/rate; vibrato delay is stored but not enforced. |
-| CC5 Portamento Time / CC65 Portamento / CC84 Portamento Control | DONE | `PartState` + `note_on` start-pitch portamento; source key from portamento control when set. |
+| CC5 Portamento Time / CC65 Portamento / CC84 Portamento Control | DONE | `PartState` + `note_on` start-pitch portamento; source key from portamento control when set. Portamento pitch update now runs after the EG-tick voice refresh (so it is not overwritten) and uses the driver `word_4F318` time table (VA 0x4F318) on the 128-frame update schedule. Verified XG/GS CC5=64 and CC5=100 glide timing against original; CC5=0/CC65=0 defaults remain off. |
 | CC6/38 Data Entry MSB/LSB | DONE | 14-bit entry; RPN/NRPN resolution applied. |
 | CC7 Volume / CC11 Expression | DONE | Part gain recalculated for sounding voices. |
 | CC10 Pan | DONE | Part pan + element/drum pan tables; sounding voices refreshed. |
@@ -122,7 +122,7 @@ fully wired into normal playback.
 | Receive channel routing (`rcv_channel`) | DONE | Public MIDI note/CC/bend/aftertouch/reset/program paths broadcast to every part whose Rx Channel matches the MIDI channel; verified two GS parts on the same Rx channel both render, with native/original RMS ratios 0.977 for single-part and broadcast probes. |
 | Detune | DONE | Stored from multipart SysEx and included in voice pitch offset in cents. |
 | Dry level | REFERENCE ONLY | Stored from multipart SysEx; original-driver probe showed no response to the tested dry-level write, so native intentionally matches original rather than forcing dry attenuation. |
-| Portamento | DONE | On/off/time/control and start-pitch glide implemented; exact time curve may still differ. |
+| Portamento | DONE | On/off/time/control and start-pitch glide implemented with driver `word_4F318` rate table; XG/GS CC5=64 and 100 glide curves verified against original. |
 | Filter EG / Pitch EG work-item machines | DONE | 432/448-frame tick schedule, live cutoff/pitch writes and release/attack/decay stages implemented; Puyo/Alundra comparisons improved substantially. |
 | AWM amplitude envelope / delayed decay | PARTIAL | Delayed stage-1 decay from element 71/74 and CC75; drum delayed decay from descriptor 15/CC75. NRPN active decay updates delayed rate for drums. Residual timing/spectral deltas remain. |
 | Drum note-off / one-shot rule | DONE | Descriptor bytes 14 and 15 are both zero only for sustaining XG drum voices (e.g. roll F1, whistle B4/C5). Those release on Note Off at rate index 80 (unless Drum Setup Rcv Note Off=0); all other drum descriptors are one-shot and ignore Note Off. GS/XG drum kits use the same descriptor rule; NRPN/CC75 decay still applies to one-shots. |

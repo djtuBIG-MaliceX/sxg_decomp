@@ -899,6 +899,38 @@ uint16_t pitch_word_from_cents(int cents) {
     return static_cast<uint16_t>((frac & 0x0FFFu) | (0x8u << 12));
 }
 
+float portamento_cents_per_sec(int time, int output_rate_hz) {
+    // Driver sub_36866 uses word_4F318[portamento_time] on each 128-frame
+    // voice update tick (word_4F318 is at driver VA 0x4F318). Time values
+    // below 24 use 2*table units per tick; values >= 24 use table/128.
+    static constexpr uint16_t kPortaRateTable[128] = {
+        1080, 1080, 840, 600, 480, 420, 360, 304,
+        240, 228, 210, 193, 183, 165, 150, 135,
+        120, 113, 103, 93, 84, 74, 65, 57,
+        11520, 11040, 10560, 10080, 9600, 9120, 8640, 8160,
+        7680, 7440, 7200, 6960, 6720, 6480, 6240, 6000,
+        5760, 5520, 5280, 5040, 4800, 4560, 4320, 4080,
+        3840, 3760, 3680, 3600, 3520, 3440, 3360, 3280,
+        3200, 3120, 3040, 2960, 2880, 2800, 2720, 2640,
+        2560, 2480, 2400, 2320, 2240, 2160, 2080, 2000,
+        1920, 1840, 1760, 1680, 1600, 1520, 1440, 1360,
+        1280, 1216, 1152, 1088, 1024, 960, 896, 832,
+        768, 744, 720, 696, 672, 648, 624, 600,
+        576, 552, 528, 504, 480, 456, 432, 408,
+        384, 368, 352, 336, 320, 304, 288, 272,
+        256, 240, 224, 208, 192, 176, 160, 144,
+        128, 112, 96, 80, 64, 48, 32, 16
+    };
+    if (time <= 0 || output_rate_hz <= 0) return 0.0f;
+    if (time > 127) time = 127;
+    const float units = time < 24
+        ? 2.0f * static_cast<float>(kPortaRateTable[time])
+        : static_cast<float>(kPortaRateTable[time]) / 128.0f;
+    // Pitch-word unit = 1/4096 octave; one update per 128 output frames.
+    return units * (1200.0f / 4096.0f) *
+           static_cast<float>(output_rate_hz) / 128.0f;
+}
+
 uint32_t pitch_rate_from_word(uint16_t word, int rate_hz) {
     const uint32_t low = word & 0x0FFFu;
     const int octave = (word >> 12) & 0x0Fu;
@@ -3745,8 +3777,8 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                 const int delta = (src_note - note) * 100;
                 start_pitch_cents = total_pitch_cents + delta;
                 porta_remaining = static_cast<float>(delta < 0 ? -delta : delta);
-                porta_rate = 1200.0f / (0.05f + (static_cast<float>(part.portamento_time) / 127.0f) * 2.0f);
-                if (porta_rate < 60.0f) porta_rate = 60.0f;
+                porta_rate = portamento_cents_per_sec(
+                    static_cast<int>(part.portamento_time), output_rate_hz_);
             }
         }
         // The driver sets voice flag bit 31 when chorus/variation sends are
@@ -3973,43 +4005,8 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
         }
     }
     render_frame_ += static_cast<uint64_t>(frames);
-    // Apply block-rate portamento and LFO pitch vibrato to active voices.
     const float block_seconds = output_rate_hz_ > 0
         ? static_cast<float>(frames) / static_cast<float>(output_rate_hz_) : 0.0f;
-    for (int i = 0; i < 512; ++i) {
-        if ((params_.active_mask[static_cast<size_t>(i >> 5)] & (1u << (i & 31))) == 0) continue;
-        const int ch = voice_channel_[static_cast<size_t>(i)];
-        if (ch < 0 || ch >= 16) continue;
-        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
-        if (voice == nullptr) continue;
-        const PartState& part = parts_[static_cast<size_t>(ch)];
-        int base = static_cast<int>(voice_base_pitch_cents_[static_cast<size_t>(i)]) +
-                   (static_cast<int>(pitch_eg_[static_cast<size_t>(i)].level) >> 2) +
-                   part_pitch_offset_cents(part) +
-                   static_cast<int>(part.note_shift) * 100 +
-                   transpose_semitones_ * 100 + master_tune_cents_ +
-                   part_aftertouch_pitch_cents(part, voice_note_[static_cast<size_t>(i)]);
-        float current = voice_porta_remaining_[static_cast<size_t>(i)] > 0.0f
-            ? voice_porta_cents_[static_cast<size_t>(i)]
-            : static_cast<float>(base);
-        if (voice_porta_remaining_[static_cast<size_t>(i)] > 0.0f) {
-            const float step = voice_porta_rate_[static_cast<size_t>(i)] * block_seconds;
-            const float diff = static_cast<float>(base) - current;
-            const float dist = diff < 0.0f ? -diff : diff;
-            if (step >= dist || step >= voice_porta_remaining_[static_cast<size_t>(i)]) {
-                current = static_cast<float>(base);
-                voice_porta_remaining_[static_cast<size_t>(i)] = 0.0f;
-            } else {
-                current += diff > 0.0f ? step : -step;
-                voice_porta_remaining_[static_cast<size_t>(i)] -= step;
-            }
-            voice_porta_cents_[static_cast<size_t>(i)] = current;
-        }
-        const int total = static_cast<int>(std::lround(current));
-        const uint16_t word = pitch_word_from_cents(total);
-        put_u32(*voice, 340, word);
-        put_u32(*voice, 60, pitch_rate_from_word(word, params_.rate_hz));
-    }
     // Combine MW / Bend / CAT / AC1 / AC2 variation control depths with the
     // matching per-part controller state. System/insertion variation controls
     // sum across routed parts (unmodulated parts contribute zero, rather than
@@ -4097,6 +4094,43 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
                 }
             }
         }
+    }
+    // Apply block-rate portamento after the EG-tick refresh; otherwise the
+    // per-tick voice pitch refresh overwrites the portamento pitch.
+    for (int i = 0; i < 512; ++i) {
+        if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+             (1u << (i & 31))) == 0) continue;
+        const int ch = voice_channel_[static_cast<size_t>(i)];
+        if (ch < 0 || ch >= 16) continue;
+        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
+        if (voice == nullptr) continue;
+        const PartState& part = parts_[static_cast<size_t>(ch)];
+        int base = static_cast<int>(voice_base_pitch_cents_[static_cast<size_t>(i)]) +
+                   (static_cast<int>(pitch_eg_[static_cast<size_t>(i)].level) >> 2) +
+                   part_pitch_offset_cents(part) +
+                   static_cast<int>(part.note_shift) * 100 +
+                   transpose_semitones_ * 100 + master_tune_cents_ +
+                   part_aftertouch_pitch_cents(part, voice_note_[static_cast<size_t>(i)]);
+        float current = voice_porta_remaining_[static_cast<size_t>(i)] > 0.0f
+            ? voice_porta_cents_[static_cast<size_t>(i)]
+            : static_cast<float>(base);
+        if (voice_porta_remaining_[static_cast<size_t>(i)] > 0.0f) {
+            const float step = voice_porta_rate_[static_cast<size_t>(i)] * block_seconds;
+            const float diff = static_cast<float>(base) - current;
+            const float dist = diff < 0.0f ? -diff : diff;
+            if (step >= dist || step >= voice_porta_remaining_[static_cast<size_t>(i)]) {
+                current = static_cast<float>(base);
+                voice_porta_remaining_[static_cast<size_t>(i)] = 0.0f;
+            } else {
+                current += diff > 0.0f ? step : -step;
+                voice_porta_remaining_[static_cast<size_t>(i)] -= step;
+            }
+            voice_porta_cents_[static_cast<size_t>(i)] = current;
+        }
+        const int total = static_cast<int>(std::lround(current));
+        const uint16_t word = pitch_word_from_cents(total);
+        put_u32(*voice, 340, word);
+        put_u32(*voice, 60, pitch_rate_from_word(word, params_.rate_hz));
     }
     // Apply MW/LFO vibrato after the EG-tick refresh above, otherwise the
     // EG refresh resets field 60 to the unmodulated pitch every tick and the
