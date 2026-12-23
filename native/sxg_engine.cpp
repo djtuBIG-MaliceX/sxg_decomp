@@ -2185,11 +2185,11 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
             const uint8_t value = data[0] & 0x7Fu;
             switch (param) {
                 case 1:
-                    // GS Play Note Number selects the drum sample/key used
-                    // for this input note. This is a sample remap, not a
-                    // transposition of the same drum voice.
-                    d.play_note = value;
-                    d.mask |= 1u << 16;
+                    // GS Drum Setup parameter 1 is the per-note coarse pitch
+                    // (centered at 0x40), despite the legacy "Play Note
+                    // Number" label in some GS tables.
+                    d.pitch_coarse = value;
+                    d.mask |= (1u << 4) | (1u << 16);
                     break;
                 case 2: d.level = value; d.mask |= 1u << 6; break;
                 case 3: d.alt_group = value; d.mask |= 1u << 13; break;
@@ -3586,12 +3586,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                 return false;
             }
         }
-        int lookup_note = note;
-        if (voice_mode_ == 0 && drum_override != nullptr &&
-            (drum_override->mask & (1u << 16)) != 0) {
-            lookup_note = static_cast<int>(drum_override->play_note);
-        }
-        if (!drum_lookup(*metadata_, part.program, lookup_note, drum_record,
+        if (!drum_lookup(*metadata_, part.program, note, drum_record,
                          drum_pitch_cents, drum_release_base, &drum_descriptor,
                          voice_mode_)) {
             return false;
@@ -3859,7 +3854,15 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                       element_tune;
         if (drum_override != nullptr) {
             if ((drum_override->mask & (1u << 4)) != 0) {
-                pitch_cents += (static_cast<int>(drum_override->pitch_coarse) - 64) * 100;
+                // GS Drum Setup parameter 1 replaces the descriptor's base
+                // coarse pitch; XG Drum Setup pitch coarse is a signed
+                // offset from 0x40.
+                // GS "Play Note Number" is centered at note 60 in the
+                // original driver's drum pitch path (probe: values
+                // 52/57/64/69 produce -8/-3/+4/+8 semitone shifts over the
+                // plain note).
+                const int base = (drum_override->mask & (1u << 16)) != 0 ? 60 : 64;
+                pitch_cents += (static_cast<int>(drum_override->pitch_coarse) - base) * 100;
             }
             if ((drum_override->mask & (1u << 5)) != 0) {
                 pitch_cents += static_cast<int>(drum_override->pitch_fine) - 64;

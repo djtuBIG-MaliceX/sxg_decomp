@@ -76,7 +76,7 @@ struct PitchEgState {
 class NativeEngine {
 public:
     struct DrumSetupOverride {
-        uint16_t mask = 0;
+        uint32_t mask = 0;
         uint8_t cutoff = 64;
         uint8_t resonance = 64;
         uint8_t attack = 64;
@@ -93,7 +93,6 @@ public:
         uint8_t alt_group = 0;
         uint8_t key_assign = 0;
         uint8_t decay2 = 64;
-        uint8_t play_note = 0;
     };
     void configure(const ParamTables& param_tables,
                    const StaticTables& render_tables,
