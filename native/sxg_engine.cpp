@@ -1544,8 +1544,12 @@ void NativeEngine::update_effect_config() {
     effects_.slice1_to0_r = rev_pr * rev_wet_gain;
     float cho_pl = 1.0f, cho_pr = 1.0f;
     pan_gains(cho.pan, cho_pl, cho_pr);
-    effects_.slice2_to0_l = 0.35546875f * cho_pl;
-    effects_.slice2_to0_r = 0.35546875f * cho_pr;
+    float cho_wet_gain = 1.0f;
+    if ((cho.params[9] & 0x7Fu) != 0) {
+        cho_wet_gain = static_cast<float>(cho.params[9] & 0x7Fu) / 127.0f;
+    }
+    effects_.slice2_to0_l = 0.35546875f * cho_pl * cho_wet_gain;
+    effects_.slice2_to0_r = 0.35546875f * cho_pr * cho_wet_gain;
     float var_pl = 1.0f, var_pr = 1.0f;
     pan_gains(var.pan, var_pl, var_pr);
     effects_.slice3_to0_l = 0.70703125f * var_pl;
