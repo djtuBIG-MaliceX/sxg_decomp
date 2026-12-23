@@ -38,6 +38,7 @@ uint32_t compute_effect_disable_mask(uint32_t cbba8, uint32_t cbbae,
 
 int render_voice_to_ring(NativeVoiceSlot& voice, const VoiceRenderEnv& env,
                          int frames) {
+    static constexpr uint32_t kZeroLfoTable[4] = {0, 0, 0, 0};
     if (voice.state == nullptr) {
         return 0;
     }
@@ -50,10 +51,18 @@ int render_voice_to_ring(NativeVoiceSlot& voice, const VoiceRenderEnv& env,
         std::memcpy(&value, state + 24, 4);
         return value;
     }();
-    if (flags & 0x200u) {
-        return render_voice_16bit(state, env);
+    VoiceRenderTables tables{};
+    VoiceRenderEnv local_env = env;
+    if (env.tables != nullptr && (flags & 0x80u) == 0) {
+        tables = *env.tables;
+        tables.table304 = kZeroLfoTable;
+        tables.table308 = kZeroLfoTable;
+        local_env.tables = &tables;
     }
-    return render_voice_8bit(state, env);
+    if (flags & 0x200u) {
+        return render_voice_16bit(state, local_env);
+    }
+    return render_voice_8bit(state, local_env);
 }
 
 void process_effect_ring(float* ring, int frames, const EffectConfig& effects,

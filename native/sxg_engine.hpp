@@ -272,6 +272,7 @@ private:
     void refresh_voice_pitch(int channel);
     void apply_rpn_nrpn(int channel);
     const DrumSetupOverride* drum_setup_for(int channel, int note) const;
+    void clear_voice_metadata(int index);
     void deactivate_index(int index);
     void reset_xg_effects();
     void reset_effect_dsp();

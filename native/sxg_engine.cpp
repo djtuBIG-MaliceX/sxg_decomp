@@ -941,6 +941,20 @@ constexpr uint32_t kEnvRateTable[128] = {
 
 constexpr uint32_t kTable480D0[4] = {0, 0, 0x07FFFFFFu, 0x07FFFFFFu};
 constexpr uint32_t kTable480F0[4] = {0, 0x03FFFFFFu, 0xFBFFFFFFu, 0xF8000000u};
+// Driver tables used to turn element LFO bytes into voice LFO fields:
+// byte_4EE68 (wave selector), byte_4F698 (filter depth), byte_4F8D0
+// (speed index).  Values match sxgxgwdm.sys .rdata.
+constexpr uint8_t kLfoWaveSelect[8] = {0, 64, 64, 64, 0, 0, 20, 0};
+constexpr uint8_t kLfoFilterDepth[32] = {
+    0, 2, 4, 8, 12, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 127,
+    0, 6, 12, 18, 24, 30, 36, 42, 50, 58, 64, 72, 80, 88, 96, 104,
+};
+constexpr uint8_t kLfoSpeedMap[64] = {
+    0, 9, 16, 20, 24, 26, 28, 30, 32, 33, 34, 35, 36, 37, 38, 39,
+    40, 41, 41, 42, 42, 42, 43, 43, 44, 44, 45, 45, 46, 46, 47, 47,
+    48, 48, 49, 49, 49, 49, 49, 50, 50, 50, 50, 51, 51, 51, 51, 52,
+    52, 52, 52, 53, 53, 53, 53, 54, 54, 54, 54, 55, 55, 55, 55, 56,
+};
 
 void put_u32(VoiceParamState& v, int off, uint32_t value) {
     std::memcpy(v.bytes.data() + off, &value, sizeof(value));
@@ -1100,6 +1114,45 @@ void init_note_template(VoiceParamState& v, uint32_t rate_scale,
             put_u32(v, 332, 0x03FF0000u);
             put_u32(v, 336, 2u);
             flags = (flags & ~3u) | 2u;
+        }
+        const uint8_t lfo_wave = kLfoWaveSelect[elem[5] & 7u];
+        if ((lfo_wave & 0x40u) != 0) {
+            flags |= 0x80u;
+            put_u32(v, 304, 0x000480D0u);
+            put_u32(v, 308, 0x000480F0u);
+        } else {
+            flags &= ~0x80u;
+            put_u32(v, 304, 0x000480C0u);
+            put_u32(v, 308, 0x000480E0u);
+        }
+        const uint32_t lfo_speed = kLfoSpeedMap[elem[7] & 0x3Fu];
+        put_u32(v, 300,
+                rate_scale * tables.table47d40[static_cast<size_t>(lfo_speed) & 0x3Fu]);
+        int amp_depth = static_cast<int>(elem[12]);
+        if (amp_depth > 15) amp_depth = 15;
+        int filter_depth = 0;
+        if (elem[11] != 0) {
+            int index = static_cast<int>(elem[11]);
+            if (index > 31) index = 31;
+            const int raw = 2 * kLfoFilterDepth[static_cast<size_t>(index)];
+            filter_depth = raw & 0xE0;
+        }
+        put_u32(v, 348, static_cast<uint32_t>(32 * amp_depth));
+        put_u32(v, 352, static_cast<uint32_t>(4 * filter_depth));
+        const bool double_depth = (flags & 0x80u) != 0;
+        const int depth_scale = double_depth ? 2 : 1;
+        put_u32(v, 92,
+                static_cast<uint32_t>(depth_scale * 32 * amp_depth));
+        put_u32(v, 96,
+                static_cast<uint32_t>(depth_scale * 4 * filter_depth));
+        if (get_u32(v, 100) != 0 || get_u32(v, 96) != 0 ||
+            get_u32(v, 92) != 0) {
+            flags &= ~0x40u;
+        } else {
+            flags |= 0x40u;
+            put_u32(v, 316, 0u);
+            put_u32(v, 312, 0u);
+            put_u32(v, 20, 0u);
         }
         put_u32(v, 24, flags);
     }
@@ -2651,11 +2704,10 @@ void NativeEngine::set_polyphony(int voices) {
     }
 }
 
-void NativeEngine::deactivate_index(int index) {
+void NativeEngine::clear_voice_metadata(int index) {
     if (index < 0 || index >= 512) {
         return;
     }
-    deactivate_voice(params_, index);
     voice_note_[static_cast<size_t>(index)] = -1;
     voice_channel_[static_cast<size_t>(index)] = -1;
     voice_pending_release_[static_cast<size_t>(index)] = 0;
@@ -2673,6 +2725,14 @@ void NativeEngine::deactivate_index(int index) {
     voice_delayed_decay_pending_[static_cast<size_t>(index)] = 0;
     voice_delayed_decay_target_[static_cast<size_t>(index)] = 0;
     voice_delayed_decay_rate_[static_cast<size_t>(index)] = 0;
+}
+
+void NativeEngine::deactivate_index(int index) {
+    if (index < 0 || index >= 512) {
+        return;
+    }
+    deactivate_voice(params_, index);
+    clear_voice_metadata(index);
 }
 
 void NativeEngine::release_voice_mono(int index, int channel) {
@@ -3881,7 +3941,6 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             // negative (template/delayed) path.
             int desc_attack =
                 drum_descriptor != nullptr ? static_cast<int>(drum_descriptor[13]) : 0;
-            if (desc_attack > 94) desc_attack = 94;
             const int a4 = desc_attack >> 1;
             const int delta = static_cast<int>(part.attack_time) - 64;
             int attack_c7;
@@ -3900,8 +3959,13 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             }
             if (attack_c7 < 4) attack_c7 = 4;
             if (attack_c7 < 32) attack_c7 = 32;
-            if (attack_c7 == 127) attack_c7 = -1;
-            if (attack_c7 >= 128) attack_c7 = 126 - attack_c7;
+            bool special_attack = false;
+            if (attack_c7 >= 128) {
+                attack_c7 = 126 - attack_c7;
+                special_attack = true;
+            } else if (attack_c7 == 127) {
+                attack_c7 = -1;
+            }
             if (attack_c7 >= 0) {
                 const uint32_t attack_rate =
                     scale * params_.tables->table47ec0[
@@ -3915,11 +3979,32 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                 put_u32(*voice, 336, 1u);
                 vf = (vf & ~3u) | 1u;
             } else {
-                // Negative attack path: one-shot template starts at zero
-                // and decays toward the 4-stage target before delayed decay.
                 put_u32(*voice, 332, 0x03FF0000u);
                 put_u32(*voice, 336, 2u);
-                drum_zero_start = true;
+                if (special_attack) {
+                    // sub_3C52C special mode (descriptor byte 13 > 94):
+                    // stage 0 targets zero, then stage 1 decays directly to
+                    // the silent target using the wrapped attack index and
+                    // descriptor byte 15 as the stage rate.
+                    const uint32_t special_index =
+                        static_cast<uint32_t>(attack_c7) & 0x7Fu;
+                    const uint32_t special_rate =
+                        scale * params_.tables->table47cc0[special_index & 0x7Fu];
+                    put_u32(*voice, 268, special_rate);
+                    put_u32(*voice, 288, special_rate);
+                    put_u32(*voice, 276, 0u);
+                    const uint32_t decay_index =
+                        drum_descriptor != nullptr
+                            ? static_cast<uint32_t>(drum_descriptor[15]) & 0x7Fu
+                            : 0u;
+                    put_u32(*voice, 292,
+                            scale * params_.tables->table47cc0[decay_index]);
+                    put_u32(*voice, 280, 0x07F80000u);
+                } else {
+                    // Negative attack path: one-shot template starts at zero
+                    // and decays toward the 4-stage target before delayed decay.
+                    drum_zero_start = true;
+                }
             }
             put_u32(*voice, 24, vf);
             if (drum_override != nullptr && drum_override->mask != 0) {
@@ -4624,6 +4709,22 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
              (1u << (i & 31))) == 0) continue;
         VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
         if (voice == nullptr) continue;
+        // sub_17A14: once the EG enters the near-silent region
+        // (field64 > 0x05FF0000) while still short of its current stage
+        // target, the driver steals the voice into the spare/work list so
+        // the active slot is immediately reusable. Without this, voices with
+        // high sustain targets accumulate until the pool fills.
+        const uint32_t stage = get_u32(*voice, 272);
+        if (stage < 2u) {
+            const uint32_t current = get_u32(*voice, 64);
+            const uint32_t stage_target =
+                get_u32(*voice, static_cast<int>(276u + 4u * stage));
+            if (current < stage_target && current > 0x05FF0000u) {
+                steal_voice(params_, i);
+                clear_voice_metadata(i);
+                continue;
+            }
+        }
         if (get_u32(*voice, 24) & 0x20000u) {
             deactivate_index(i);
         }
