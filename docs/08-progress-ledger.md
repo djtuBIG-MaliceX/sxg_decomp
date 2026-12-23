@@ -142,9 +142,9 @@ fully wired into normal playback.
 | `PuyoPuyo2_AreaC_XG.mid` | Native/original RMS ratio 0.95, envelope correlation 0.953, spectral correlation 0.966. |
 | `Alundra_TheVillageOfInoa.mid` | RMS ratio 0.95, envelope correlation 0.963, spectral correlation 0.950. |
 | `GM/mm2.mid` | RMS ratio 0.91, envelope correlation 0.983, spectral correlation 0.962. |
-| `nrpndecay.mid` | RMS ratio 0.932, envelope correlation 0.998, spectral correlation 0.785 (was 0.89/0.993/0.757) — delayed-decay transitions now wait for a subsequent 432/448 work-item tick, bringing drum-38 DT0/64/127 early trajectories and the midi envelope closer; residual high-frequency/attack-timing spectral delta remains; VST reference check shows native-vs-VST spectral 0.797 and original-vs-VST 0.768, so part of the residual is shared between references while per-segment waveform lags of 78-182 samples indicate driver event-dispatch jitter differences. Native-vs-VST waveform aligns at a roughly fixed -170-sample offset (correlation 0.666 vs -0.056 at zero), but aligned spectral correlation stays 0.797, confirming the remaining timbre/envelope delta is not just timeline offset. Probe data: original early drum attack field268 is ~0x1449e116 while native uses ~0x2893c240 (2x); halving the drum attack shortcut did not improve overall nrpndecay (RMS/spec unchanged, drum-38 DT64 slightly worse) and was reverted. Drum filter coefficient/flag now matches original dumps (0x3F600000, flag 0x4000 clear for maximal cutoff), improving nrpndecay RMS 0.924 -> 0.932 and MIRROR slightly. Remaining dump difference: original drum f140=0x3F800000 vs native 0x3F400000 (44100 Hz filter_coeff_scale 0.75); globally setting the scale to 1.0 left nrpndecay output unchanged and was reverted. |
+| `nrpndecay.mid` | RMS ratio 0.944, envelope correlation 0.998, spectral correlation 0.798 (was 0.89/0.993/0.757) — delayed-decay transitions now wait for a subsequent 432/448 work-item tick, bringing drum-38 DT0/64/127 early trajectories and the midi envelope closer; residual high-frequency/attack-timing spectral delta remains; VST reference check shows native-vs-VST spectral 0.797 and original-vs-VST 0.768, so part of the residual is shared between references while per-segment waveform lags of 78-182 samples indicate driver event-dispatch jitter differences. Native-vs-VST waveform aligns at a roughly fixed -170-sample offset (correlation 0.666 vs -0.056 at zero), but aligned spectral correlation stays 0.797, confirming the remaining timbre/envelope delta is not just timeline offset. Probe data: original early drum attack field268 is ~0x1449e116 while native uses ~0x2893c240 (2x); halving the drum attack shortcut did not improve overall nrpndecay (RMS/spec unchanged, drum-38 DT64 slightly worse) and was reverted. Drum filter coefficient/flag now matches original dumps (0x3F600000, flag 0x4000 clear for maximal cutoff), improving nrpndecay RMS 0.924 -> 0.932 and MIRROR slightly. Remaining dump difference: original drum f140=0x3F800000 vs native 0x3F400000 (44100 Hz filter_coeff_scale 0.75); globally setting the scale to 1.0 left nrpndecay output unchanged and was reverted. |
 | GS single-program probes (PC 5/26/27/37/48/50/60/81/95) | Native/original RMS ratios 0.92-1.13, confirming GS reset + program selection matches the driver for tested MIRROR melodic tones; full GS bank/tone-map table still not exhaustively audited. |
-| `MIRROR.MID` | Mono RMS ratio 0.940 (stereo 0.939), envelope correlation 0.952, spectral correlation 0.940 (was 1.37/0.869/0.879) — GS routing/bend/drum channels, GS Drum Setup maps 1/2, and GS reverb macro/time behavior now track; dry/fx-off RMS ratio 1.05; GS character rebuild remains approximate. |
+| `MIRROR.MID` | Mono/stereo RMS ratio 0.977, envelope correlation 0.955, spectral correlation 0.950 (was 1.37/0.869/0.879) — GS routing/bend/drum channels, GS Drum Setup maps 1/2, and GS reverb macro/time behavior now track; dry/fx-off RMS ratio 1.05; GS character rebuild remains approximate. |
 | Builds | Native all targets (`sxg_native_tool`, `sxg_native_play`, `syxg50_clap`) and 32-bit original/VST player targets build successfully after the latest changes. |
 
 ### Highest-priority remaining gaps
@@ -210,17 +210,22 @@ This section supersedes older status cells below where they conflict.
   payload/address through `qs300_bulk()`; live voice import remains separate.
 - **Chorus dry/wet edit parameter**: `cho.params[9]` now scales the
   slice2 return output; default zero remains bypass.
-- **XG/GM reverb output normalization**: XG type presets (`1..19`) now apply
-  the driver's normalized output scale (`0.571x`) to captured output taps;
-  GS macro custom presets are untouched. CC91=127 wet-difference RMS now
-  matches original exactly (`0.00378` vs `0.00378`) and full-mix ratios are
-  1.006 at CC91=40 / 1.061 at CC91=127 for both XG and GM routes.
+- **Reverb bus scaling/polarity**: restored the driver's normalized 1/32
+  send scalar with inverted polarity and 48x makeup (`slice1_gain = -1.5`)
+  while using the captured driver coefficients directly, removing the
+  temporary type-preset output/feedback scaling. Long sustained ocarina
+  reverb wet-difference RMS matches original exactly (`0.01839` vs `0.01839`);
+  MIRROR mono/stereo RMS is 0.977; nrpndecay 0.944/0.998/0.798.
 - **Reverb dry/wet edit parameter**: fixed `rev.params[9]` wet gain being
   applied before return pan setup and then overwritten; pan and wet gain now
   combine. Probe with param 9 = none/64/2 shows expected reverb tail scaling.
 - **Variation control-depth summation**: simple variation modulation now sums
   active MW/Bend/CAT/AC1/AC2 control-depth contributions across routed parts
   rather than averaging over all 16 parts; default zero-control behavior unchanged.
+- **Note Off voice pairing**: a Note Off now releases only the oldest active
+  note instance for that key (all elements of that instance), leaving newer
+  same-key retriggers sounding. Verified with two-overlap/one-Note-Off probes;
+  also improves nrpndecay/MIRROR dense-note behavior.
 - **GS effect pre-LPF**: reverb (`40 01 32`) and chorus (`40 01 39`)
   pre-LPF values apply a one-pole low-pass to the corresponding effect send
   slices (`EffectConfig::pre_lpf1/2`); 0 stays bypass. Character (`40 01 31`)
@@ -306,7 +311,7 @@ This section supersedes older status cells below where they conflict.
 - **Per-voice Filter/Pitch EG**: native now runs the driver's filter and pitch EG work-item state machines in the 432/448-frame tick schedule, including live cutoff/pitch writes between render chunks. Filter/pitch rate key and velocity offsets use the original signed-char arithmetic, fixing the default piano filter-EG regression below middle C.
 - **AWM amplitude decay**: the native voice applies the driver's delayed stage-1 decay update (`elem[71]/elem[74]` plus part CC75) once the initial stage-1 envelope reaches its element-73 target, so piano decays to silence and Planet's two elements enter delayed decay at the driver's timing (Planet RMS 0.5/1/2 s: 841/584/101 vs original 943/658/118). Drum voices use descriptor bytes 14/15 for the initial and delayed decay and also switch to delayed target `-1` when the initial target is reached; active NRPN decay changes refresh the stored delayed rate.
 - **Voice slot lifecycle**: finished voices (`voice flags & 0x20000`) are retired after rendering; release tails no longer consume polyphony slots. A 540-note stress probe kept the highest used slot at 52 instead of exhausting 512.
-- **Default effect send levels**: reverb and chorus slice send makeup calibrated to the original driver's wet/dry ratios; XG type reverb output taps now use the normalized driver scale (CC91=127 wetdiff 0.00378 vs original 0.00378), while GS macro custom presets retain their own captured scale. Default reverb/chorus are audible rather than effectively dry.
+- **Default effect send levels**: reverb/chorus use the driver's normalized bus send scalar (`slice1_gain=-1.5` with inverted polarity for reverb, `slice2=-1.5` for chorus); captured driver reverb coefficients are used unscaled. Long sustained ocarina wet RMS now matches original exactly (0.01839).
 - **XG Bank MSB 127**: in XG mode Bank MSB 127 selects the drum table on any channel, and a drum channel whose bank is changed away from 127 uses melodic voices. Channel 9 bank 0 matches channel 0 piano exactly; channel 0 bank 127 matches channel 9 drums exactly.
 - **Reverb/chorus type builders**: type coefficient sets are now captured/ported from the original driver builders (`sub_19723`/`sub_19A39` reverb, `sub_1A2FD`/`sub_1A59A` chorus) into `native/sxg_effect_presets.cpp` and selected when the effect type changes without overwriting live parameter edits. Verified reverb type 1 vs 2 rendering trends match original.
 - **Verified probes**: Planet/Waspy pitch/band probes remain aligned with the original RMS/centroid envelopes; B3 long-note RMS matches original at 0.1/1/2/3/3.9 s (native 1276/786/339/134/48 vs original 1263/701/310/121/44).

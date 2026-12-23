@@ -1418,10 +1418,6 @@ void NativeEngine::update_effect_config() {
         // already at that scale).
         reverb_output_base_ = {reverb_.cbcd4, reverb_.cbcd8,
                                reverb_.cbd04, reverb_.cbd08};
-        if (reverb_preset_type > 0 && reverb_preset_type < 20) {
-            constexpr float kTypeReverbOutputScale = 0.571f;
-            for (auto& tap : reverb_output_base_) tap *= kTypeReverbOutputScale;
-        }
         applied_reverb_type_ = reverb_preset_type;
     }
     {
@@ -1513,9 +1509,9 @@ void NativeEngine::update_effect_config() {
     xg_effects_[0].active = rev_on;
     xg_effects_[1].active = cho_on;
     xg_effects_[2].active = var_on;
-    // Reverb return level is applied inside the kernel output taps above;
-    // the slice mixer adds the kernel output at unity like sub_250E0.
-    effects_.slice1_gain = 1.0f;
+    // Driver reverb bus uses the normalized 1/32 send scalar with inverted
+    // polarity and 48x makeup; return level scales the kernel output taps.
+    effects_.slice1_gain = -1.5f;
     const float cho_scale = cho.return_level == 0 ? 0.0f
         : static_cast<float>(cho.return_level) / 64.0f;
     effects_.slice2_l = -0.03125f * cho_scale * 48.0f;
@@ -2165,6 +2161,8 @@ void NativeEngine::configure(const ParamTables& param_tables,
     voice_sound118_.fill(0);
     voice_is_drum_.fill(0);
     voice_alt_group_.fill(0);
+    voice_instance_.fill(0);
+    next_note_instance_ = 1;
     voice_attack_time_.fill(64);
     voice_decay_time_.fill(64);
     part_last_note_.fill(-1);
@@ -2238,6 +2236,8 @@ void NativeEngine::reset_voices() {
     voice_sound118_.fill(0);
     voice_is_drum_.fill(0);
     voice_alt_group_.fill(0);
+    voice_instance_.fill(0);
+    next_note_instance_ = 1;
     voice_attack_time_.fill(64);
     voice_decay_time_.fill(64);
     part_last_note_.fill(-1);
@@ -3226,6 +3226,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         }
     }
 
+    const uint32_t note_instance = next_note_instance_++;
     auto spawn_voice = [&](const uint8_t* elem, const SampleRecord* rec) -> bool {
         int voice_index = -1;
         for (int i = 0; i < polyphony_; ++i) {
@@ -3633,6 +3634,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         voice_element_[static_cast<size_t>(voice_index)] = elem;
         voice_drum_desc_[static_cast<size_t>(voice_index)] = drum_descriptor;
         voice_alt_group_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(alt_group);
+        voice_instance_[static_cast<size_t>(voice_index)] = note_instance;
         voice_velocity_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(velocity & 0x7F);
         voice_lfo_phase_[static_cast<size_t>(voice_index)] = 0.0f;
         voice_lfo_delay_[static_cast<size_t>(voice_index)] =
@@ -3688,9 +3690,31 @@ void NativeEngine::note_off_part(int channel, int note) {
             drum_force_release = true;
         }
     }
+    // A Note Off releases the oldest active note instance for this key;
+    // repeated same-key retriggers leave newer instances sounding, as the
+    // driver does (verified with two-overlap / one-Note-Off probes).
+    uint32_t oldest_instance = 0;
+    bool have_instance = false;
     for (int i = 0; i < 512; ++i) {
+        if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+             (1u << (i & 31))) == 0) continue;
         if (voice_note_[static_cast<size_t>(i)] != note ||
             voice_channel_[static_cast<size_t>(i)] != channel) {
+            continue;
+        }
+        const uint32_t id = voice_instance_[static_cast<size_t>(i)];
+        if (!have_instance || id < oldest_instance) {
+            have_instance = true;
+            oldest_instance = id;
+        }
+    }
+    if (!have_instance) return;
+    for (int i = 0; i < 512; ++i) {
+        if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+             (1u << (i & 31))) == 0) continue;
+        if (voice_note_[static_cast<size_t>(i)] != note ||
+            voice_channel_[static_cast<size_t>(i)] != channel ||
+            voice_instance_[static_cast<size_t>(i)] != oldest_instance) {
             continue;
         }
         if (voice_is_drum_[static_cast<size_t>(i)] != 0 && !drum_force_release) {

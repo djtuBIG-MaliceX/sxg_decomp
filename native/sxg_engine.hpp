@@ -212,6 +212,8 @@ private:
     std::array<int8_t, 16> part_last_note_{};
     std::array<uint8_t, 512> voice_attack_time_{};
     std::array<uint8_t, 512> voice_decay_time_{};
+    std::array<uint32_t, 512> voice_instance_{};
+    uint32_t next_note_instance_ = 1;
     std::array<float, 512> voice_porta_cents_{};
     std::array<float, 512> voice_porta_remaining_{};
     std::array<float, 512> voice_porta_rate_{};
