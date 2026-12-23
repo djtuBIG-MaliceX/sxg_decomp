@@ -2396,6 +2396,7 @@ void NativeEngine::sysex(const std::vector<uint8_t>& bytes) {
         case SysExKind::GmReset:
             all_notes_off();
             voice_mode_ = 1;
+            gm_mode_ = true;
             reset_all_parts();
             for (auto& part : parts_) {
                 part.xg_raw[0x40] = 0;  // GM: Bank Select receive disabled
@@ -2406,6 +2407,7 @@ void NativeEngine::sysex(const std::vector<uint8_t>& bytes) {
         case SysExKind::Gm2Reset:
             all_notes_off();
             voice_mode_ = 1;
+            gm_mode_ = true;
             reset_all_parts();
             reset_xg_effects();
             update_effect_config();
@@ -2414,6 +2416,7 @@ void NativeEngine::sysex(const std::vector<uint8_t>& bytes) {
         case SysExKind::GsReset:
             all_notes_off();
             voice_mode_ = 0;  // GS / TG300B bank/index path
+            gm_mode_ = false;
             reset_all_parts();
             if (parts_.size() > 9) {
                 parts_[9].part_mode = 1;      // GS default Map1
@@ -2429,6 +2432,7 @@ void NativeEngine::sysex(const std::vector<uint8_t>& bytes) {
         case SysExKind::XgReset:
             all_notes_off();
             voice_mode_ = 1;
+            gm_mode_ = false;
             reset_all_parts();
             reset_xg_effects();
             update_effect_config();
@@ -3646,7 +3650,11 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         return false; // Rcv NOTE MESSAGE off
     }
     if (!part.sysex_program_locked) {
-        if (part.xg_raw[0x40] == 0) {
+        if (gm_mode_ && channel == 9) {
+            // GM reserves channel 10 for drums regardless of Bank Select.
+            bank_msb = 0x7F;
+            bank_lsb = 0;
+        } else if (part.xg_raw[0x40] == 0) {
             // GM mode disables Bank Select. The default drum part keeps its
             // internal drum bank; other parts use bank 0.
             if (part.part_mode != 0) {
@@ -3654,6 +3662,16 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             } else {
                 bank_msb = 0;
             }
+            bank_lsb = 0;
+        }
+        if (voice_mode_ == 1 && !gm_mode_ && channel == 9 &&
+            part.part_mode != 0 &&
+            !xg_channel10_melodic_bank_select_ &&
+            bank_msb != 0x7F) {
+            // Default XG drum part stays on the drum table when Bank Select
+            // tries to choose a melodic bank. Set
+            // channel10_melodic_bank_select=true in config.ini to opt in.
+            bank_msb = 0x7F;
             bank_lsb = 0;
         }
         part.bank_msb = static_cast<uint8_t>(bank_msb & 0x7F);
@@ -3677,13 +3695,18 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             velocity = adjusted;
         }
     }
-    // XG: Bank MSB 127 selects the drum table on any channel; the default
-    // drum channel (part_mode != 0) starts there and becomes melodic if its
-    // bank is explicitly changed away from 127.  GS keeps the part-mode
-    // constraint.
-    const bool is_drum = voice_mode_ == 1
-        ? (part.bank_msb == 0x7F)
-        : (part.part_mode != 0);
+    // GM reserves channel 10 for drums. XG uses bank MSB 127 on any channel,
+    // while the default drum part stays on drums unless
+    // channel10_melodic_bank_select is enabled or XG part mode was explicitly
+    // changed to melodic. GS keeps the part-mode drum-channel selection.
+    const bool xg_channel10_drum =
+        channel == 9 && part.part_mode != 0 &&
+        !xg_channel10_melodic_bank_select_;
+    const bool is_drum = (gm_mode_ && channel == 9)
+        ? true
+        : voice_mode_ == 1
+            ? (part.bank_msb == 0x7F || xg_channel10_drum)
+            : (part.part_mode != 0);
     SampleRecord drum_record{};
     int drum_pitch_cents = 0;
     int drum_release_base = 0;

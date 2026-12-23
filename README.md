@@ -78,6 +78,30 @@ sxg_native_play --list-midi
 # sxg_live.native.wav), Q/Esc to stop
 ```
 
+### Native configuration (`config.ini`)
+
+`sxg_native_play`, `sxg_native_tool native-render`, and `syxg50_clap.clap`
+load defaults from `config.ini`. Search order is `SYXG50_CONFIG` override,
+the executable/plugin directory and its ancestors, then the current working
+directory. For the CLAP plugin the directory containing the `.clap` comes
+before the working directory. CLI flags override config values.
+
+The root example [`config.ini`](config.ini) carries these `[native]` keys:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `polyphony` | `512` | Default voice limit, clamped to 24..512 |
+| `meta_bank` | `sxgbin41.tbl` | Default metadata table |
+| `wave_bank` | `sxgwave4.tbl` | Default wave bank |
+| `waveset` | `4MB` | Fallback bank selection (`2MB`/`4MB`) when explicit bank keys are absent |
+| `channel10_melodic_bank_select` | `false` | Opt in to melodic presets on XG channel 10 via MIDI CC0/32 Bank Select |
+
+GM mode always keeps MIDI channel 10 on drums; GS uses the SysEx
+drum-channel/part-mode setting (default channel 10). XG normally keeps the
+default drum part on channel 10 when Bank Select changes its bank; set
+`channel10_melodic_bank_select = true` to restore melodic bank selection on
+channel 10.
+
 `sxg_original_play` is the 32-bit C++ player that natively maps and executes
 the original `sxgxgwdm.sys` image without Unicorn or Python:
 
@@ -111,6 +135,9 @@ SMF file:
 ```bash
 sxg_native_tool native-render sxgbin41.tbl sxgwave4.tbl song.mid out.wav 44100
 ```
+
+The native core has optional Catch2 tests under `tests/`. Initialize the
+submodule and configure with `-DSXG_BUILD_TESTS=ON`, then run `ctest`.
 
 `tools/sxg_render.py` remains the reference playback path for full parity.
 

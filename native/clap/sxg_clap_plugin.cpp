@@ -1,5 +1,6 @@
 #include <clap/clap.h>
 
+#include "sxg_config.hpp"
 #include "sxg_embedded_tables.hpp"
 #include "sxg_engine.hpp"
 #include "sxg_rom.hpp"
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -27,28 +29,42 @@ bool file_exists(const std::filesystem::path& p) {
     return std::filesystem::is_regular_file(p, ec);
 }
 
-std::filesystem::path find_data_dir() {
-    std::vector<std::filesystem::path> candidates;
-    if (const char* env = std::getenv("SYXG50_DATA_DIR")) {
-        if (*env) {
-            candidates.emplace_back(env);
+std::filesystem::path find_asset_file(const std::string& name,
+                                      const sxg::NativeConfig& config,
+                                      const std::filesystem::path& plugin_dir) {
+    const std::filesystem::path configured(name);
+    std::error_code ec;
+    if (configured.is_absolute()) {
+        return file_exists(configured) ? configured : std::filesystem::path{};
+    }
+    if (const char* env = std::getenv("SYXG50_DATA_DIR"); env != nullptr && *env) {
+        const auto candidate = std::filesystem::path(env) / configured;
+        if (file_exists(candidate)) {
+            return candidate;
         }
     }
-    candidates.emplace_back(std::filesystem::current_path());
-    if (!g_plugin_path.empty()) {
-        std::error_code ec;
-        auto p = std::filesystem::absolute(g_plugin_path, ec);
-        if (!ec) {
-            auto dir = p.parent_path();
-            for (int i = 0; i < 5 && !dir.empty(); ++i) {
-                candidates.push_back(dir);
-                dir = dir.parent_path();
+    if (!config.base_directory.empty()) {
+        const auto candidate = config.base_directory / configured;
+        if (file_exists(candidate)) {
+            return candidate;
+        }
+    }
+    const auto cwd_candidate = std::filesystem::current_path(ec) / configured;
+    if (!ec && file_exists(cwd_candidate)) {
+        return cwd_candidate;
+    }
+    if (!plugin_dir.empty()) {
+        auto dir = plugin_dir;
+        for (int i = 0; i < 5 && !dir.empty(); ++i) {
+            const auto candidate = dir / configured;
+            if (file_exists(candidate)) {
+                return candidate;
             }
-        }
-    }
-    for (const auto& dir : candidates) {
-        if (file_exists(dir / "sxgbin41.tbl") && file_exists(dir / "sxgwave4.tbl")) {
-            return dir;
+            const auto parent = dir.parent_path();
+            if (parent == dir) {
+                break;
+            }
+            dir = parent;
         }
     }
     return {};
@@ -90,13 +106,42 @@ void reset_plugin_state(PluginState& p) {
 }
 
 bool load_engine(PluginState& p) {
-    const auto dir = find_data_dir();
-    if (dir.empty()) {
+    std::filesystem::path plugin_dir;
+    if (!g_plugin_path.empty()) {
+        std::error_code ec;
+        const auto absolute = std::filesystem::absolute(g_plugin_path, ec);
+        plugin_dir = (ec ? std::filesystem::path(g_plugin_path) : absolute)
+                         .parent_path();
+    }
+
+    sxg::NativeConfig config;
+    if (const auto config_path = sxg::find_native_config_file(plugin_dir)) {
+        std::string error;
+        if (!sxg::load_native_config(*config_path, config, &error)) {
+            std::fprintf(stderr, "syxg50_clap: config error in %s: %s\n",
+                         config_path->string().c_str(), error.c_str());
+            config = sxg::NativeConfig{};
+        }
+    }
+
+    const bool two_meg = config.waveset && *config.waveset == 2;
+    const std::string meta_name =
+        (config.meta_bank && !config.meta_bank->empty())
+            ? *config.meta_bank
+            : (two_meg ? "sxgbin21.tbl" : "sxgbin41.tbl");
+    const std::string wave_name =
+        (config.wave_bank && !config.wave_bank->empty())
+            ? *config.wave_bank
+            : (two_meg ? "sxgwave2.tbl" : "sxgwave4.tbl");
+    const auto meta_path = find_asset_file(meta_name, config, plugin_dir);
+    const auto wave_path = find_asset_file(wave_name, config, plugin_dir);
+    if (meta_path.empty() || wave_path.empty()) {
         return false;
     }
+
     try {
-        p.metadata = sxg::Metadata::parse(sxg::read_file((dir / "sxgbin41.tbl").string()));
-        const auto encrypted = sxg::read_file((dir / "sxgwave4.tbl").string());
+        p.metadata = sxg::Metadata::parse(sxg::read_file(meta_path.string()));
+        const auto encrypted = sxg::read_file(wave_path.string());
         p.wave = sxg::stage1_decrypt(encrypted);
         p.param_tables = sxg::parse_param_tables(sxg::embedded::param_tables,
                                                   sxg::embedded::param_tables_size);
@@ -104,6 +149,11 @@ bool load_engine(PluginState& p) {
                                                     sxg::embedded::static_tables_size);
         p.engine.configure(p.param_tables, p.static_tables, p.wave, &p.metadata);
         p.engine.set_sample_rate(static_cast<int>(p.sample_rate));
+        if (config.polyphony) {
+            p.engine.set_polyphony(*config.polyphony);
+        }
+        p.engine.set_xg_channel10_melodic_bank_select(
+            config.channel10_melodic_bank_select);
         p.loaded = true;
         reset_plugin_state(p);
         return true;

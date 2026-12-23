@@ -1,3 +1,6 @@
 [submodule "extern/clap"]
 	path = extern/clap
 	url = https://github.com/free-audio/clap.git
+[submodule "extern/Catch2"]
+	path = extern/Catch2
+	url = https://github.com/catchorg/Catch2.git

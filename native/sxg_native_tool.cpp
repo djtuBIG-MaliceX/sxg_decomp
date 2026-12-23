@@ -1,5 +1,6 @@
 #include "sxg_rom.hpp"
 #include "sxg_smf.hpp"
+#include "sxg_config.hpp"
 #include "sxg_midi_state.hpp"
 #include "sxg_sysex.hpp"
 #include "sxg_voice.hpp"
@@ -252,9 +253,23 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
     auto wave = sxg::stage1_decrypt(sxg::read_file(wave_path));
     auto param_tables = sxg::load_param_tables("native/sxg_param_tables.bin");
     auto static_tables = sxg::load_static_tables("native/sxg_tables.bin");
+    sxg::NativeConfig config;
+    if (const auto config_path = sxg::find_native_config_file(
+            sxg::native_executable_directory())) {
+        std::string error;
+        if (!sxg::load_native_config(*config_path, config, &error)) {
+            std::cerr << "warning: config " << config_path->string()
+                      << ": " << error << "\n";
+        }
+    }
     sxg::NativeEngine engine;
     engine.configure(param_tables, static_tables, wave, &meta);
     engine.set_sample_rate(rate);
+    if (config.polyphony) {
+        engine.set_polyphony(*config.polyphony);
+    }
+    engine.set_xg_channel10_melodic_bank_select(
+        config.channel10_melodic_bank_select);
     const auto smf = sxg::parse_smf(sxg::read_file(midi_path));
     const auto times = sxg::timing_map(smf);
     std::vector<int16_t> pcm;

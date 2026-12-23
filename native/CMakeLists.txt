@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(SXG_CORE_SOURCES
     sxg_rom.cpp
+    sxg_config.cpp
     sxg_smf.cpp
     sxg_sysex.cpp
     sxg_midi_state.cpp

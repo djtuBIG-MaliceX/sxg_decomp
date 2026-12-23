@@ -4,6 +4,7 @@
 // Press W to toggle WAV logging; press Q or Esc to stop early.
 
 #include "sxg_audio.hpp"
+#include "sxg_config.hpp"
 #include "sxg_console_key.hpp"
 #include "sxg_embedded_tables.hpp"
 #include "sxg_engine.hpp"
@@ -32,16 +33,19 @@ struct Options {
     std::string meta_path;
     std::string wave_path;
     std::string wav_path;
+    std::string config_path;
     std::string backend = "auto";
     int rate = 44100;
     int block_frames = 512;
     int polyphony = 512;
+    bool polyphony_set = false;
     double tail_seconds = 2.0;
     double duration_seconds = -1.0;
     bool start_logging = false;
     bool quiet = false;
     bool list_midi = false;
     int midi_device = -1;
+    sxg::NativeConfig native_config;
 };
 
 int usage() {
@@ -52,8 +56,13 @@ int usage() {
         << "With no MIDI file, sxg_native_play opens a live MIDI input device.\n"
         << "  --list-midi        list available MIDI input devices and exit\n"
         << "  --midi-device N    live MIDI input device index (default: first)\n"
-        << "  --meta PATH        metadata table (default: sxgbin41.tbl)\n"
-        << "  --wave PATH        wave table (default: sxgwave4.tbl)\n"
+        << "  --config PATH      config.ini path (default: search near executable,\n"
+        << "                     ancestors, then working directory; SYXG50_CONFIG\n"
+        << "                     overrides the search)\n"
+        << "  --meta PATH        metadata table (default: config.ini meta_bank or\n"
+        << "                     sxgbin41.tbl)\n"
+        << "  --wave PATH        wave table (default: config.ini wave_bank or\n"
+        << "                     sxgwave4.tbl)\n"
         << "  --rate HZ          11025, 22050 or 44100 (default: 44100)\n"
         << "  --poly N           polyphony, 24..512 (default: 512)\n"
         << "  --block FRAMES     render block size, 64..4096 (default: 512)\n"
@@ -110,6 +119,10 @@ bool parse_args(int argc, char** argv, Options& opt) {
         if (arg == "--help" || arg == "-h") {
             usage();
             std::exit(0);
+        } else if (arg == "--config") {
+            const char* v = need_value("--config");
+            if (!v) return false;
+            opt.config_path = v;
         } else if (arg == "--meta") {
             const char* v = need_value("--meta");
             if (!v) return false;
@@ -134,6 +147,7 @@ bool parse_args(int argc, char** argv, Options& opt) {
             const char* v = need_value("--poly");
             if (!v) return false;
             opt.polyphony = std::stoi(v);
+            opt.polyphony_set = true;
         } else if (arg == "--block") {
             const char* v = need_value("--block");
             if (!v) return false;
@@ -176,6 +190,57 @@ bool parse_args(int argc, char** argv, Options& opt) {
     }
     opt.polyphony = std::max(24, std::min(512, opt.polyphony));
     opt.block_frames = std::max(64, std::min(4096, opt.block_frames));
+    return true;
+}
+
+bool load_native_playback_config(Options& opt) {
+    std::optional<std::filesystem::path> config_path;
+    if (!opt.config_path.empty()) {
+        config_path = std::filesystem::path(opt.config_path);
+        if (!file_exists(*config_path)) {
+            std::cerr << "error: config file not found: " << opt.config_path
+                      << "\n";
+            return false;
+        }
+    } else {
+        config_path = sxg::find_native_config_file(
+            sxg::native_executable_directory());
+    }
+
+    if (config_path) {
+        std::string error;
+        if (!sxg::load_native_config(*config_path, opt.native_config, &error)) {
+            std::cerr << "warning: config " << config_path->string()
+                      << ": " << error << "\n";
+            opt.native_config = sxg::NativeConfig{};
+        }
+    }
+
+    if (!opt.polyphony_set && opt.native_config.polyphony) {
+        opt.polyphony = *opt.native_config.polyphony;
+    }
+    opt.polyphony = std::max(24, std::min(512, opt.polyphony));
+
+    auto resolve_bank = [&](std::string& target,
+                            const std::optional<std::string>& configured) {
+        if (!target.empty() || !configured || configured->empty()) {
+            return;
+        }
+        auto path = sxg::resolve_native_config_path(opt.native_config, *configured);
+        if (!file_exists(path)) {
+            if (const char* env = std::getenv("SYXG50_DATA_DIR");
+                env != nullptr && *env) {
+                const auto data_candidate =
+                    std::filesystem::path(env) / path.filename();
+                if (file_exists(data_candidate)) {
+                    path = data_candidate;
+                }
+            }
+        }
+        target = path.string();
+    };
+    resolve_bank(opt.meta_path, opt.native_config.meta_bank);
+    resolve_bank(opt.wave_path, opt.native_config.wave_bank);
     return true;
 }
 
@@ -271,8 +336,12 @@ std::vector<uint8_t> load_stage1_wave(const sxg::Metadata& meta,
 
 int run_playback(const Options& opt) {
     const bool live = opt.midi_path.empty();
-    const std::string meta_path = resolve_data_file(opt.meta_path, "sxgbin41.tbl");
-    const std::string wave_path = resolve_data_file(opt.wave_path, "sxgwave4.tbl");
+    const bool two_meg = opt.native_config.waveset &&
+                         *opt.native_config.waveset == 2;
+    const std::string meta_path = resolve_data_file(
+        opt.meta_path, two_meg ? "sxgbin21.tbl" : "sxgbin41.tbl");
+    const std::string wave_path = resolve_data_file(
+        opt.wave_path, two_meg ? "sxgwave2.tbl" : "sxgwave4.tbl");
     const std::string wav_path =
         opt.wav_path.empty()
             ? (live ? std::string("sxg_live.native.wav") : default_wav_path(opt.midi_path))
@@ -289,6 +358,8 @@ int run_playback(const Options& opt) {
     engine.configure(param_tables, static_tables, wave, &meta);
     engine.set_sample_rate(opt.rate);
     engine.set_polyphony(opt.polyphony);
+    engine.set_xg_channel10_melodic_bank_select(
+        opt.native_config.channel10_melodic_bank_select);
 
     sxg::SmfFile smf;
     std::vector<int64_t> event_frames;
@@ -500,6 +571,9 @@ int main(int argc, char** argv) {
                 std::cout << dev.index << ": " << dev.name << "\n";
             }
             return 0;
+        }
+        if (!load_native_playback_config(opt)) {
+            return 1;
         }
         return run_playback(opt);
     } catch (const std::exception& exc) {

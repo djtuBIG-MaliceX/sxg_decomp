@@ -103,6 +103,12 @@ public:
     void set_sample_rate(int rate_hz);
     void set_polyphony(int voices);
     int polyphony() const { return polyphony_; }
+    void set_xg_channel10_melodic_bank_select(bool allow) {
+        xg_channel10_melodic_bank_select_ = allow;
+    }
+    bool xg_channel10_melodic_bank_select() const {
+        return xg_channel10_melodic_bank_select_;
+    }
     bool note_on(int channel, int note, int velocity,
                  int bank_msb = 0, int bank_lsb = 0, int program = 0);
     void note_off(int channel, int note);
@@ -165,6 +171,8 @@ private:
     int master_tune_cents_ = 0;
     int transpose_semitones_ = 0;
     uint8_t voice_mode_ = 1;  // 0 = GS/TG300B path, 1 = XG/GM path
+    bool gm_mode_ = false;
+    bool xg_channel10_melodic_bank_select_ = false;
     bool active_sensing_seen_ = false;
     uint64_t active_sensing_frame_ = 0;
     uint64_t render_frame_ = 0;
