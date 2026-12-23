@@ -1996,6 +1996,7 @@ void NativeEngine::sysex(const std::vector<uint8_t>& bytes) {
             reset_xg_effects();
             update_effect_config();
             break;
+        case SysExKind::Tg300bOn:
         case SysExKind::GsReset:
             all_notes_off();
             voice_mode_ = 0;  // GS / TG300B bank/index path

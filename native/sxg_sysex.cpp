@@ -47,6 +47,14 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
     }
 
     if (info.manufacturer == 0x43) {
+        // Yamaha TG300B mode on (GS-compatible mode alias used by DB50XG):
+        // F0 43 71 7E 09 01 F7.
+        if (bytes.size() >= 6 && bytes[2] == 0x71 && bytes[3] == 0x7E &&
+            bytes[4] == 0x09 && bytes[5] == 0x01) {
+            info.device = bytes[2];
+            info.kind = SysExKind::Tg300bOn;
+            return info;
+        }
         // XG native bulk dump: F0 43 0n 4C <countH countL>
         // <addrH addrM addrL> <data...> <checksum> F7.
         if (bytes.size() >= 10 && (bytes[2] & 0xF0) == 0x00 &&
@@ -143,6 +151,7 @@ const char* sysex_kind_name(SysExKind kind) {
         case SysExKind::Gm2Reset: return "gm2-reset";
         case SysExKind::XgReset: return "xg-reset";
         case SysExKind::GsReset: return "gs-reset";
+        case SysExKind::Tg300bOn: return "tg300b-on";
         case SysExKind::XgParameter: return "xg-parameter";
         case SysExKind::XgBulkDump: return "xg-bulk-dump";
         case SysExKind::GsParameter: return "gs-parameter";

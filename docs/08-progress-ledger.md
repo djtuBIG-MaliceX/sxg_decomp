@@ -86,7 +86,7 @@ fully wired into normal playback.
 | GS Drum Setup `41 01..08 rr`, `41 11..18 rr` | PARTIAL | Map 1/Map 2 level, assign group, pan, reverb/chorus sends, Rcv Note Off/On applied per GS part mode 1/2. Play Note Number is accepted but not applied as pitch: original probes with values 36/60/65 produced identical voice pitch fields, and applying it made MIRROR toms far too wide. |
 | GS Effect1 macro parameters `40 01 30..3F` | PARTIAL | Reverb/chorus macro mapping, return/level, time/delay/feedback/rate/depth/send-to-reverb parsed. Reverb/chorus pre-LPF values now apply a one-pole low-pass to effect send slices; character is stored but not yet mapped to coefficients. Original GS character probe 0..7 showed non-monotonic timbre/level changes (tail centroid 397,522,420,679,702,478,307,307 Hz), so it reflects distinct presets/coefficient sets rather than a simple filter; a coefficient table is still needed. Driver effect-update dispatch is `sub_193A4`: slot/type routing calls reverb builders `sub_19723` / `sub_19A39` (and chorus builders `sub_1A2FD` / `sub_1A59A`), which is the next place to extract per-character coefficient presets. |
 | GS Part parameters `40 1n/2n xx` | PARTIAL | Tone/program, Rx channel storage, assign mode storage, rhythm part mode, note shift, volume, velocity sense storage, pan, note limits, chorus/reverb send, scale tuning, bend pitch control implemented. Full GS tone map, velocity sense application, assign mode/mono behavior, and receive-channel routing are incomplete. |
-| TG300B-specific parameters | MISSING | GS reset alias recognized, but TG300-specific System/Effect/Part messages are not implemented. |
+| TG300B-specific parameters | PARTIAL | `F0 43 71 7E 09 01 F7` TG300B-mode-on is classified as `tg300b-on` and dispatches the GS-compatible mode reset; TG300-specific parameter messages beyond that remain unimplemented. |
 | QS300 User Normal Voice Bulk Dump (`4B`) | PARTIAL | Both 4B bulk/parameter forms are classified and raw payload/address stored (`qs300_bulk()`/`qs300_bulk_address()`); voice import into live state is not implemented. |
 | Active Sensing timeout | DONE | Handled in `render_block`. |
 | Unknown SysEx | DONE (ignored) | Dropped without altering state. |
@@ -201,6 +201,9 @@ This section supersedes older status cells below where they conflict.
   messages now resolve and apply to every part whose `rcv_channel` matches.
   Two GS parts sharing one Rx channel both render; probes match original at
   0.977 RMS ratio. Single-part/global reset paths unchanged.
+- **TG300B mode-on SysEx**: `43 71 7E 09 01` is now classified as
+  `tg300b-on` and applies the GS-compatible reset path; verified with
+  `sysex-info` and offline rendering.
 - **QS300 4B bulk capture**: Yamaha `43 0n 4B` bulk and parameter-change
   forms are classified as XG bulk dumps, and `NativeEngine` retains the raw
   payload/address through `qs300_bulk()`; live voice import remains separate.

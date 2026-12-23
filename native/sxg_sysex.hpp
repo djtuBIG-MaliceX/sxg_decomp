@@ -13,6 +13,7 @@ enum class SysExKind {
     Gm2Reset,
     XgReset,
     GsReset,
+    Tg300bOn,
     XgParameter,
     XgBulkDump,
     GsParameter,
