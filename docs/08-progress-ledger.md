@@ -117,7 +117,7 @@ fully wired into normal playback.
 | Note/velocity limits and element key/velocity ranges | DONE | Enforced in `note_on`. |
 | Pitch keytracking (element 15/16) | DONE | Element byte 15 selects {100,50,20,10,5,0}% key scaling around byte 16 center; verified against original for SFX programs (e.g. PC 122/123, 118/119, 125/126/127). |
 | Multi-part part mode / drum-channel map | PARTIAL | XG Bank MSB 127 and GS section-0 drum map work; GS/XG drum reset/mode interactions partly tested. |
-| Mono/poly, key assign, assign mode | PARTIAL | CC126 mono mode releases prior notes on the part and CC127 restores poly allocation; GS assign-mode/key-assign voice behavior remains incomplete. |
+| Mono/poly, key assign, assign mode | PARTIAL | CC126 mono mode releases prior notes on the part and CC127 restores poly allocation; GS Assign Mode 0 / XG Key Assign 0 now releases previous same-key voices with the driver's fast tail (default Limited Multi still layers). Limited-Multi per-key voice caps remain unimplemented. |
 | Receive channel routing (`rcv_channel`) | PARTIAL | Public MIDI note/CC/bend/aftertouch/reset paths resolve the part whose Rx Channel matches the MIDI channel; a single matching part is selected (no multi-part broadcast). |
 | Detune | DONE | Stored from multipart SysEx and included in voice pitch offset in cents. |
 | Dry level | REFERENCE ONLY | Stored from multipart SysEx; original-driver probe showed no response to the tested dry-level write, so native intentionally matches original rather than forcing dry attenuation. |
@@ -191,6 +191,10 @@ This section supersedes older status cells below where they conflict.
   coefficient `0x3F600000` with filter flag `0x4000` clear for maximal cutoff;
   `nrpndecay` RMS 0.924 -> 0.932, MIRROR mono 0.922 -> 0.925 / stereo
   0.940 -> 0.943.
+- **Single assign mode** (`NativeEngine::note_on`): GS Assign Mode 0 and
+  XG Key Assign 0 now release previous same-key voices instead of cutting or
+  layering them; original GS probe showed the previous slot entering release
+  with a fast tail. Default Limited Multi behavior is unchanged.
 - **Universal / system resets** (`NativeEngine::sysex`): Universal Master
   Volume (`F0 7F 7F 04 01 ll mm F7`), Logical/Standalone Master Tuning,
   GM/GM2/XG/GS resets, and common GS master volume / reverb / chorus macro

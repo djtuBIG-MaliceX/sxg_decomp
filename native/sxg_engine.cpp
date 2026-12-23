@@ -3127,17 +3127,19 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
         }
     }
 
-    // GS SINGLE assignment: only GS/TG300B rhythm parts explicitly set to
-    // Assign Mode 0 (SINGLE) cut the previous instance of the same key.
-    // XG drum retriggers layer (verified with repeated kick-note probes).
-    if (is_drum && voice_mode_ == 0 && part.assign_mode == 0) {
+    // Assign Mode / Key Assign 0 (SINGLE): a new note releases the previous
+    // instance of the same key on the part (the driver leaves its fast
+    // release tail active, verified with GS Assign Mode 0 probes). Default
+    // Limited Multi keeps repeated notes layered.
+    const bool single_assign =
+        (voice_mode_ == 0) ? (part.assign_mode == 0) : (part.key_assign == 0);
+    if (single_assign) {
         for (int i = 0; i < polyphony_; ++i) {
             if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
                  (1u << (i & 31))) == 0) continue;
-            if (voice_is_drum_[static_cast<size_t>(i)] == 0) continue;
             if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
             if (voice_note_[static_cast<size_t>(i)] != note) continue;
-            deactivate_index(i);
+            release_voice(i, channel);
         }
     }
 
