@@ -8,7 +8,8 @@ sxgbin41.tbl
 sxgwave2.tbl
 sxgwave4.tbl
 sxgmasys.tbl
-/rom/decrypted/*.plain.bin
+
+*.plain.bin
 *.dll
 *.sys
 *.vxd
@@ -23,6 +24,8 @@ sxgmasys.tbl
 /rendered/
 /*.wav
 /tools/__pycache__/
+/rom
+/docs/decompiled/
 *.pyc
 *.obj
 *.exe

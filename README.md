@@ -6,6 +6,11 @@ This repository documents and reimplements the Yamaha XG SoftSynthesizer
 based on a binary analysis of the Windows driver(s) powering it, for the
 purpose of enhancement and expansion.
 
+While there will be differences, this is first and foremost a black-box reverse-engineering
+effort to recreate XG MIDI playback based on how the original stuff worked, and possibly
+enhance how they work without resorting to expensive CPU emulation.  More importantly,
+the goal is to bring XG MIDI multiplatform!
+
 # Quick start
 
 ```bash
@@ -34,9 +39,7 @@ cmake --build build-win64 --config Release
 
 ## Reverse-engineering inputs
 
-===========================================================================
-**NO COPYRIGHTED WAVEROMS OR SYSTEM FILES ARE TO BE COMMITED IN THIS REPO**
-===========================================================================
+<strong>NO COPYRIGHTED WAVEROMS OR SYSTEM FILES ARE TO BE COMMITED IN THIS REPO</strong>
 
 The original binaries and wavetable sources are **not** committed to this
 repository. Supply them locally in the repository root to run the emulator
@@ -57,9 +60,7 @@ harness. The files used for the analysis and their SHA-1 hashes are:
 
 This list is subject to expand based on ongoing research inputs.
 
-The reverse-engineered function map, entrypoint analysis, IOCTL/control-panel
-mapping, ROM decryption, DSP analysis, and reconstruction roadmap are under
-[`docs/`](docs/README.md).
+Bot-friendly research dump all located in [`docs/`](docs/README.md).
 
 ## Notes
 
