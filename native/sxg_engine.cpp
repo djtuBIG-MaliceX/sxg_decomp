@@ -3420,9 +3420,8 @@ void NativeEngine::control_change_part(int channel, int cc, int value) {
             all_notes_off(channel);
             break;
         case 126:
-            // Driver sub_33DF4 accepts mono mode only for M <= 16; larger
-            // values are ignored.
-            if (v <= 16) {
+            // XG mono mode: any nonzero value enables mono mode.
+            if (v != 0) {
                 p.mono_poly = 0;
                 all_notes_off(channel);
             }
