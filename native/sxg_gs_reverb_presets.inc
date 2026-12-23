@@ -1,5 +1,5 @@
-void apply_reverb_gs_macro_preset(ReverbState& s, int macro) {
-    switch (macro) {
+void apply_reverb_gs_character_preset(ReverbState& s, int character) {
+    switch (character) {
         case 0: {
             s.cbbe4 = 0x1.8000000000000p-6f;
             s.cbbe8 = 0x1.f000000000000p-1f;

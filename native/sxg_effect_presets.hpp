@@ -11,7 +11,7 @@ struct Effect21af4State;
 // normal 44.1 kHz startup configuration.  Dynamic filter/delay state is
 // intentionally left untouched.
 void apply_reverb_type_preset(ReverbState& state, int type);
-void apply_reverb_gs_macro_preset(ReverbState& state, int macro);
+void apply_reverb_gs_character_preset(ReverbState& state, int character);
 void apply_chorus_type_preset(Effect21e4cState& chorus, Effect21af4State& chorus4,
                               int type);
 

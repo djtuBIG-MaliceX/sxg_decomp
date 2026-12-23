@@ -1258,7 +1258,7 @@ void NativeEngine::update_effect_config() {
     const XgEffectState& cho = xg_effects_[1];
     const XgEffectState& var = xg_effects_[2];
     const int reverb_internal_type = rev.gs_reverb_macro >= 0
-        ? (rev.gs_reverb_macro <= 5 ? 100 + rev.gs_reverb_macro : 0)
+        ? (rev.gs_reverb_macro <= 5 ? 1 : 0)  // GS macro selection uses the base reverb; character picks coefficients
         : xg_reverb_internal_type(rev.type_msb, rev.type_lsb);
     const bool rev_on = reverb_internal_type > 0;
     bool cho_on = false;
@@ -1402,23 +1402,22 @@ void NativeEngine::update_effect_config() {
     // only when the selected type changes; live edit parameters afterwards
     // must not be overwritten by a type preset.
     const int reverb_preset_type = rev_on ? reverb_internal_type : 0;
-    if (reverb_preset_type != applied_reverb_type_) {
-        if (reverb_preset_type >= 100 && reverb_preset_type <= 105) {
-            apply_reverb_gs_macro_preset(reverb_, reverb_preset_type - 100);
+    const int reverb_character = (rev.gs_reverb_macro >= 0 && rev_on)
+        ? static_cast<int>(rev.character) : -1;
+    if (reverb_preset_type != applied_reverb_type_ ||
+        reverb_character != applied_reverb_character_) {
+        if (rev.gs_reverb_macro >= 0 && rev_on && rev.character <= 5) {
+            apply_reverb_gs_character_preset(reverb_, rev.character);
         } else if (reverb_preset_type > 0 && reverb_preset_type < 20) {
             apply_reverb_type_preset(reverb_, reverb_preset_type);
         } else {
             init_default_reverb_state(reverb_);
             if (!reverb_buffer_.empty()) reverb_.buffer = reverb_buffer_.data();
         }
-        // Output tap coefficients in the original driver are the type's
-        // base values scaled by reverb return level / 64.  The preset tables
-        // contain the captured type-builder values; XG type presets need the
-        // driver's normalized output scale applied (GS macro captures are
-        // already at that scale).
         reverb_output_base_ = {reverb_.cbcd4, reverb_.cbcd8,
                                reverb_.cbd04, reverb_.cbd08};
         applied_reverb_type_ = reverb_preset_type;
+        applied_reverb_character_ = reverb_character;
     }
     {
         const float rev_scale_calc = rev.return_level == 0 ? 0.0f
@@ -1511,7 +1510,7 @@ void NativeEngine::update_effect_config() {
     xg_effects_[2].active = var_on;
     // Driver reverb bus uses the normalized 1/32 send scalar with inverted
     // polarity and 48x makeup; return level scales the kernel output taps.
-    effects_.slice1_gain = -1.5f;
+    effects_.slice1_gain = -1.77f;
     const float cho_scale = cho.return_level == 0 ? 0.0f
         : static_cast<float>(cho.return_level) / 64.0f;
     effects_.slice2_l = -0.03125f * cho_scale * 48.0f;
@@ -1845,19 +1844,10 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
     if (hi == 0x40 && mid == 0x01) {
         const uint8_t value = data[0] & 0x7F;
         switch (lo) {
-            case 0x30: { // REVERB MACRO: 0 Room1,1 Room2,2 Room3,3 Hall1,4 Hall2,5 Plate,6 Delay,7 Pan Delay
-                // The original driver maps GS macros 0..5 onto XG reverb
-                // types; macro 6/7 (delay types) leave the reverb block off.
-                static constexpr uint8_t kReverbMacroMsb[8] = {2, 2, 2, 1, 1, 4, 0, 0};
-                static constexpr uint8_t kReverbMacroLsb[8] = {0, 1, 2, 0, 1, 0, 0, 0};
-                xg_effects_[0].type_msb = kReverbMacroMsb[value & 7u];
-                xg_effects_[0].type_lsb = kReverbMacroLsb[value & 7u];
+            case 0x30: // REVERB MACRO: S-YXG50 uses the GS character table over its base reverb
                 xg_effects_[0].gs_reverb_macro = static_cast<int8_t>(value & 7u);
-                xg_effects_[0].params.fill(0);
-                reset_effect_dsp();
                 update_effect_config();
                 break;
-            }
             case 0x31: xg_effects_[0].character = value; update_effect_config(); break; // REVERB CHARACTER
             case 0x32: xg_effects_[0].pre_lpf = value; update_effect_config(); break; // REVERB PRE-LPF
             case 0x33: xg_effects_[0].return_level = value; update_effect_config(); break; // REVERB LEVEL
@@ -2005,6 +1995,8 @@ void NativeEngine::sysex(const std::vector<uint8_t>& bytes) {
             reset_all_parts();
             if (parts_.size() > 9) parts_[9].part_mode = 1;  // GS default Map1
             reset_xg_effects();
+            xg_effects_[0].gs_reverb_macro = 4;
+            xg_effects_[0].character = 4;
             update_effect_config();
             break;
         case SysExKind::XgReset:

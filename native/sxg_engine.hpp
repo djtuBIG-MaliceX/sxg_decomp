@@ -236,6 +236,7 @@ private:
     uint32_t eg_tick_index_ = 0;
     int32_t eg_frames_until_tick_ = 0;
     int applied_reverb_type_ = -1;
+    int applied_reverb_character_ = -1;
     int applied_chorus_type_ = -1;
     std::array<float, 4> reverb_output_base_{};
 
