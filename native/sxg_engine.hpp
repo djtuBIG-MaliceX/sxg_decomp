@@ -208,6 +208,7 @@ private:
     std::array<float, 512> voice_porta_remaining_{};
     std::array<float, 512> voice_porta_rate_{};
     std::array<float, 512> voice_lfo_phase_{};
+    std::array<float, 512> voice_lfo_delay_{};
     std::array<FilterEgState, 512> filter_eg_{};
     std::array<PitchEgState, 512> pitch_eg_{};
     // AWM amplitude envelope: once the initial stage-1 target (element

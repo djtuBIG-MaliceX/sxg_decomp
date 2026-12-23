@@ -2106,6 +2106,7 @@ void NativeEngine::configure(const ParamTables& param_tables,
     voice_porta_remaining_.fill(0.0f);
     voice_porta_rate_.fill(0.0f);
     voice_lfo_phase_.fill(0.0f);
+    voice_lfo_delay_.fill(0.0f);
     for (auto& st : filter_eg_) st = FilterEgState{};
     for (auto& st : pitch_eg_) st = PitchEgState{};
     eg_tick_index_ = 0;
@@ -2178,6 +2179,7 @@ void NativeEngine::reset_voices() {
     voice_porta_remaining_.fill(0.0f);
     voice_porta_rate_.fill(0.0f);
     voice_lfo_phase_.fill(0.0f);
+    voice_lfo_delay_.fill(0.0f);
     for (auto& st : filter_eg_) st = FilterEgState{};
     for (auto& st : pitch_eg_) st = PitchEgState{};
     eg_tick_index_ = 0;
@@ -3488,6 +3490,11 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
         voice_drum_desc_[static_cast<size_t>(voice_index)] = drum_descriptor;
         voice_alt_group_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(alt_group);
         voice_velocity_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(velocity & 0x7F);
+        voice_lfo_phase_[static_cast<size_t>(voice_index)] = 0.0f;
+        voice_lfo_delay_[static_cast<size_t>(voice_index)] =
+            (part.vibrato_delay == 64)
+                ? 0.0f
+                : (static_cast<float>(part.vibrato_delay) / 127.0f) * 2.0f;
         voice_sound117_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(sound117);
         voice_sound118_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(sound118);
         voice_is_drum_[static_cast<size_t>(voice_index)] = is_drum ? 1 : 0;
@@ -3610,7 +3617,13 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
             voice_porta_cents_[static_cast<size_t>(i)] = current;
         }
         float vib_cents = 0.0f;
+        float& lfo_delay = voice_lfo_delay_[static_cast<size_t>(i)];
+        if (lfo_delay > 0.0f) {
+            lfo_delay -= block_seconds;
+            if (lfo_delay < 0.0f) lfo_delay = 0.0f;
+        }
         if (voice_is_drum_[static_cast<size_t>(i)] == 0 &&
+            lfo_delay <= 0.0f &&
             part.modulation != 0 && part.vibrato_depth != 0) {
             const float rate_hz = 1.0f + (static_cast<float>(part.vibrato_rate) / 127.0f) * 9.0f;
             float& phase = voice_lfo_phase_[static_cast<size_t>(i)];
