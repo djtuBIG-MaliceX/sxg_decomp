@@ -142,7 +142,7 @@ fully wired into normal playback.
 | `PuyoPuyo2_AreaC_XG.mid` | Native/original RMS ratio 0.95, envelope correlation 0.953, spectral correlation 0.966. |
 | `Alundra_TheVillageOfInoa.mid` | RMS ratio 0.95, envelope correlation 0.963, spectral correlation 0.950. |
 | `GM/mm2.mid` | RMS ratio 0.91, envelope correlation 0.983, spectral correlation 0.962. |
-| `nrpndecay.mid` | RMS ratio 0.90, envelope correlation 0.993, spectral correlation 0.750 — residual filter/spectral mismatch. |
+| `nrpndecay.mid` | RMS ratio 0.89, envelope correlation 0.993, spectral correlation 0.757 — residual spectral mismatch. Isolated drum-38 debug shows native delayed-decay transition fires on the next 256-frame render block (~frame 2606) while the original holds the initial target until its 432/448 work-item tick boundary (~frame 3088/3536); timing of delayed-decay transitions against the driver tick schedule remains the main lead. |
 | `MIRROR.MID` | Mono RMS ratio 0.914 (stereo 0.929), envelope correlation 0.952, spectral correlation 0.950 (was 1.37/0.869/0.879) — GS routing/bend/drum channels, GS Drum Setup maps 1/2, and GS reverb macro/time behavior now track; dry/fx-off RMS ratio 1.05; GS character rebuild remains approximate. |
 | Builds | Native all targets (`sxg_native_tool`, `sxg_native_play`, `syxg50_clap`) and 32-bit original/VST player targets build successfully after the latest changes. |
 
