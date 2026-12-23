@@ -83,6 +83,7 @@ struct PluginState {
 void reset_plugin_state(PluginState& p) {
     p.bank_msb.fill(0);
     p.bank_lsb.fill(0);
+    p.bank_msb[9] = 0x7F;
     p.program.fill(0);
     p.engine.reset_all_parts();
     p.engine.reset_voices();

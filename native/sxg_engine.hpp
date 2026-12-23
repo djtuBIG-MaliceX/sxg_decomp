@@ -209,14 +209,13 @@ private:
     std::array<float, 512> voice_lfo_phase_{};
     std::array<FilterEgState, 512> filter_eg_{};
     std::array<PitchEgState, 512> pitch_eg_{};
-    // AWM amplitude envelope: after the sample has reached its first loop
-    // boundary, the driver switches stage-1 rate/target from element bytes
-    // 73/70 to the delayed decay derived from bytes 71/74 and part CC75.
+    // AWM amplitude envelope: once the initial stage-1 target (element
+    // bytes 73/70) is reached, the driver switches to the delayed decay
+    // derived from bytes 71/74 and part CC75. Drum voices use descriptor
+    // bytes 14/15 and the same delayed target transition.
     std::array<uint8_t, 512> voice_delayed_decay_pending_{};
     std::array<uint8_t, 512> voice_delayed_decay_target_{};
     std::array<uint8_t, 512> voice_delayed_decay_rate_{};
-    std::array<int32_t, 512> voice_delayed_decay_frames_{};
-    std::array<uint32_t, 512> voice_last_sample_pos_{};
     // Driver block schedule at unk_56F18 (VA 0x56F18): 432/448-frame ticks.
     std::array<uint16_t, 16> eg_tick_schedule_{{
         432, 448, 432, 448, 432, 448, 432, 448,

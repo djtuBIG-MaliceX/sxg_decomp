@@ -19,6 +19,7 @@ struct PartState {
     uint8_t mono_poly = 1;
     uint8_t key_assign = 1;
     uint8_t part_mode = 0;
+    uint8_t assign_mode = 1;
     int8_t note_shift = 0;
     int16_t detune = 0;
     uint8_t velocity_sense_depth = 64;

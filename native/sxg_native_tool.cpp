@@ -270,6 +270,7 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
         }
     };
     int bank_msb[16] = {};
+    bank_msb[9] = 0x7F;  // XG default drum part uses bank MSB 127
     int bank_lsb[16] = {};
     int program[16] = {};
     for (size_t i = 0; i < smf.events.size() && i < times.size(); ++i) {

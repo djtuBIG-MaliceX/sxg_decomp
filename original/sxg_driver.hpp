@@ -48,6 +48,7 @@ private:
     size_t image_size_ = 0;
     bool dump_once_ = false;
     uint32_t tick_index_ = 0;
+    uint64_t debug_frames_ = 0;
     std::vector<int16_t> pending_pcm_;
     size_t pending_pos_ = 0;
     uint32_t image_base_ = 0;

@@ -183,12 +183,18 @@ struct PlaybackState {
     int bank_msb[16]{};
     int bank_lsb[16]{};
     int program[16]{};
+
+    PlaybackState() {
+        // XG default: part 10 (MIDI channel 10) starts on bank MSB 127 (drums).
+        bank_msb[9] = 0x7F;
+    }
 };
 
 void reset_state(PlaybackState& st) {
     for (auto& x : st.bank_msb) x = 0;
     for (auto& x : st.bank_lsb) x = 0;
     for (auto& x : st.program) x = 0;
+    st.bank_msb[9] = 0x7F;
 }
 
 void dispatch_midi_message(sxg::NativeEngine& engine, PlaybackState& st,

@@ -28,6 +28,10 @@ struct VoiceRenderEnv {
     // matching the original 33.075 kHz voice clock).
     int control_num = 1;
     int control_den = 1;
+    // The original voice DSP runs at 33.075 kHz and is resampled to 44.1 kHz.
+    // Convert the Chamberlin filter cutoff coefficient to direct 44.1 kHz
+    // rendering; damping (voice+124) is unchanged.
+    float filter_coeff_scale = 1.0f;
 };
 
 // Returns the voice+24 status word after processing voice+16 frames (the

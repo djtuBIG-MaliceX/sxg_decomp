@@ -19,6 +19,7 @@ void PartState::reset_midi() {
     mono_poly = 1;
     key_assign = 1;
     part_mode = 0;
+    assign_mode = 1;
     note_shift = 0;
     detune = 0;
     velocity_sense_depth = 64;

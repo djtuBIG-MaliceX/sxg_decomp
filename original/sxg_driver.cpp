@@ -628,6 +628,41 @@ void OriginalEngine::render(int16_t* pcm, int frames) {
             drain();
             render_cmd7(pending_pcm_.data(), static_cast<int>(tick));
             pending_pos_ = 0;
+            debug_frames_ += static_cast<uint64_t>(tick);
+            if (std::getenv("SXG_DUMP_VOICES") != nullptr &&
+                (tick_index_ % 2) == 0 && tick_index_ <= 130) {
+                uint32_t eng = 0;
+                std::memcpy(&eng, image_ + (0x57390 - kImageBase), 4);
+                if (eng != 0) {
+                    for (int slot = 0; slot < 8; ++slot) {
+                        uint32_t active = 0;
+                        std::memcpy(&active, reinterpret_cast<void*>(eng + 0x6E070),
+                                     sizeof(active));
+                        if ((active & (1u << slot)) == 0) continue;
+                        uint32_t vptr = 0;
+                        std::memcpy(&vptr, reinterpret_cast<void*>(eng + 0x6B030 + 4 * slot),
+                                    sizeof(vptr));
+                        if (vptr == 0) continue;
+                        const uint8_t* v = reinterpret_cast<const uint8_t*>(vptr);
+                        auto u32 = [&](int off) {
+                            uint32_t value = 0;
+                            std::memcpy(&value, v + off, 4);
+                            return value;
+                        };
+                        std::fprintf(stderr,
+                            "OV slot=%d block=%u frame=%llu flags=%08x pos=%08x end=%08x anchor=%08x "
+                            "f64=%08x f264=%08x f268=%08x f280=%08x f292=%08x "
+                            "f72=%08x f124=%08x f68=%08x f260=%08x f332=%08x f336=%08x "
+                            "f76=%08x f140=%08x f312=%08x f316=%08x f104=%08x f108=%08x f112=%08x f116=%08x f128=%08x f132=%08x f136=%08x\n",
+                            slot, tick_index_, static_cast<unsigned long long>(debug_frames_),
+                            u32(24), u32(32), u32(44), u32(48),
+                            u32(64), u32(264), u32(268), u32(280), u32(292),
+                            u32(72), u32(124), u32(68), u32(260), u32(332), u32(336),
+                            u32(76), u32(140), u32(312), u32(316), u32(104), u32(108), u32(112), u32(116),
+                            u32(128), u32(132), u32(136));
+                    }
+                }
+            }
         }
         const size_t avail = pending_pcm_.size() / 2 - pending_pos_;
         const size_t take = std::min<size_t>(avail, static_cast<size_t>(frames) - out_pos);

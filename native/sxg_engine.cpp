@@ -1774,29 +1774,97 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
         }
     }
     if (hi == 0x40 && mid == 0x01) {
+        const uint8_t value = data[0] & 0x7F;
         switch (lo) {
-            case 0x30: // Reverb macro (0=off, 1..7 = room/hall/plate/delay)
-                xg_effects_[0].type_msb = data[0] == 0 ? 0 : static_cast<uint8_t>(data[0]);
+            case 0x30: { // REVERB MACRO: 0 Room1,1 Room2,2 Room3,3 Hall1,4 Hall2,5 Plate,6 Delay,7 Pan Delay
+                static constexpr uint8_t kReverbMacroToXg[8] = {3, 4, 5, 1, 2, 8, 9, 12};
+                xg_effects_[0].type_msb = kReverbMacroToXg[value & 7u];
                 xg_effects_[0].type_lsb = 0;
                 reset_effect_dsp();
                 update_effect_config();
                 break;
-            case 0x33: xg_effects_[0].return_level = data[0] & 0x7F; update_effect_config(); break;
-            case 0x34: xg_effects_[0].params[0] = data[0] & 0x7F; update_effect_config(); break;
-            case 0x38: // Chorus macro
-                xg_effects_[1].type_msb = data[0] == 0 ? 0 : 0x41;
+            }
+            case 0x31: xg_effects_[0].type_lsb = value; break; // REVERB CHARACTER
+            case 0x32: break; // REVERB PRE-LPF
+            case 0x33: xg_effects_[0].return_level = value; update_effect_config(); break; // REVERB LEVEL
+            case 0x34: xg_effects_[0].params[0] = value; update_effect_config(); break; // REVERB TIME
+            case 0x35: xg_effects_[0].params[1] = value; update_effect_config(); break; // DELAY FEEDBACK
+            case 0x36: case 0x37: break;
+            case 0x38: { // CHORUS MACRO: 0..7 -> Chorus1..4, FB, Flanger...
+                static constexpr uint8_t kChorusMacroToXg[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+                xg_effects_[1].type_msb = kChorusMacroToXg[value & 7u];
                 xg_effects_[1].type_lsb = 0;
                 reset_effect_dsp();
                 update_effect_config();
                 break;
-            case 0x3A: xg_effects_[1].return_level = data[0] & 0x7F; update_effect_config(); break;
-            case 0x3B: xg_effects_[1].params[0] = data[0] & 0x7F; update_effect_config(); break;
-            case 0x3C: xg_effects_[1].params[1] = data[0] & 0x7F; update_effect_config(); break;
-            case 0x3D: xg_effects_[1].params[2] = data[0] & 0x7F; update_effect_config(); break;
-            case 0x3E: xg_effects_[1].params[3] = data[0] & 0x7F; update_effect_config(); break;
-            case 0x3F: xg_effects_[1].send_to_reverb = data[0] & 0x7F; break;
+            }
+            case 0x39: break; // CHORUS PRE-LPF
+            case 0x3A: xg_effects_[1].return_level = value; update_effect_config(); break;
+            case 0x3B: xg_effects_[1].params[4] = value; update_effect_config(); break; // FEEDBACK
+            case 0x3C: xg_effects_[1].params[3] = value; update_effect_config(); break; // DELAY
+            case 0x3D: xg_effects_[1].params[0] = value; update_effect_config(); break; // RATE
+            case 0x3E: xg_effects_[1].params[1] = value; update_effect_config(); break; // DEPTH
+            case 0x3F: xg_effects_[1].send_to_reverb = value; update_effect_config(); break;
             default: break;
         }
+        return;
+    }
+    if (hi == 0x40 && (mid & 0xF0u) == 0x10u) {
+        // GS Part block: Block IDs 1..9 -> channels 0..8, 0 -> channel 9,
+        // A..F -> channels 10..15.
+        static constexpr uint8_t kGsPartToChannel[16] = {
+            9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15
+        };
+        const uint8_t channel = kGsPartToChannel[mid & 0x0Fu];
+        PartState& p = parts_[static_cast<size_t>(channel)];
+        const uint8_t value = data[0] & 0x7F;
+        if (std::getenv("SXG_DEBUG_GS") != nullptr) {
+            std::fprintf(stderr, "GS part ch=%u lo=%02x val=%u\n", channel, lo, value);
+        }
+        switch (lo) {
+            case 0x00: p.program = value; p.sysex_program_locked = true; break; // TONE NUMBER
+            case 0x01: p.program = value; break; // P.C. VALUE
+            case 0x02: p.rcv_channel = value; break; // Rx CHANNEL (0..15; 16=off)
+            case 0x03: case 0x04: case 0x05: case 0x06: case 0x07:
+            case 0x08: case 0x09: case 0x0A: case 0x0B: case 0x0C:
+            case 0x0D: case 0x0E: case 0x0F: case 0x10: case 0x11:
+            case 0x12: case 0x13:
+                break;
+            case 0x14: p.assign_mode = value & 0x03u; break; // ASSIGN MODE
+            case 0x15: p.part_mode = value & 0x03u; break; // USE FOR RHYTHM PART (0/1/2)
+            case 0x16: p.note_shift = static_cast<int8_t>(static_cast<int>(value) - 64); break;
+            case 0x19: p.volume = value; refresh_voice_gain(channel); break;
+            case 0x1A: p.velocity_sense_depth = value; break;
+            case 0x1B: p.velocity_sense_offset = value; break;
+            case 0x1C: p.pan = value; refresh_voice_pan(channel); break;
+            case 0x1D: p.note_limit_low = value; break;
+            case 0x1E: p.note_limit_high = value; break;
+            case 0x21: p.chorus_send = value; refresh_voice_sends(channel); break;
+            case 0x22: p.reverb_send = value; refresh_voice_sends(channel); break;
+            case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45:
+            case 0x46: case 0x47: case 0x48: case 0x49: case 0x4A: case 0x4B:
+                p.scale_tuning[static_cast<size_t>(lo - 0x40)] =
+                    static_cast<int8_t>(static_cast<int>(value) - 64);
+                refresh_voice_pitch(channel);
+                break;
+            default: break;
+        }
+        return;
+    }
+    if (hi == 0x40 && (mid & 0xF0u) == 0x20u) {
+        static constexpr uint8_t kGsPartToChannel[16] = {
+            9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15
+        };
+        const uint8_t channel = kGsPartToChannel[mid & 0x0Fu];
+        PartState& p = parts_[static_cast<size_t>(channel)];
+        const uint8_t value = data[0] & 0x7F;
+        if (lo == 0x10) {
+            // BEND PITCH CONTROL: 0x40 = 0 semitones, range -24..+24.
+            p.pitch_bend_range = static_cast<uint8_t>(
+                clamp_val(static_cast<int>(value) - 64, 0, 24));
+            refresh_voice_pitch(channel);
+        }
+        return;
     }
 }
 
@@ -1958,7 +2026,7 @@ void NativeEngine::configure(const ParamTables& param_tables,
     params_.pending_initial = 128;
     // Command 4/2 enables the bit-30 kernel path; command 4/3 enables the
     // per-voice filter update path (bit 27, sub_1826A case 3).
-    params_.flags_6E0F0 = 0x48000000;
+    params_.flags_6E0F0 = 0xC8000000;
     params_.group_data.fill(0);
     params_.pending_frames.fill(0);
     params_.diagnostics.fill(0);
@@ -2074,6 +2142,7 @@ void NativeEngine::set_sample_rate(int rate_hz) {
         // control increments to preserve original envelope/filter timing.
         env_.control_num = rate_hz == 44100 ? 3 : 1;
         env_.control_den = rate_hz == 44100 ? 4 : 1;
+        env_.filter_coeff_scale = rate_hz == 44100 ? 0.75f : 1.0f;
     }
 }
 
@@ -2114,8 +2183,6 @@ void NativeEngine::deactivate_index(int index) {
     voice_delayed_decay_pending_[static_cast<size_t>(index)] = 0;
     voice_delayed_decay_target_[static_cast<size_t>(index)] = 0;
     voice_delayed_decay_rate_[static_cast<size_t>(index)] = 0;
-    voice_delayed_decay_frames_[static_cast<size_t>(index)] = 0;
-    voice_last_sample_pos_[static_cast<size_t>(index)] = 0;
 }
 
 void NativeEngine::release_voice(int index, int channel) {
@@ -2136,7 +2203,7 @@ void NativeEngine::release_voice(int index, int channel) {
     const uint32_t scale = envelope_rate_scale(params_.rate_hz);
     const int base = voice_release_base_[static_cast<size_t>(index)];
     const int release_index = voice_drum_[static_cast<size_t>(index)] != 0
-        ? base
+        ? 80  // sub_3C52C sets the drum release rate index to 80
         : melodic_release_index(
               static_cast<uint8_t>(base),
               voice_sound106_[static_cast<size_t>(index)],
@@ -2319,15 +2386,19 @@ void NativeEngine::advance_eg_tick() {
             VoiceParamState* v = params_.voices[static_cast<size_t>(i)];
             const PartState& pp = parts_[static_cast<size_t>(ch)];
             float f136=0,f140=0; if(v){std::memcpy(&f136, v->bytes.data()+136, 4); std::memcpy(&f140, v->bytes.data()+140, 4);}
-            std::fprintf(stderr, "EG idx=%d ch=%d br=%d stage=%u lvl=%d tgt=%d rate=%d flags=%08x f64=%08x f264=%08x f268=%08x f332=%08x f272=%08x f68=%08x f72=%08x f124=%08x f76=%u f80=%u f84=%u f112=%u f136=%g f140=%g\n",
-                         i, ch, int(pp.brightness), fe.stage, fe.level, fe.target, fe.rate,
+            std::fprintf(stderr, "EG idx=%d ch=%d br=%d frame=%llu stage=%u lvl=%d tgt=%d rate=%d flags=%08x f64=%08x f264=%08x f268=%08x f332=%08x f272=%08x f68=%08x f72=%08x f124=%08x f76=%u f80=%u f84=%u f104=%u f108=%u f112=%u f116=%u f128=%08x f132=%08x f136=%g f140=%g\n",
+                         i, ch, int(pp.brightness),
+                         static_cast<unsigned long long>(render_frame_),
+                         fe.stage, fe.level, fe.target, fe.rate,
                          v ? get_u32(*v,24):0, v ? get_u32(*v,64):0, v ? get_u32(*v,264):0,
                          v ? get_u32(*v,268):0, v ? get_u32(*v,332):0, v ? get_u32(*v,272):0,
                          v ? get_u32(*v,68):0, v ? get_u32(*v,72):0,
-                         v ? get_u32(*v,124):0, v?get_u32(*v,76):0, v?get_u32(*v,80):0, v?get_u32(*v,84):0, v?get_u32(*v,112):0, f136, f140);
+                         v ? get_u32(*v,124):0, v?get_u32(*v,76):0, v?get_u32(*v,80):0, v?get_u32(*v,84):0,
+                         v?get_u32(*v,104):0, v?get_u32(*v,108):0, v?get_u32(*v,112):0, v?get_u32(*v,116):0,
+                         v?get_u32(*v,128):0, v?get_u32(*v,132):0, f136, f140);
         }
     }
-    eg_frames_until_tick_ = static_cast<int32_t>(
+    eg_frames_until_tick_ += static_cast<int32_t>(
         eg_tick_schedule_[(++eg_tick_index_) & 15u]);
 }
 
@@ -2482,6 +2553,18 @@ void NativeEngine::refresh_voice_envelope(int channel) {
             const float ratio = std::pow(2.0f, -static_cast<float>(new_d - old_d) / 64.0f);
             put_u32(*voice, 288, static_cast<uint32_t>(get_u32(*voice, 288) * ratio));
             voice_decay_time_[static_cast<size_t>(i)] = static_cast<uint8_t>(new_d);
+            if (voice_is_drum_[static_cast<size_t>(i)] != 0) {
+                const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
+                int level = desc != nullptr ? (static_cast<int>(desc[15]) >> 1) : 0;
+                const int cc75_delta = new_d - 64;
+                const int adjust = cc75_delta > 0
+                    ? (112 * cc75_delta) >> 8 : cc75_delta >> 2;
+                level -= adjust;
+                if (level < 0) level = 0;
+                if (level > 63) level = 63;
+                voice_delayed_decay_rate_[static_cast<size_t>(i)] =
+                    static_cast<uint8_t>(2 * level);
+            }
         }
     }
 }
@@ -2637,6 +2720,18 @@ void NativeEngine::control_change(int channel, int cc, int value) {
                     if (r288 > 0x2A000000u) r288 = 0x2A000000u;
                     put_u32(*voice, 268, r268);
                     put_u32(*voice, 288, r288);
+                    if (voice_is_drum_[static_cast<size_t>(i)] != 0) {
+                        const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
+                        int level = desc != nullptr ? (static_cast<int>(desc[15]) >> 1) : 0;
+                        const int cc75_delta = static_cast<int>(p.decay_time) - 64;
+                        const int adjust = cc75_delta > 0
+                            ? (112 * cc75_delta) >> 8 : cc75_delta >> 2;
+                        level -= adjust;
+                        if (level < 0) level = 0;
+                        if (level > 63) level = 63;
+                        voice_delayed_decay_rate_[static_cast<size_t>(i)] =
+                            static_cast<uint8_t>(2 * level);
+                    }
                 }
             }
             apply_rpn_nrpn(channel);
@@ -2808,8 +2903,13 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
     }
     if (!part.sysex_program_locked) {
         if (part.xg_raw[0x40] == 0) {
-            // GM mode disables Bank Select; always use bank 0.
-            bank_msb = 0;
+            // GM mode disables Bank Select. The default drum part keeps its
+            // internal drum bank; other parts use bank 0.
+            if (part.part_mode != 0) {
+                bank_msb = 0x7F;
+            } else {
+                bank_msb = 0;
+            }
             bank_lsb = 0;
         }
         part.bank_msb = static_cast<uint8_t>(bank_msb & 0x7F);
@@ -2885,6 +2985,19 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
         }
         if (element_count == 0) {
             return false;
+        }
+    }
+
+    // GS SINGLE assignment (and normal drum retrigger): a fresh note of the
+    // same key on a drum part cuts the previous instance of that key.
+    if (is_drum) {
+        for (int i = 0; i < polyphony_; ++i) {
+            if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+                 (1u << (i & 31))) == 0) continue;
+            if (voice_is_drum_[static_cast<size_t>(i)] == 0) continue;
+            if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
+            if (voice_note_[static_cast<size_t>(i)] != note) continue;
+            deactivate_index(i);
         }
     }
 
@@ -3223,25 +3336,40 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
                 static_cast<uint8_t>(2 * level);
             voice_delayed_decay_target_[static_cast<size_t>(voice_index)] =
                 static_cast<uint8_t>(-2 * (static_cast<int>(elem[74]) + 1));
-            const uint8_t delay_units =
-                (note >= 0 && note < 128) ? kKeyOnDelayTable[note] : 0;
-            // The driver's work-item delay and first sample-loop wrap both
-            // end the delayed element-74 decay phase; whichever comes first
-            // is used here (the table delay dominates short-loop patches).
-            voice_delayed_decay_frames_[static_cast<size_t>(voice_index)] =
-                static_cast<int32_t>(delay_units) * 2400 * params_.rate_hz / 44100;
+            // sub_327C3/sub_35758: once the initial stage-1 amplitude
+            // envelope reaches its element-73 target, the work item applies
+            // the delayed element-74 target and element-71 rate.
             voice_delayed_decay_pending_[static_cast<size_t>(voice_index)] = 1;
-            voice_last_sample_pos_[static_cast<size_t>(voice_index)] =
-                get_u32(*voice, 32);
+        } else if (is_drum) {
+            // sub_3BD70/sub_3C52C: drum work items start with target 4
+            // (0x00200000); after it is reached the delayed phase applies
+            // target -1 (0x07F80000, silent), with the rate from descriptor
+            // byte 15 via sub_3C272 (including the CC75 decay offset).
+            const int descriptor_level =
+                drum_descriptor != nullptr ? (static_cast<int>(drum_descriptor[15]) >> 1) : 0;
+            const int cc75_delta = static_cast<int>(part.decay_time) - 64;
+            const int adjust = cc75_delta > 0
+                ? (112 * cc75_delta) >> 8 : cc75_delta >> 2;
+            int level = descriptor_level - adjust;
+            if (level < 0) level = 0;
+            if (level > 63) level = 63;
+            voice_delayed_decay_rate_[static_cast<size_t>(voice_index)] =
+                static_cast<uint8_t>(2 * level);
+            voice_delayed_decay_target_[static_cast<size_t>(voice_index)] = 255;
+            voice_delayed_decay_pending_[static_cast<size_t>(voice_index)] = 1;
         } else {
             voice_delayed_decay_pending_[static_cast<size_t>(voice_index)] = 0;
-            voice_delayed_decay_frames_[static_cast<size_t>(voice_index)] = 0;
-            voice_last_sample_pos_[static_cast<size_t>(voice_index)] = 0;
         }
         if (std::getenv("SXG_DEBUG_EG") != nullptr) {
-            std::fprintf(stderr, "SPAWN idx=%d flags=%08x f68=%08x f72=%08x f260=%08x f24=%08x\n",
-                         voice_index, get_u32(*voice, 24), get_u32(*voice, 68), get_u32(*voice, 72),
-                         get_u32(*voice, 260), get_u32(*voice, 24));
+            std::fprintf(stderr,
+                "SPAWN idx=%d ch=%d note=%d drum=%d flags=%08x f68=%08x f72=%08x f260=%08x f24=%08x "
+                "pos=%08x end=%08x anc=%08x f60=%08x f76=%08x f292=%08x f268=%08x f332=%08x\n",
+                voice_index, channel, note, is_drum ? 1 : 0,
+                get_u32(*voice, 24), get_u32(*voice, 68), get_u32(*voice, 72),
+                get_u32(*voice, 260), get_u32(*voice, 24),
+                get_u32(*voice, 32), get_u32(*voice, 44), get_u32(*voice, 48),
+                get_u32(*voice, 60), get_u32(*voice, 76), get_u32(*voice, 292),
+                get_u32(*voice, 268), get_u32(*voice, 332));
         }
         voice_release_base_[static_cast<size_t>(voice_index)] =
             is_drum ? static_cast<uint8_t>(drum_release_base)
@@ -3307,17 +3435,17 @@ void NativeEngine::note_off(int channel, int note) {
     }
     const PartState& part = parts_[static_cast<size_t>(channel)];
     if (part.xg_raw[0x35] == 0) return;
-    bool drum_rcv_off = true;
+    bool drum_force_release = false;
     if (parts_[static_cast<size_t>(channel)].part_mode != 0 &&
         note >= 0 && note < 128) {
         const DrumSetupOverride& d = drum_setup_[static_cast<size_t>(note)];
         if ((d.mask & (1u << 11)) != 0) {
-            // Explicit XG Drum Setup Rcv Note Off=0 means ignore Note Off;
-            // otherwise note-off releases the voice so looped drum samples
-            // cannot sustain forever.
+            // Explicit XG Drum Setup Rcv Note Off=0 ignores Note Off on
+            // one-shot drums; =1 forces release even for one-shot voices.
             if (d.rcv_note_off == 0) {
                 return;
             }
+            drum_force_release = true;
         }
     }
     for (int i = 0; i < 512; ++i) {
@@ -3325,8 +3453,14 @@ void NativeEngine::note_off(int channel, int note) {
             voice_channel_[static_cast<size_t>(i)] != channel) {
             continue;
         }
-        if (voice_is_drum_[static_cast<size_t>(i)] != 0 && !drum_rcv_off) {
-            continue;
+        if (voice_is_drum_[static_cast<size_t>(i)] != 0 && !drum_force_release) {
+            // Most drum samples are one-shot: the driver ignores Note Off
+            // unless descriptor bytes 14/15 are both zero (the sustaining
+            // XG drum voices such as roll/whistle, released at rate index 80).
+            const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
+            if (desc == nullptr || desc[14] != 0 || desc[15] != 0) {
+                continue;
+            }
         }
         voice_note_[static_cast<size_t>(i)] = -1;
         const bool sustain = part.sustain != 0;
@@ -3438,7 +3572,7 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
     // Follow the driver's 432/448-frame render/drain schedule. The EG work
     // items advance at each command-17(0) drain, so render in schedule-sized
     // chunks and refresh filter/pitch voice state between chunks.
-    if (eg_frames_until_tick_ <= 0) {
+    while (eg_frames_until_tick_ <= 0) {
         advance_eg_tick();
     }
     const bool silent = render_engine_block(
@@ -3451,26 +3585,27 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
         VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
         if (voice == nullptr) continue;
         if (voice_delayed_decay_pending_[static_cast<size_t>(i)] != 0) {
-            const uint32_t pos = get_u32(*voice, 32);
-            voice_delayed_decay_frames_[static_cast<size_t>(i)] -= frames;
-            const bool wrapped =
-                pos < voice_last_sample_pos_[static_cast<size_t>(i)];
-            voice_last_sample_pos_[static_cast<size_t>(i)] = pos;
-            if ((wrapped || voice_delayed_decay_frames_[static_cast<size_t>(i)] <= 0) &&
-                voice_is_drum_[static_cast<size_t>(i)] == 0 &&
-                params_.tables != nullptr) {
-                const uint8_t rate_byte =
-                    voice_delayed_decay_rate_[static_cast<size_t>(i)] & 0x7Fu;
-                put_u32(*voice, 292,
-                        static_cast<uint32_t>(params_.pitch_scale *
-                            static_cast<int32_t>(params_.tables->table47cc0[rate_byte])));
-                put_u32(*voice, 280,
-                        static_cast<uint32_t>(
-                            voice_delayed_decay_target_[static_cast<size_t>(i)]) << 19);
-                if (get_u32(*voice, 272) == 1) {
+            if (params_.tables != nullptr) {
+                const uint32_t stage = get_u32(*voice, 272);
+                const uint32_t current = get_u32(*voice, 64);
+                const uint32_t target = get_u32(*voice, 264);
+                const bool released = (get_u32(*voice, 24) & 0x20u) != 0;
+                if (released) {
+                    voice_delayed_decay_pending_[static_cast<size_t>(i)] = 0;
+                } else if (stage == 1u && current == target) {
+                    const uint8_t rate_byte =
+                        voice_delayed_decay_rate_[static_cast<size_t>(i)] & 0x7Fu;
+                    put_u32(*voice, 292,
+                            static_cast<uint32_t>(params_.pitch_scale *
+                                static_cast<int32_t>(params_.tables->table47cc0[rate_byte])));
+                    put_u32(*voice, 280,
+                            static_cast<uint32_t>(
+                                voice_delayed_decay_target_[static_cast<size_t>(i)]) << 19);
                     put_u32(*voice, 264, get_u32(*voice, 280));
                     put_u32(*voice, 268, get_u32(*voice, 292));
+                    voice_delayed_decay_pending_[static_cast<size_t>(i)] = 0;
                 }
+            } else {
                 voice_delayed_decay_pending_[static_cast<size_t>(i)] = 0;
             }
         }
@@ -3479,7 +3614,6 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
         }
     }
     eg_frames_until_tick_ -= frames;
-    if (eg_frames_until_tick_ < 0) eg_frames_until_tick_ = 0;
     return silent;
 }
 

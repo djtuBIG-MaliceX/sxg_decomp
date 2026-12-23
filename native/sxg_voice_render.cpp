@@ -3,6 +3,7 @@
 #include <cfenv>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 
 namespace sxg {
 
@@ -289,7 +290,8 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
                     : 2047 + g312 - cutoff_part;
                 const float embedded_gain =
                     (gain_index >= 0 && gain_index < 2048)
-                        ? t45[static_cast<u32>(gain_index)] : 0.0f;
+                        ? t45[static_cast<u32>(gain_index)] * env.filter_coeff_scale
+                        : 0.0f;
                 SF(a1, 140, embedded_gain);
             }
             v65 = I(a1, 24);
