@@ -130,8 +130,12 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
             if (8 < end) {
                 info.payload.assign(bytes.begin() + 8, bytes.begin() + end);
             }
-            info.kind = (info.address == 0x40007F && !info.payload.empty() &&
-                         info.payload[0] == 0x00)
+            // Standard GS Reset is 40 00 7F 00. The original driver also
+            // treats the legacy/variant address 00 00 7F 00 as GS Reset
+            // (probe: ASKM1388-style reset was bit-identical to 40 00 7F).
+            info.kind = ((info.address == 0x40007F ||
+                          info.address == 0x00007F) &&
+                         !info.payload.empty() && info.payload[0] == 0x00)
                             ? SysExKind::GsReset
                             : SysExKind::GsParameter;
             return info;
