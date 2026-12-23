@@ -232,6 +232,18 @@ private:
     std::array<float, 4> reverb_output_base_{};
 
     int resolve_part(int midi_channel) const;
+    std::vector<int> resolve_parts(int midi_channel) const;
+    bool note_on_part(int channel, int note, int velocity,
+                      int bank_msb, int bank_lsb, int program);
+    void note_off_part(int channel, int note);
+    void control_change_part(int channel, int cc, int value);
+    void program_change_part(int channel, int program);
+    void pitch_bend_part(int channel, int lsb, int msb);
+    void channel_pressure_part(int channel, int value);
+    void poly_aftertouch_part(int channel, int note, int value);
+    void all_notes_off_part(int channel);
+    void all_sound_off_part(int channel);
+    void reset_controllers_part(int channel);
     void release_voice(int index, int channel);
     void refresh_voice_pitch(int channel);
     void apply_rpn_nrpn(int channel);

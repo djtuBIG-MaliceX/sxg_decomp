@@ -117,8 +117,8 @@ fully wired into normal playback.
 | Note/velocity limits and element key/velocity ranges | DONE | Enforced in `note_on`. |
 | Pitch keytracking (element 15/16) | DONE | Element byte 15 selects {100,50,20,10,5,0}% key scaling around byte 16 center; verified against original for SFX programs (e.g. PC 122/123, 118/119, 125/126/127). |
 | Multi-part part mode / drum-channel map | PARTIAL | XG Bank MSB 127 and GS section-0 drum map work; GS/XG drum reset/mode interactions partly tested. |
-| Mono/poly, key assign, assign mode | PARTIAL | CC126 mono mode releases prior notes on the part and CC127 restores poly allocation; GS Assign Mode 0 / XG Key Assign 0 now releases previous same-key voices with the driver's fast tail (default Limited Multi still layers). Limited-Multi per-key voice caps remain unimplemented. |
-| Receive channel routing (`rcv_channel`) | PARTIAL | Public MIDI note/CC/bend/aftertouch/reset paths resolve the part whose Rx Channel matches the MIDI channel; a single matching part is selected (no multi-part broadcast). |
+| Mono/poly, key assign, assign mode | PARTIAL | CC126 mono mode releases prior notes on the part and CC127 restores poly allocation; GS Assign Mode 0 / XG Key Assign 0 now releases previous same-key voices with the driver's fast tail; default Limited Multi layers repeated notes (original GS limited/full probes matched up to 8 same-key voices). |
+| Receive channel routing (`rcv_channel`) | DONE | Public MIDI note/CC/bend/aftertouch/reset/program paths broadcast to every part whose Rx Channel matches the MIDI channel; verified two GS parts on the same Rx channel both render, with native/original RMS ratios 0.977 for single-part and broadcast probes. |
 | Detune | DONE | Stored from multipart SysEx and included in voice pitch offset in cents. |
 | Dry level | REFERENCE ONLY | Stored from multipart SysEx; original-driver probe showed no response to the tested dry-level write, so native intentionally matches original rather than forcing dry attenuation. |
 | Portamento | DONE | On/off/time/control and start-pitch glide implemented; exact time curve may still differ. |
@@ -195,6 +195,10 @@ This section supersedes older status cells below where they conflict.
   XG Key Assign 0 now release previous same-key voices instead of cutting or
   layering them; original GS probe showed the previous slot entering release
   with a fast tail. Default Limited Multi behavior is unchanged.
+- **Multi-part Rx broadcast**: MIDI note/CC/program/bend/aftertouch/reset
+  messages now resolve and apply to every part whose `rcv_channel` matches.
+  Two GS parts sharing one Rx channel both render; probes match original at
+  0.977 RMS ratio. Single-part/global reset paths unchanged.
 - **Universal / system resets** (`NativeEngine::sysex`): Universal Master
   Volume (`F0 7F 7F 04 01 ll mm F7`), Logical/Standalone Master Tuning,
   GM/GM2/XG/GS resets, and common GS master volume / reverb / chorus macro

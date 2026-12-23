@@ -2331,11 +2331,30 @@ int NativeEngine::resolve_part(int midi_channel) const {
     return midi_channel;
 }
 
-void NativeEngine::all_notes_off(int channel) {
+std::vector<int> NativeEngine::resolve_parts(int midi_channel) const {
+    std::vector<int> targets;
+    if (midi_channel < 0 || midi_channel >= 16) {
+        targets.push_back(midi_channel);
+        return targets;
+    }
+    for (size_t p = 0; p < parts_.size(); ++p) {
+        if (parts_[p].rcv_channel == static_cast<uint8_t>(midi_channel)) {
+            targets.push_back(static_cast<int>(p));
+        }
+    }
+    if (targets.empty()) targets.push_back(midi_channel);
+    return targets;
+}
+
+void NativeEngine::all_notes_off(int midi_channel) {
+    if (midi_channel < 0 || midi_channel >= 16) return;
+    for (int ch : resolve_parts(midi_channel)) all_notes_off_part(ch);
+}
+
+void NativeEngine::all_notes_off_part(int channel) {
     if (channel < 0 || channel >= 16) {
         return;
     }
-    channel = resolve_part(channel);
     const PartState& p = parts_[static_cast<size_t>(channel)];
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] != channel ||
@@ -2356,11 +2375,15 @@ void NativeEngine::all_notes_off(int channel) {
     }
 }
 
-void NativeEngine::all_sound_off(int channel) {
+void NativeEngine::all_sound_off(int midi_channel) {
+    if (midi_channel < 0 || midi_channel >= 16) return;
+    for (int ch : resolve_parts(midi_channel)) all_sound_off_part(ch);
+}
+
+void NativeEngine::all_sound_off_part(int channel) {
     if (channel < 0 || channel >= 16) {
         return;
     }
-    channel = resolve_part(channel);
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] == channel) {
             deactivate_index(i);
@@ -2390,15 +2413,19 @@ void NativeEngine::reset_all_parts() {
 
 void NativeEngine::reset_controllers() {
     for (int ch = 0; ch < 16; ++ch) {
-        reset_controllers(ch);
+        reset_controllers_part(ch);
     }
 }
 
-void NativeEngine::reset_controllers(int channel) {
+void NativeEngine::reset_controllers(int midi_channel) {
+    if (midi_channel < 0 || midi_channel >= 16) return;
+    for (int ch : resolve_parts(midi_channel)) reset_controllers_part(ch);
+}
+
+void NativeEngine::reset_controllers_part(int channel) {
     if (channel < 0 || channel >= 16) {
         return;
     }
-    channel = resolve_part(channel);
     parts_[static_cast<size_t>(channel)].apply_cc(121, 0);
     // Releasing Hold1/Sostenuto can release notes that were waiting on them.
     for (int i = 0; i < 512; ++i) {
@@ -2784,11 +2811,15 @@ void NativeEngine::apply_rpn_nrpn(int channel) {
     refresh_voice_pitch(channel);
 }
 
-void NativeEngine::control_change(int channel, int cc, int value) {
+void NativeEngine::control_change(int midi_channel, int cc, int value) {
+    if (midi_channel < 0 || midi_channel >= 16) return;
+    for (int ch : resolve_parts(midi_channel)) control_change_part(ch, cc, value);
+}
+
+void NativeEngine::control_change_part(int channel, int cc, int value) {
     if (channel < 0 || channel >= 16) {
         return;
     }
-    channel = resolve_part(channel);
     const uint8_t v = static_cast<uint8_t>(
         value < 0 ? 0 : (value > 127 ? 127 : value));
     PartState& p = parts_[static_cast<size_t>(channel)];
@@ -2930,11 +2961,15 @@ void NativeEngine::control_change(int channel, int cc, int value) {
     }
 }
 
-void NativeEngine::program_change(int channel, int program) {
+void NativeEngine::program_change(int midi_channel, int program) {
+    if (midi_channel < 0 || midi_channel >= 16) return;
+    for (int ch : resolve_parts(midi_channel)) program_change_part(ch, program);
+}
+
+void NativeEngine::program_change_part(int channel, int program) {
     if (channel < 0 || channel >= 16) {
         return;
     }
-    channel = resolve_part(channel);
     PartState& p = parts_[static_cast<size_t>(channel)];
     if (p.xg_raw[0x32] == 0) return;
     if ((p.xg_raw[0x40] == 0)) {
@@ -2948,22 +2983,30 @@ void NativeEngine::program_change(int channel, int program) {
     }
 }
 
-void NativeEngine::pitch_bend(int channel, int lsb, int msb) {
+void NativeEngine::pitch_bend(int midi_channel, int lsb, int msb) {
+    if (midi_channel < 0 || midi_channel >= 16) return;
+    for (int ch : resolve_parts(midi_channel)) pitch_bend_part(ch, lsb, msb);
+}
+
+void NativeEngine::pitch_bend_part(int channel, int lsb, int msb) {
     if (channel < 0 || channel >= 16) {
         return;
     }
-    channel = resolve_part(channel);
     if (parts_[static_cast<size_t>(channel)].xg_raw[0x30] == 0) return;
     parts_[static_cast<size_t>(channel)].apply_pitch_bend(
         static_cast<uint8_t>(lsb), static_cast<uint8_t>(msb));
     refresh_voice_pitch(channel);
 }
 
-void NativeEngine::channel_pressure(int channel, int value) {
+void NativeEngine::channel_pressure(int midi_channel, int value) {
+    if (midi_channel < 0 || midi_channel >= 16) return;
+    for (int ch : resolve_parts(midi_channel)) channel_pressure_part(ch, value);
+}
+
+void NativeEngine::channel_pressure_part(int channel, int value) {
     if (channel < 0 || channel >= 16) {
         return;
     }
-    channel = resolve_part(channel);
     if (parts_[static_cast<size_t>(channel)].xg_raw[0x31] == 0) return;
     parts_[static_cast<size_t>(channel)].channel_pressure =
         static_cast<uint8_t>(value < 0 ? 0 : (value > 127 ? 127 : value));
@@ -2972,11 +3015,15 @@ void NativeEngine::channel_pressure(int channel, int value) {
     refresh_voice_filter(channel);
 }
 
-void NativeEngine::poly_aftertouch(int channel, int note, int value) {
+void NativeEngine::poly_aftertouch(int midi_channel, int note, int value) {
+    if (midi_channel < 0 || midi_channel >= 16 || note < 0 || note > 127) return;
+    for (int ch : resolve_parts(midi_channel)) poly_aftertouch_part(ch, note, value);
+}
+
+void NativeEngine::poly_aftertouch_part(int channel, int note, int value) {
     if (channel < 0 || channel >= 16 || note < 0 || note > 127) {
         return;
     }
-    channel = resolve_part(channel);
     if (parts_[static_cast<size_t>(channel)].xg_raw[0x34] == 0) return;
     parts_[static_cast<size_t>(channel)].poly_pressure[static_cast<size_t>(note)] =
         static_cast<uint8_t>(value < 0 ? 0 : (value > 127 ? 127 : value));
@@ -3001,17 +3048,28 @@ int NativeEngine::reverb_send(int channel) const {
     return parts_[static_cast<size_t>(channel)].reverb_send;
 }
 
-bool NativeEngine::note_on(int channel, int note, int velocity,
+bool NativeEngine::note_on(int midi_channel, int note, int velocity,
                            int bank_msb, int bank_lsb, int program) {
     if (velocity <= 0) {
-        note_off(channel, note);
+        note_off(midi_channel, note);
         return false;
     }
+    if (midi_channel < 0 || midi_channel >= 16) return false;
+    bool started = false;
+    for (int ch : resolve_parts(midi_channel)) {
+        if (note_on_part(ch, note, velocity, bank_msb, bank_lsb, program)) {
+            started = true;
+        }
+    }
+    return started;
+}
+
+bool NativeEngine::note_on_part(int channel, int note, int velocity,
+                                int bank_msb, int bank_lsb, int program) {
     if (metadata_ == nullptr || params_.tables == nullptr ||
         channel < 0 || channel >= 16) {
         return false;
     }
-    channel = resolve_part(channel);
     PartState& part = parts_[static_cast<size_t>(channel)];
     if (part.xg_raw[0x35] == 0) {
         return false; // Rcv NOTE MESSAGE off
@@ -3581,11 +3639,15 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
     return started;
 }
 
-void NativeEngine::note_off(int channel, int note) {
+void NativeEngine::note_off(int midi_channel, int note) {
+    if (midi_channel < 0 || midi_channel >= 16) return;
+    for (int ch : resolve_parts(midi_channel)) note_off_part(ch, note);
+}
+
+void NativeEngine::note_off_part(int channel, int note) {
     if (channel < 0 || channel >= 16) {
         return;
     }
-    channel = resolve_part(channel);
     const PartState& part = parts_[static_cast<size_t>(channel)];
     if (part.xg_raw[0x35] == 0) return;
     bool drum_force_release = false;
