@@ -101,6 +101,13 @@ This section supersedes older status cells below where they conflict.
   17/0x60/0x61 enqueue and command 17/0x00 drain + command 7 render; the
   original player already uses this queue, now with drain/retry on ring-full.
 
+- **Per-voice Filter/Pitch EG**: native now runs the driver's filter and pitch EG work-item state machines in the 432/448-frame tick schedule, including live cutoff/pitch writes between render chunks. Filter/pitch rate key and velocity offsets use the original signed-char arithmetic, fixing the default piano filter-EG regression below middle C.
+- **AWM amplitude decay**: after the first sample loop boundary the native voice apply the driver's delayed stage-1 decay update (`elem[71]/elem[74]` plus part CC75), so the default piano decays to silence like the original instead of holding at the sustain level.
+- **Voice slot lifecycle**: finished voices (`voice flags & 0x20000`) are retired after rendering; release tails no longer consume polyphony slots. A 540-note stress probe kept the highest used slot at 52 instead of exhausting 512.
+- **Default effect send levels**: reverb and chorus slice send makeup calibrated to the original driver's wet/dry ratios (CC91=127 ~0.59 vs 0.64, CC93=127 0.37 vs 0.37). Default reverb/chorus are now audible rather than effectively dry.
+- **XG Bank MSB 127**: in XG mode Bank MSB 127 selects the drum table on any channel, and a drum channel whose bank is changed away from 127 uses melodic voices. Channel 9 bank 0 matches channel 0 piano exactly; channel 0 bank 127 matches channel 9 drums exactly.
+- **Verified probes**: Planet/Waspy pitch/band probes remain aligned with the original RMS/centroid envelopes; B3 long-note RMS matches original at 0.1/1/2/3/3.9 s (native 1276/786/339/134/48 vs original 1263/701/310/121/44).
+
 ### Remaining deltas / verification notes
 
 - **Exact effect coefficient builders**: reverb/chorus/legacy variation

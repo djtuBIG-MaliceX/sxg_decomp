@@ -1431,11 +1431,15 @@ void NativeEngine::update_effect_config() {
     // slice mix gains linearly around that point.
     const float rev_scale = rev.return_level == 0 ? 0.0f
         : static_cast<float>(rev.return_level) / 64.0f;
-    effects_.slice1_gain = -0.03125f * rev_scale * 4.0f;
+    // The portable kernels run on normalized float ring slices while the
+    // driver's send scalars are applied to the original 1/32-scaled bus.
+    // Calibrated against the original wet/dry ratios: CC91=127 gives .59
+    // vs original .64; CC93=127 gives .37 vs original .37.
+    effects_.slice1_gain = -0.03125f * rev_scale * 48.0f;
     const float cho_scale = cho.return_level == 0 ? 0.0f
         : static_cast<float>(cho.return_level) / 64.0f;
-    effects_.slice2_l = -0.03125f * cho_scale * 4.0f;
-    effects_.slice2_r = -0.03125f * cho_scale * 4.0f;
+    effects_.slice2_l = -0.03125f * cho_scale * 48.0f;
+    effects_.slice2_r = -0.03125f * cho_scale * 48.0f;
     const float var_scale = var.return_level == 0 ? 0.0f
         : static_cast<float>(var.return_level) / 64.0f;
     // The simple fallback effects use the same unit-space DSP as the
@@ -2800,7 +2804,13 @@ bool NativeEngine::note_on(int channel, int note, int velocity,
         velocity > static_cast<int>(part.velocity_limit_high)) {
         return false;
     }
-    const bool is_drum = part.part_mode != 0;
+    // XG: Bank MSB 127 selects the drum table on any channel; the default
+    // drum channel (part_mode != 0) starts there and becomes melodic if its
+    // bank is explicitly changed away from 127.  GS keeps the part-mode
+    // constraint.
+    const bool is_drum = voice_mode_ == 1
+        ? (part.bank_msb == 0x7F)
+        : (part.part_mode != 0);
     SampleRecord drum_record{};
     int drum_pitch_cents = 0;
     int drum_release_base = 0;
@@ -3271,7 +3281,7 @@ void NativeEngine::note_off(int channel, int note) {
     }
     const PartState& part = parts_[static_cast<size_t>(channel)];
     if (part.xg_raw[0x35] == 0) return;
-    bool drum_rcv_off = parts_[static_cast<size_t>(channel)].part_mode != 0;
+    bool drum_rcv_off = true;
     if (parts_[static_cast<size_t>(channel)].part_mode != 0 &&
         note >= 0 && note < 128) {
         const DrumSetupOverride& d = drum_setup_[static_cast<size_t>(note)];
