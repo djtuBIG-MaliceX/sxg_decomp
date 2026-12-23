@@ -106,6 +106,7 @@ This section supersedes older status cells below where they conflict.
 - **Voice slot lifecycle**: finished voices (`voice flags & 0x20000`) are retired after rendering; release tails no longer consume polyphony slots. A 540-note stress probe kept the highest used slot at 52 instead of exhausting 512.
 - **Default effect send levels**: reverb and chorus slice send makeup calibrated to the original driver's wet/dry ratios (CC91=127 ~0.59 vs 0.64, CC93=127 0.37 vs 0.37). Default reverb/chorus are now audible rather than effectively dry.
 - **XG Bank MSB 127**: in XG mode Bank MSB 127 selects the drum table on any channel, and a drum channel whose bank is changed away from 127 uses melodic voices. Channel 9 bank 0 matches channel 0 piano exactly; channel 0 bank 127 matches channel 9 drums exactly.
+- **Reverb/chorus type builders**: type coefficient sets are now captured/ported from the original driver builders (`sub_19723`/`sub_19A39` reverb, `sub_1A2FD`/`sub_1A59A` chorus) into `native/sxg_effect_presets.cpp` and selected when the effect type changes without overwriting live parameter edits. Verified reverb type 1 vs 2 rendering trends match original.
 - **Verified probes**: Planet/Waspy pitch/band probes remain aligned with the original RMS/centroid envelopes; B3 long-note RMS matches original at 0.1/1/2/3/3.9 s (native 1276/786/339/134/48 vs original 1263/701/310/121/44).
 
 ### Remaining deltas / verification notes

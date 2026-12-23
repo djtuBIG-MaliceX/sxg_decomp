@@ -1,4 +1,5 @@
 #include "sxg_engine.hpp"
+#include "sxg_effect_presets.hpp"
 
 #include "sxg_pitch_table.hpp"
 #include "sxg_velocity_tables.hpp"
@@ -1109,6 +1110,8 @@ void kernel_simple_amp(float* ring, int frames, void* ctx) {
 }  // namespace
 
 void NativeEngine::reset_effect_dsp() {
+    applied_reverb_type_ = -1;
+    applied_chorus_type_ = -1;
     init_default_reverb_state(reverb_);
     if (!reverb_buffer_.empty()) reverb_.buffer = reverb_buffer_.data();
     chorus_21e4c_ = Effect21e4cState{};
@@ -1348,25 +1351,26 @@ void NativeEngine::update_effect_config() {
     }
     effects_.kernel_slice1 = rev_on ? &render_reverb_kernel : nullptr;
     effects_.kernel_context = rev_on ? &reverb_ : nullptr;
-    // Reverb type families alter the decay character even with edit
-    // parameters left at their defaults. Type 0x01 (HALL1) keeps the exact
-    // ported default state.
-    if (rev_on && rev.type_msb != 0x01) {
-        float scale = 1.0f;
-        switch (rev.type_msb) {
-            case 0x02: scale = 0.70f; break;  // ROOM1-3
-            case 0x03: scale = 0.62f; break;  // STAGE1-2
-            case 0x04: scale = 0.80f; break;  // PLATE
-            case 0x10: scale = 0.55f; break;  // WHITE ROOM
-            case 0x11: scale = 1.20f; break;  // TUNNEL
-            case 0x13: scale = 1.10f; break;  // BASEMENT
-            default: scale = 1.0f; break;
+    // Apply the original driver's reverb/chorus type coefficient builders
+    // only when the selected type changes; live edit parameters afterwards
+    // must not be overwritten by a type preset.
+    const int reverb_preset_type = rev_on ? static_cast<int>(rev.type_msb) : 0;
+    if (reverb_preset_type != applied_reverb_type_) {
+        if (reverb_preset_type > 0 && reverb_preset_type < 20) {
+            apply_reverb_type_preset(reverb_, reverb_preset_type);
+        } else {
+            init_default_reverb_state(reverb_);
+            if (!reverb_buffer_.empty()) reverb_.buffer = reverb_buffer_.data();
         }
-        if (scale != 1.0f) {
-            const float base = 0.982421875f;
-            reverb_.cbc74 = std::min(0.995f,
-                0.90f + (base - 0.90f) * scale);
+        applied_reverb_type_ = reverb_preset_type;
+    }
+    const int chorus_preset_type = cho_on ? cho_type : 0;
+    if (chorus_preset_type != applied_chorus_type_) {
+        if (chorus_preset_type > 0 && chorus_preset_type <= 20) {
+            apply_chorus_type_preset(chorus_21e4c_, chorus_21af4_,
+                                     chorus_preset_type);
         }
+        applied_chorus_type_ = chorus_preset_type;
     }
     // Apply reverb edit parameters when present; keep the exact ported
     // default coefficients when the patch has not sent any reverb edit data.

@@ -223,6 +223,8 @@ private:
     }};
     uint32_t eg_tick_index_ = 0;
     int32_t eg_frames_until_tick_ = 0;
+    int applied_reverb_type_ = -1;
+    int applied_chorus_type_ = -1;
 
     void release_voice(int index, int channel);
     void refresh_voice_pitch(int channel);
