@@ -127,8 +127,20 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
                            (static_cast<uint32_t>(bytes[6]) << 8) |
                            static_cast<uint32_t>(bytes[7]);
             info.has_address = true;
-            if (8 < end) {
-                info.payload.assign(bytes.begin() + 8, bytes.begin() + end);
+            size_t data_end = end;
+            if (end > 8) {
+                uint32_t sum = 0;
+                for (size_t i = 5; i + 1 < end; ++i) {
+                    sum += bytes[i] & 0x7Fu;
+                }
+                const uint8_t expected =
+                    static_cast<uint8_t>((0x80u - (sum & 0x7Fu)) & 0x7Fu);
+                if (bytes[end - 1] == expected) {
+                    --data_end;
+                }
+            }
+            if (8 < data_end) {
+                info.payload.assign(bytes.begin() + 8, bytes.begin() + data_end);
             }
             // Standard GS Reset is 40 00 7F 00. The original driver also
             // treats the legacy/variant address 00 00 7F 00 as GS Reset

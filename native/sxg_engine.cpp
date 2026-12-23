@@ -258,7 +258,7 @@ int filter_eg_rate(const uint8_t* elem, const FilterEgState& state,
     // an unsigned 254 and force the rate to the instant 0x8000 entry.
     int8_t v4 = static_cast<int8_t>(
         static_cast<uint8_t>(state.key_scale) +
-        static_cast<uint8_t>(static_cast<int8_t>(level_byte)));
+        static_cast<uint8_t>(static_cast<int8_t>(a1)));
     if (v4 < 0) v4 = 0;
     int v5;
     if (v4 < 63) {
@@ -2179,11 +2179,11 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
             const uint8_t value = data[0] & 0x7Fu;
             switch (param) {
                 case 1:
-                    // GS Play Note Number is stored by the driver but the
-                    // S-YXG50 does not retune the drum voice from it; original
-                    // probes with values 36/60/65 showed identical pitch
-                    // fields. Do not apply it as pitch transpose (this made
-                    // MIRROR's toms far wider than the original).
+                    // GS Play Note Number selects the drum sample/key used
+                    // for this input note. This is a sample remap, not a
+                    // transposition of the same drum voice.
+                    d.play_note = value;
+                    d.mask |= 1u << 16;
                     break;
                 case 2: d.level = value; d.mask |= 1u << 6; break;
                 case 3: d.alt_group = value; d.mask |= 1u << 13; break;
@@ -2257,12 +2257,58 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
         const uint8_t channel = kGsPartToChannel[mid & 0x0Fu];
         PartState& p = parts_[static_cast<size_t>(channel)];
         const uint8_t value = data[0] & 0x7F;
-        if (lo == 0x10) {
-            // BEND PITCH CONTROL: 0x40 = 0 semitones, range -24..+24.
-            p.pitch_bend_range = static_cast<uint8_t>(
-                clamp_val(static_cast<int>(value) - 64, 0, 24));
-            refresh_voice_pitch(channel);
+        // GS 40 2n xx maps directly onto the XG part modulation matrix:
+        // MOD -> MW (0x1D..), BEND (0x23..), CAF -> channel pressure
+        // (0x4D..), PAF -> poly pressure (0x53..), CC1/CC2 -> AC1/AC2
+        // (0x5A../0x61..). LFO1 pitch/filter/amp depths follow each block.
+        bool pitch_dirty = false, gain_dirty = false, filter_dirty = false;
+        switch (lo) {
+            case 0x00: p.xg_raw[0x1D] = value; pitch_dirty = true; break;
+            case 0x01: p.xg_raw[0x1E] = value; filter_dirty = true; break;
+            case 0x02: p.xg_raw[0x1F] = value; gain_dirty = true; break;
+            case 0x04: p.xg_raw[0x20] = value; pitch_dirty = true; break;
+            case 0x05: p.xg_raw[0x21] = value; filter_dirty = true; break;
+            case 0x06: p.xg_raw[0x22] = value; gain_dirty = true; break;
+            case 0x10:
+                p.pitch_bend_range = static_cast<uint8_t>(
+                    clamp_val(static_cast<int>(value) - 64, 0, 24));
+                p.xg_raw[0x23] = value;
+                pitch_dirty = true;
+                break;
+            case 0x11: p.xg_raw[0x24] = value; filter_dirty = true; break;
+            case 0x12: p.xg_raw[0x25] = value; gain_dirty = true; break;
+            case 0x14: p.xg_raw[0x26] = value; pitch_dirty = true; break;
+            case 0x15: p.xg_raw[0x27] = value; filter_dirty = true; break;
+            case 0x16: p.xg_raw[0x28] = value; gain_dirty = true; break;
+            case 0x20: p.xg_raw[0x4D] = value; pitch_dirty = true; break;
+            case 0x21: p.xg_raw[0x4E] = value; filter_dirty = true; break;
+            case 0x22: p.xg_raw[0x4F] = value; gain_dirty = true; break;
+            case 0x24: p.xg_raw[0x50] = value; pitch_dirty = true; break;
+            case 0x25: p.xg_raw[0x51] = value; filter_dirty = true; break;
+            case 0x26: p.xg_raw[0x52] = value; gain_dirty = true; break;
+            case 0x30: p.xg_raw[0x53] = value; pitch_dirty = true; break;
+            case 0x31: p.xg_raw[0x54] = value; filter_dirty = true; break;
+            case 0x32: p.xg_raw[0x55] = value; gain_dirty = true; break;
+            case 0x34: p.xg_raw[0x56] = value; pitch_dirty = true; break;
+            case 0x35: p.xg_raw[0x57] = value; filter_dirty = true; break;
+            case 0x36: p.xg_raw[0x58] = value; gain_dirty = true; break;
+            case 0x40: p.xg_raw[0x5A] = value; pitch_dirty = true; break;
+            case 0x41: p.xg_raw[0x5B] = value; filter_dirty = true; break;
+            case 0x42: p.xg_raw[0x5C] = value; gain_dirty = true; break;
+            case 0x44: p.xg_raw[0x5D] = value; pitch_dirty = true; break;
+            case 0x45: p.xg_raw[0x5E] = value; filter_dirty = true; break;
+            case 0x46: p.xg_raw[0x5F] = value; gain_dirty = true; break;
+            case 0x50: p.xg_raw[0x61] = value; pitch_dirty = true; break;
+            case 0x51: p.xg_raw[0x62] = value; filter_dirty = true; break;
+            case 0x52: p.xg_raw[0x63] = value; gain_dirty = true; break;
+            case 0x54: p.xg_raw[0x64] = value; pitch_dirty = true; break;
+            case 0x55: p.xg_raw[0x65] = value; filter_dirty = true; break;
+            case 0x56: p.xg_raw[0x66] = value; gain_dirty = true; break;
+            default: break;
         }
+        if (pitch_dirty) refresh_voice_pitch(channel);
+        if (filter_dirty) refresh_voice_filter(channel);
+        if (gain_dirty) refresh_voice_gain(channel);
         return;
     }
 }
@@ -3526,11 +3572,6 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
     std::array<const SampleRecord*, 2> records{};
     int element_count = 0;
     if (is_drum) {
-        if (!drum_lookup(*metadata_, part.program, note, drum_record,
-                         drum_pitch_cents, drum_release_base, &drum_descriptor,
-                         voice_mode_)) {
-            return false;
-        }
         if (note >= 0 && note < 128) {
             drum_override = drum_setup_for(channel, note);
             if (drum_override != nullptr &&
@@ -3538,6 +3579,16 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                 drum_override->rcv_note_on == 0) {
                 return false;
             }
+        }
+        int lookup_note = note;
+        if (voice_mode_ == 0 && drum_override != nullptr &&
+            (drum_override->mask & (1u << 16)) != 0) {
+            lookup_note = static_cast<int>(drum_override->play_note);
+        }
+        if (!drum_lookup(*metadata_, part.program, lookup_note, drum_record,
+                         drum_pitch_cents, drum_release_base, &drum_descriptor,
+                         voice_mode_)) {
+            return false;
         }
         elements[0] = nullptr;
         records[0] = &drum_record;

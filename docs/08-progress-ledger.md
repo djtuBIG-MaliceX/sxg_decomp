@@ -323,7 +323,9 @@ This section supersedes older status cells below where they conflict.
 - **Native player startup banks**: the offline player now performs the driver's channel-9 Bank MSB 127 default and applies bank-select updates consistently, fixing default drum-channel presets and explicit Bank MSB 127 routing.
 - **Drum controller and mono fixes**: CC73 attack values above 64 update drum attack envelopes; CC74/CC71 filter offsets apply to drum voices; CC126/CC127 mode switching only changes state for values ≤ 16 while latching the mode; mono note-on releases existing part voices and portamento rate/CC5 remains active.
 - **Verified probes**: Planet/Waspy pitch/band probes remain aligned with the original RMS/centroid envelopes; B3 long-note RMS matches original at 0.1/1/2/3/3.9 s (native 1276/786/339/134/48 vs original 1263/701/310/121/44).
-- **Open parity items**: mono/portamento articulation still differs on `GABBERXG3.mid` channel 1; WaspySyn filter-EG attack on `JazzJackrabbit_CDDeckstar_XG.mid`; channel-7 GS SysEx transpose/effects in `YS4DW_8820.MID`; transpose, pitch-LFO and mixed effects in `Yasutaka Nakata - Xgroove (XG).mid`.
+- **GS SysEx fixes**: Roland DT1 checksums are stripped from payloads; GS `40 2n xx` modulation-matrix controls now map to the XG MW/BEND/CAF/PAF/CC1/CC2 pitch/filter/amp matrix; GS Drum Setup Play Note Number now remaps the input drum key to the selected sample instead of transposing the original voice. This addresses drum key/pitch changes in `Jim_Andron_Tetris_CD-i_-_Level_1_MIDI.mid` and channel-7 transpose/controller effects in `YS4DW_8820.MID`.
+- **Filter EG clamp fix**: filter-EG rate key scaling now uses the clamped attack byte as in `sub_35F12`, fixing part-time/attack clamping behavior relevant to WaspySyn.
+- **Open parity items**: mono/portamento articulation still differs on `GABBERXG3.mid` channel 1; WaspySyn filter-EG attack on `JazzJackrabbit_CDDeckstar_XG.mid` needs final comparison; transpose/pitch-LFO and mixed effects in `Yasutaka Nakata - Xgroove (XG).mid`; remaining GS SysEx coverage in `YS4DW_8820.MID`/Tetris needs A/B verification.
 
 ### Remaining deltas / verification notes
 

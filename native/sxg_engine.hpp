@@ -93,6 +93,7 @@ public:
         uint8_t alt_group = 0;
         uint8_t key_assign = 0;
         uint8_t decay2 = 64;
+        uint8_t play_note = 0;
     };
     void configure(const ParamTables& param_tables,
                    const StaticTables& render_tables,
