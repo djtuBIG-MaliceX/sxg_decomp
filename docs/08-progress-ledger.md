@@ -84,7 +84,7 @@ fully wired into normal playback.
 | XG Master Tuning `43 1n 27 30 ...` | PARTIAL | Classified and last two data bytes applied as 14-bit master tuning; full format checksum/device handling not audited. |
 | GS Reset `41 10 42 12 40 00 7F 00 41` | DONE | Switches to GS/TG300B voice path and resets part/effect state. |
 | GS Drum Setup `41 01..08 rr`, `41 11..18 rr` | DONE | Map 1/Map 2 play-note/pitch, level, assign group, pan, reverb/chorus sends, Rcv Note Off/On; selected per GS part mode 1/2 and applied to note-on/live pan-send refresh. |
-| GS Effect1 macro parameters `40 01 30..3F` | PARTIAL | Reverb/chorus macro mapping, return/level, time/delay/feedback/rate/depth/send-to-reverb parsed. Reverb/chorus pre-LPF values now apply a one-pole low-pass to effect send slices; character is stored but not yet mapped to coefficients. |
+| GS Effect1 macro parameters `40 01 30..3F` | PARTIAL | Reverb/chorus macro mapping, return/level, time/delay/feedback/rate/depth/send-to-reverb parsed. Reverb/chorus pre-LPF values now apply a one-pole low-pass to effect send slices; character is stored but not yet mapped to coefficients. Original GS character probe 0..7 showed non-monotonic timbre/level changes (tail centroid 397,522,420,679,702,478,307,307 Hz), so it reflects distinct presets/coefficient sets rather than a simple filter; a coefficient table is still needed. |
 | GS Part parameters `40 1n/2n xx` | PARTIAL | Tone/program, Rx channel storage, assign mode storage, rhythm part mode, note shift, volume, velocity sense storage, pan, note limits, chorus/reverb send, scale tuning, bend pitch control implemented. Full GS tone map, velocity sense application, assign mode/mono behavior, and receive-channel routing are incomplete. |
 | TG300B-specific parameters | MISSING | GS reset alias recognized, but TG300-specific System/Effect/Part messages are not implemented. |
 | QS300 User Normal Voice Bulk Dump (`4B`) | PARTIAL | Both 4B bulk/parameter forms are classified and raw payload/address stored (`qs300_bulk()`/`qs300_bulk_address()`); voice import into live state is not implemented. |
@@ -205,7 +205,7 @@ This section supersedes older status cells below where they conflict.
 - **GS effect pre-LPF**: reverb (`40 01 32`) and chorus (`40 01 39`)
   pre-LPF values apply a one-pole low-pass to the corresponding effect send
   slices (`EffectConfig::pre_lpf1/2`); 0 stays bypass. Character (`40 01 31`)
-  is stored but coefficient remapping remains open.
+  is stored but coefficient remapping remains open (probe shows distinct per-value presets, not a simple curve).
 - **Universal / system resets** (`NativeEngine::sysex`): Universal Master
   Volume (`F0 7F 7F 04 01 ll mm F7`), Logical/Standalone Master Tuning,
   GM/GM2/XG/GS resets, and common GS master volume / reverb / chorus macro
