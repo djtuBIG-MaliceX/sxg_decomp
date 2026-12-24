@@ -505,7 +505,10 @@ block and the reference attack/decay/release rate tables in
 interpolation, stored-region looping, byte-6 one-shot selection, sustain,
   pitch bend, RPN 0/0 pitch-bend sensitivity (CC6/CC38), CC7/10/11/74, the
   reference chorus and reverb type-1 chains, and GM/GS/XG reset SysEx; CC94
-  is ignored because SGP2 has no variation effect.
+  is ignored because SGP2 has no variation effect. XG Effect1 SysEx is not
+  parsed yet: the reference honors reverb type changes (e.g. type 5/8/16
+  change its output) while the native engine keeps the default type-1
+  chorus/reverb setup.
   SGP2 reset semantics were verified against the
 reference: GM/XG resets select channel-10 drum bank MSB 127, while GM2/GS
 resets select bank MSB 120 (bank 120/0 program 0 is the GM2/GS drum bank).
@@ -658,8 +661,12 @@ with the shared 30 ms gate. Pitch EG setup (base block words +8/+10/+12/+14
 targets, bytes +4..+7 rate offsets, word +2 delay, key/velocity curve bytes
 +23/+24, section-5 level scale) and runtime state machine
 (`sub_10034310..10034560`, `sub_100349b0`, `sub_10034b00..10034d30`) are
-ported, including immediate transition when delay is zero and gate-gated
-segment transitions.
+  ported, including immediate transition when delay is zero and gate-gated
+  segment transitions. Still missing: the pitch EG helper at `sub_10015c40`
+  (release rate/target fields element+280/+290), LFO waveform type 8
+  (params 6031/6044, voices 744/753 at bank 120/118 program 56 key 78; the
+  reference uses the shared sampled LFO source), and the mode/config tables
+  in `10018970` beyond the GM/XG/GM2/GS drum-bank reset difference.
 
 All SGP2 wave samples are mono mode3; no interleaved stereo flag exists in the
 records or readers. Stereo imaging comes from layered zone entries with

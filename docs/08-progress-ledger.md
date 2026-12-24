@@ -245,10 +245,19 @@ parity.
       controller step responses match without extra lag.
     - `sxg_sgp2_tests` 181 assertions/7 cases and `sxg_tests` 11 assertions/
       1 case pass.
-  - Remaining gaps: exact `sub_10019CB0` part curve at extreme keys, LFO
-    waveform type 8 and alternate pitch EG setup, reset mode details beyond
-    channel-10 drum bank (`10018970` tables), and SGP2 effect parameter/type
-    changes beyond the default type-1 chorus/reverb presets.
+  - Reset probing (2026-12-25): after program/controller changes, GM/GM2/GS/XG
+    resets restore the reference default state on channel 0 (waveform
+    correlation 1.0); channel-9 drum resets select the same GM/XG (127) or
+    GM2/GS (120) bank as native (waveform correlation 0.995 after one-block
+    event-dispatch alignment).
+  - Confirmed remaining gaps: exact `sub_10019CB0` part curve at extreme keys
+    (probes show +/-1 level drift around key 60), pitch EG helper
+    `sub_10015c40` release rate/target fields (element+280/+290), LFO
+    waveform type 8 (only params 6031/6044, voices 744/753 at bank 120/118
+    program 56 key 78; reference uses a shared sampled source), reset
+    mode/config tables in `10018970`, and XG Effect1 SysEx parameter/type
+    edits (verified reference honors reverb type changes, e.g. types 5/8/16,
+    while native keeps default type-1 chorus/reverb).
     Detailed parity checks should use `sxg_vst_play --vst ...` as oracle.
 
 ## Platform, worker, and device-selection update (2026-12-24)
