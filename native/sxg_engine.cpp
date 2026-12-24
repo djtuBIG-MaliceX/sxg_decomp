@@ -1161,6 +1161,14 @@ bool in_section(const Metadata& meta, size_t section, size_t offset,
 // Section 4 contains 256-byte kit blocks; each word selects a descriptor in
 // section 5. Descriptor bytes 19..27 hold the sample bounds/flags, while
 // bytes 1/18/29 feed the pitch calculation.
+int drum_release_rate_index(const uint8_t* desc, uint8_t fallback) {
+    return desc != nullptr ? static_cast<int>(desc[14]) : fallback;
+}
+
+int drum_delayed_decay_level(const uint8_t* desc) {
+    return desc != nullptr ? (static_cast<int>(desc[15]) >> 1) : 0;
+}
+
 bool drum_lookup(const Metadata& meta, int program, int note,
                  SampleRecord& rec, int& pitch_cents, int& release_base,
                  const uint8_t** descriptor_out = nullptr,
@@ -3507,7 +3515,7 @@ void NativeEngine::refresh_voice_envelope(int channel) {
             if (voice_is_drum_[static_cast<size_t>(i)] != 0 &&
                 voice_ext_drum_[static_cast<size_t>(i)] == 0) {
                 const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
-                int level = desc != nullptr ? (static_cast<int>(desc[15]) >> 1) : 0;
+                int level = drum_delayed_decay_level(desc);
                 const int cc75_delta = new_d - 64;
                 const int adjust = cc75_delta > 0
                     ? (112 * cc75_delta) >> 8 : cc75_delta >> 2;
@@ -3715,7 +3723,7 @@ void NativeEngine::control_change_part(int channel, int cc, int value) {
                     put_u32(*voice, 288, r288);
                     if (voice_is_drum_[static_cast<size_t>(i)] != 0) {
                         const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
-                        int level = desc != nullptr ? (static_cast<int>(desc[15]) >> 1) : 0;
+                        int level = drum_delayed_decay_level(desc);
                         const int cc75_delta = static_cast<int>(p.decay_time) - 64;
                         const int adjust = cc75_delta > 0
                             ? (112 * cc75_delta) >> 8 : cc75_delta >> 2;
@@ -4268,8 +4276,10 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         bool drum_zero_start = false;
         if (legacy_drum_voice) {
             const uint32_t scale = envelope_rate_scale(params_.rate_hz);
+            const int release_index =
+                drum_release_rate_index(drum_descriptor, drum_release_base);
             const uint32_t drum_env_rate =
-                kEnvRateTable[static_cast<uint32_t>(drum_release_base) & 127u] * scale;
+                kEnvRateTable[static_cast<uint32_t>(release_index) & 127u] * scale;
             put_u32(*voice, 268, drum_env_rate);
             put_u32(*voice, 288, drum_env_rate);
             put_u32(*voice, 292, drum_env_rate);
@@ -4355,8 +4365,11 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                             scale * params_.tables->table47cc0[decay_index]);
                     put_u32(*voice, 280, 0x07F80000u);
                 } else {
-                    // Negative attack path: one-shot template starts at zero
-                    // and decays toward the 4-stage target before delayed decay.
+                    // Negative attack path (param 1217 value 0): sub_318BA
+                    // sets the stage-0 target to zero, so the envelope moves
+                    // straight to stage 1 instead of spending the whole
+                    // stage-0 time ramping to 4<<19.
+                    put_u32(*voice, 276, 0u);
                     drum_zero_start = true;
                 }
             }
@@ -4639,7 +4652,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             // target -1 (0x07F80000, silent), with the rate from descriptor
             // byte 15 via sub_3C272 (including the CC75 decay offset).
             const int descriptor_level =
-                drum_descriptor != nullptr ? (static_cast<int>(drum_descriptor[15]) >> 1) : 0;
+                drum_delayed_decay_level(drum_descriptor);
             const int cc75_delta = static_cast<int>(part.decay_time) - 64;
             const int adjust = cc75_delta > 0
                 ? (112 * cc75_delta) >> 8 : cc75_delta >> 2;

@@ -310,6 +310,20 @@ channel-9 renders and confirmed with channel-9 NRPN variants:
   producing extreme pitch errors. Lookup now uses `element[13]`; spectral
   rate ratios match the expected formulas (key 81: 0.9902 vs 0.9902; key 83:
   0.5365 vs 0.5365) with no clipping.
+- **Key 84 (C6 wind chimes) sustain/release fix (2026-12-24):** the shared
+  legacy-drum negative-attack path (descriptor attack value 127) left the
+  stage-0 target at `4<<19` instead of the driver's `0` from param 1217.
+  With a nonzero stage-0 target, the envelope spent ~2.5 s ramping through
+  stage 0 before entering stage 1, so the sample loop held at the pre-release
+  level far longer than expected. The stage-0 target is now zero, matching
+  `sxg_original_play` and `sxg_vst_play`: 0.25 s RMS windows (dry, classic
+  ROM) now read native `[262,472,271,134,93,89,61,27,12,5]` vs original
+  `[285,511,285,137,94,90,60,25,11,5]` and VST
+  `[333,571,296,144,99,95,70,31,14,6]`, with the release phase starting at
+  the same time (~1.5 s) and reaching silence by ~3.5 s. SXGMU1KX big-layout
+  key 84 shows the same fixed envelope (`[283,509,292,145,100,96,67,29,13,6]`).
+  Descriptor loop fields (`a_before=28173`, `b_after=4884`, anchor) were
+  unchanged and the fix is shared by classic, decrypted, and big-table drums.
 
 ## Fast MIDI scheduling and extended pitch-bend config (2026-12-24)
 
