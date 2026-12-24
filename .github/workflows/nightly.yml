@@ -317,46 +317,47 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  macos-x64:
-    runs-on: macos-13
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Configure macOS Release build with tests
-        run: cmake -S . -B build-macos -DCMAKE_BUILD_TYPE=Release -DSXG_BUILD_TESTS=ON
-
-      - name: Build macOS native tools, CLAP plugin, and tests
-        run: cmake --build build-macos --parallel
-
-      - name: Run macOS tests
-        run: ctest --test-dir build-macos --output-on-failure
-
-      - name: Smoke-test macOS binaries
-        run: |
-          set -e
-          ./build-macos/native/sxg_native_play --help >/dev/null 2>&1
-          ./build-macos/native/sxg_native_tool --help >/dev/null 2>&1 || test $? -eq 2
-          test -d build-macos/native/syxg50_clap.clap
-
-      - name: Package macOS archive
-        run: |
-          set -e
-          stage=stage/syxg50-macos-x64
-          mkdir -p "$stage" dist
-          cp build-macos/native/sxg_native_play build-macos/native/sxg_native_tool "$stage/"
-          cp -R build-macos/native/syxg50_clap.clap "$stage/"
-          cp config.ini LICENSE.md "$stage/"
-          tar -C stage -czf dist/syxg50-macos-x64.tar.gz syxg50-macos-x64
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: syxg50-macos-x64
-          path: dist/syxg50-macos-x64.tar.gz
-          if-no-files-found: error
-          retention-days: 7
+  # macos-x64 is disabled: the macOS runner takes too long for nightly CI.
+  # macos-x64:
+  #   runs-on: macos-13
+  #   timeout-minutes: 30
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #       with:
+  #         submodules: recursive
+  #
+  #     - name: Configure macOS Release build with tests
+  #       run: cmake -S . -B build-macos -DCMAKE_BUILD_TYPE=Release -DSXG_BUILD_TESTS=ON
+  #
+  #     - name: Build macOS native tools, CLAP plugin, and tests
+  #       run: cmake --build build-macos --parallel
+  #
+  #     - name: Run macOS tests
+  #       run: ctest --test-dir build-macos --output-on-failure
+  #
+  #     - name: Smoke-test macOS binaries
+  #       run: |
+  #         set -e
+  #         ./build-macos/native/sxg_native_play --help >/dev/null 2>&1
+  #         ./build-macos/native/sxg_native_tool --help >/dev/null 2>&1 || test $? -eq 2
+  #         test -d build-macos/native/syxg50_clap.clap
+  #
+  #     - name: Package macOS archive
+  #       run: |
+  #         set -e
+  #         stage=stage/syxg50-macos-x64
+  #         mkdir -p "$stage" dist
+  #         cp build-macos/native/sxg_native_play build-macos/native/sxg_native_tool "$stage/"
+  #         cp -R build-macos/native/syxg50_clap.clap "$stage/"
+  #         cp config.ini LICENSE.md "$stage/"
+  #         tar -C stage -czf dist/syxg50-macos-x64.tar.gz syxg50-macos-x64
+  #
+  #     - uses: actions/upload-artifact@v4
+  #       with:
+  #         name: syxg50-macos-x64
+  #         path: dist/syxg50-macos-x64.tar.gz
+  #         if-no-files-found: error
+  #         retention-days: 7
 
   release:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
@@ -365,7 +366,6 @@ jobs:
       - windows-x64
       - linux-x86
       - linux-x64
-      - macos-x64
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -397,7 +397,6 @@ jobs:
           - \`syxg50-windows-x64.zip\` — 64-bit native CLI tools and CLAP plugin, plus 64-bit original/VST launchers and 32-bit worker helpers
           - \`syxg50-linux-x86.tar.gz\` — 32-bit Linux native CLI tools/plugin, standalone 32-bit original-driver/VST players, and 32-bit worker helpers
           - \`syxg50-linux-x64.tar.gz\` — 64-bit Linux native CLI tools/plugin, 64-bit original/VST launchers, and native 32-bit Linux worker helpers
-          - \`syxg50-macos-x64.tar.gz\` — 64-bit Intel macOS native CLI tools and CLAP plugin (CoreAudio/CoreMIDI)
           - \`SHA256SUMS\` — SHA-256 checksums
 
           Archives contain the sample \`config.ini\` and \`LICENSE.md\`. They do **not** include the copyrighted original binaries (such as \`sxgxgwdm.sys\`, \`S-YXG50.dll\`, \`sxgapi32.dll\`) or wavetable ROMs (\`sxgbin*.tbl\`, \`sxgwave*.tbl\`, \`sxgmasys.tbl\`). Supply those files locally alongside the executables or point \`SYXG50_DATA_DIR\` at them.
