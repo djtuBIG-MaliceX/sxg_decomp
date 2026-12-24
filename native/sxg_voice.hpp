@@ -23,6 +23,13 @@ const uint8_t* find_prevoice(const Metadata& meta, uint8_t mode,
                              uint8_t bank_msb, uint8_t bank_lsb,
                              uint8_t program, PreVoiceInfo* info = nullptr);
 
+// Resolve an ext drum voice from a section-5 drum descriptor. Classic tables
+// use 16-bit bank-A offsets and big SXG-Create-NF tables use 32-bit offsets;
+// internal drum samples return nullptr.
+const uint8_t* find_drum_ext_voice(const Metadata& meta,
+                                   const uint8_t* descriptor,
+                                   size_t* available = nullptr);
+
 // Element i is at base + 2 + 78*i, valid only when header[1] bit i is set.
 const uint8_t* prevoice_element(const PreVoiceInfo& pv, int index);
 

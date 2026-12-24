@@ -333,6 +333,37 @@ Checked into this repository:
 The original encrypted `sxgwave2.tbl` / `sxgwave4.tbl` remain untouched. The
 plain files are for a portable engine or analysis; they are **not** drop-in
 files for the original XP driver (which expects to perform command 30 itself).
+The native loaders accept them directly with the matching original metadata,
+e.g. `--meta sxgbin41.tbl --wave rom/decrypted/sxgwave4.plain.bin` (or the
+same paths in `meta_bank`/`wave_bank` in `config.ini`). Auto-detection compares
+sample smoothness across signed plain PCM, stage-1, encrypted, and unsigned
+UPCM candidates.
+
+## SXG-Create-NF big-layout tables and `.UPCM`
+
+The native ROM loader also accepts the patched-table format produced for the
+MU100/MU128/MU1000/MU2000 models by SXG-Create-NF (for example the
+`SXGMU1KX.TBL` + `SXGMU1KX.UPCM` pair from an S-YXG1000 plugin folder).
+Compared with the classic S-YXG50 layout:
+
+- voice program maps and the ext-drum-voice offset table use 32-bit LE byte
+  offsets from voice bank A;
+- the wavedata offset table uses 32-bit LE entries and supports 768
+  multisamples in three pages (entries 256..511 for bank B and 512..767 for
+  page 2, whose start is stored in entry 768);
+- wavedata records hold a 32-bit sample address at `+0x09` and the format byte
+  at `+0x0D`;
+- drum descriptors use a 24-bit start/loop length, a 30-bit address with the
+  format in the top two bits, an LE 16-bit ext-voice index at `+0x10`, and the
+  root key at `+0x0A`;
+- `.UPCM` wave data is unencrypted unsigned U8/U16LE PCM and is converted to
+  the engine's signed-PCM/stage-1 representation at load time.
+
+`Metadata::parse` detects the big layout from the model magic or the
+wavedata-offset table size and keeps the MAP2 appendix's MSB 48/LSB row
+available. The native player/tool/CLAP paths share `wave_to_stage1` so classic
+encrypted waves, `rom/decrypted/*.plain.bin`, and `.UPCM` all load through the
+same `--meta`/`--wave` (or `config.ini`) path.
 
 ## Decoder tool
 

@@ -260,6 +260,33 @@ channel-9 renders and confirmed with channel-9 NRPN variants:
   `0.956 -> 0.996` and native/VST `0.919 -> 0.958` with envelope correlation
   unchanged at `0.981`.
 
+## SXG-Create-NF big-layout table / UPCM loading (2026-12-24)
+
+- **DONE:** native metadata parsing now accepts both the original classic
+  S-YXG50 layout and the SXG-Create-NF "Full"/patched-table big layout
+  (`SXGMU1KX.TBL`): 32-bit LE voice/ext/wavedata offsets, 768 multisamples in
+  three pages (entry 768 page-2 start), 32-bit sample addresses at wavedata
+  `+0x09` with format at `+0x0D`, and wide drum descriptors (24-bit start/loop
+  length, 30-bit address + format bits, LE ext index at `+0x10`, root key at
+  `+0x0A`). `Metadata::parse` marks `big_layout`, exposes the MAP2 appendix
+  MSB 48 row, and `find_drum_ext_voice` resolves 32-bit ext drum voices.
+- **DONE:** `decode_wave` / `wave_to_stage1` auto-detect and decode original
+  encrypted waves, stage-1/plain signed PCM (`rom/decrypted/*.plain.bin`), and
+  SXG-Create-NF unsigned U8/U16 `.UPCM` data. `sxg_native_play`,
+  `sxg_native_tool native-render`, and the CLAP plugin share this loader, and
+  `--meta`/`--wave` plus `config.ini` `meta_bank`/`wave_bank` accept absolute
+  or relative paths to the big table/UPCM pair.
+- **Validation:** `sxg_native_tool rom-info` reports `layout: big`, 10,369
+  records (2,760 8-bit / 7,609 16-bit) for `SXGMU1KX.TBL`; `prevoice` resolves
+  XG row bank 0 program 0 and page-2 GS bank 0 program 4 to sample record 1209
+  with the expected 768-page index; `rom-decode ... auto` reports `upcm` and
+  its output matches direct unsigned-to-signed conversion for sampled 8/16-bit
+  records; big renders are non-silent for melodic and internal/ext drum keys
+  (e.g. standard kit keys 36, 30, 32); classic encrypted and
+  `rom/decrypted/sxgwave4.plain.bin` renders are byte-identical; and
+  `sxg_native_play --offline` renders identically from `--meta`/`--wave` and
+  from `config.ini` `meta_bank`/`wave_bank`.
+
 ## Fast MIDI scheduling and extended pitch-bend config (2026-12-24)
 
 - **`fast_midi` (DONE, opt-in):** `sxg_config` parses `fast_midi` (default

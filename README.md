@@ -154,6 +154,12 @@ sxg_native_play --list-midi
 sxg_native_play --list-devices
 # select a listed audio output by index or name substring
 sxg_native_play --backend waveout --audio-device 1 --meta sxgbin41.tbl --wave sxgwave4.tbl song.mid
+# already-decrypted 4 MB wave from rom/decrypted/ (original metadata)
+sxg_native_play --meta sxgbin41.tbl --wave rom/decrypted/sxgwave4.plain.bin song.mid
+# SXG-Create-NF big-layout MU1000 table and unsigned PCM wave data
+sxg_native_play \
+  --meta "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG1000/SXGMU1KX.TBL" \
+  --wave "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG1000/SXGMU1KX.UPCM" song.mid
 # fast offline WAV render (no realtime pacing/audio backend)
 sxg_native_play --offline --wav out.wav song.mid
 # offline render with fine-grained MIDI dispatch
@@ -175,8 +181,8 @@ The root example [`config.ini`](config.ini) carries these `[native]` keys:
 | Key | Default | Meaning |
 |---|---|---|
 | `polyphony` | `512` | Default voice limit, clamped to 24..512 |
-| `meta_bank` | `sxgbin41.tbl` | Default metadata table |
-| `wave_bank` | `sxgwave4.tbl` | Default wave bank |
+| `meta_bank` | `sxgbin41.tbl` | Default metadata table; accepts classic SXG tables or SXG-Create-NF big-layout tables such as `SXGMU1KX.TBL` (relative or absolute path) |
+| `wave_bank` | `sxgwave4.tbl` | Default wave bank; accepts encrypted `.tbl`, `rom/decrypted/*.plain.bin`, or SXG-Create-NF unsigned U8/U16 `.UPCM` data (auto-detected) |
 | `waveset` | `4MB` | Fallback bank selection (`2MB`/`4MB`) when explicit bank keys are absent |
 | `channel10_melodic_bank_select` | `false` | Opt in to melodic presets on XG channel 10 via MIDI CC0/32 Bank Select |
 | `fast_midi` | `false` | Opt in to fine-grained event dispatch in `sxg_native_tool native-render`: apply events between 4-internal-frame voice segments inside 512-frame blocks instead of at block boundaries; partial `F0...F7` SysEx is queued until the terminating `F7` or explicit flush |
@@ -239,7 +245,17 @@ SMF file:
 sxg_native_tool native-render sxgbin41.tbl sxgwave4.tbl song.mid out.wav 44100
 # optional CLI override for the config.ini fast_midi flag:
 sxg_native_tool native-render sxgbin41.tbl sxgwave4.tbl song.mid out.wav 44100 --fast-midi
+# decrypted wave or SXG-Create-NF big table/UPCM work the same way:
+sxg_native_tool native-render sxgbin41.tbl rom/decrypted/sxgwave4.plain.bin song.mid out.wav 44100
+sxg_native_tool native-render SXGMU1KX.TBL SXGMU1KX.UPCM song.mid out.wav 44100
 ```
+
+The native loaders accept the original classic S-XG50 metadata with encrypted,
+stage-1, or already-decrypted `rom/decrypted/sxgwave{2,4}.plain.bin` waves, and
+the SXG-Create-NF-style big layout (`SXGMU1KX.TBL` / `.UPCM`) used by the
+patched VST tables: 32-bit voice/ext/wavedata offsets, 768 multisamples in
+three pages, wide wavedata/drum sample records, and unsigned U8/U16 `.UPCM`
+decoding.
 
 The native core has optional Catch2 tests under `tests/`. Initialize the
 submodule and configure with `-DSXG_BUILD_TESTS=ON`, then run `ctest`.

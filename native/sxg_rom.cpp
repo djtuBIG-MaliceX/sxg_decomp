@@ -7,6 +7,9 @@
 #include <sstream>
 
 namespace sxg {
+// Native extension for SXG-Create-NF-style patched-table loading: big-layout
+// tables and their unencrypted unsigned U8/U16 .UPCM wave data are accepted
+// alongside the original classic encrypted / decrypted S-YXG50 ROM formats.
 
 namespace {
 
@@ -14,6 +17,13 @@ uint32_t be24(const uint8_t* p) {
     return (static_cast<uint32_t>(p[0]) << 16) |
            (static_cast<uint32_t>(p[1]) << 8) |
            static_cast<uint32_t>(p[2]);
+}
+
+uint32_t be32(const uint8_t* p) {
+    return (static_cast<uint32_t>(p[0]) << 24) |
+           (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) |
+           static_cast<uint32_t>(p[3]);
 }
 
 uint32_t le32(const uint8_t* p) {
@@ -88,6 +98,34 @@ std::vector<uint8_t> xor_ranges(std::vector<uint8_t> data,
     return data;
 }
 
+// SXG-Create-NF .UPCM wave data is raw unsigned U8 / U16LE PCM. Convert the
+// sample regions to signed PCM so the same smoothness/auto-detection and
+// stage-1 conversion paths handle classic and patched-table waves uniformly.
+std::vector<uint8_t> unsigned_from_plain_pcm(const Metadata& meta,
+                                             const std::vector<uint8_t>& data) {
+    std::vector<uint8_t> out = data;
+    for (const auto& [start, end] : sample_ranges(meta, 8, out.size())) {
+        for (size_t i = start; i < end; ++i) {
+            out[i] ^= 0x80u;
+        }
+    }
+    for (const auto& [start, end] : sample_ranges(meta, 16, out.size())) {
+        for (size_t i = start; i + 1 < end; i += 2) {
+            out[i + 1] ^= 0x80u;
+        }
+    }
+    return out;
+}
+
+// Big-layout detection for SXG-Create-NF / "Full"-DLL tables. The model
+// magic covers current MU100/MU128/MU1000/MU2000 outputs; the wavedata index
+// size (32-bit entries, >256 multisamples) also identifies any renamed table.
+bool is_big_layout_magic(const std::string& magic) {
+    return magic.rfind("SXG MU100", 0) == 0 ||
+           magic.rfind("SXG MU128", 0) == 0 ||
+           magic.rfind("SXG MU2000", 0) == 0;
+}
+
 double pcm_smoothness(const std::vector<uint8_t>& data, const Metadata& meta) {
     double best = 1e9;
     for (int depth : {8, 16}) {
@@ -135,6 +173,7 @@ Metadata Metadata::parse(const std::vector<uint8_t>& data) {
     meta.bytes = data;
     meta.magic = c_string(data.data(), 16);
     meta.wave_name = c_string(data.data() + 0x10, 16);
+    meta.header_flags = data[0x1F];
 
     size_t offset = 0x64;
     for (size_t i = 0; i < 17; ++i) {
@@ -144,6 +183,22 @@ Metadata Metadata::parse(const std::vector<uint8_t>& data) {
     }
     if (offset > data.size()) {
         throw std::runtime_error("metadata section table extends past end of file");
+    }
+    const size_t table_end = offset;
+    meta.big_layout = is_big_layout_magic(meta.magic) ||
+                      meta.section_sizes[15] > 256 * 2;
+
+    // SXG-Create-NF big tables may append a MAP2 voice-map appendix with the
+    // shared MSB 48/LSB bank row at +0x408. Keep it available for lookup.
+    if (table_end + 8 <= data.size() &&
+        std::memcmp(data.data() + table_end, "MAP2", 4) == 0) {
+        meta.has_voice_map2 = true;
+        meta.voice_map2_offset = table_end;
+        if (data[table_end + 5] != 0 &&
+            table_end + 0x408 + 128 <= data.size()) {
+            meta.has_msb48_row = true;
+            meta.msb48_row_offset = table_end + 0x408;
+        }
     }
 
     const size_t sec16 = meta.section_offsets[16];
@@ -161,9 +216,15 @@ Metadata Metadata::parse(const std::vector<uint8_t>& data) {
         rec.tone_candidate = r[2];
         rec.a_before = be24(r + 3);
         rec.b_after = be24(r + 6);
-        rec.anchor = be24(r + 9);
-        rec.flags12 = r[12];
-        rec.byte13 = r[13];
+        if (meta.big_layout) {
+            rec.anchor = be32(r + 9);
+            rec.flags12 = r[13];
+            rec.byte13 = 0;
+        } else {
+            rec.anchor = be24(r + 9);
+            rec.flags12 = r[12];
+            rec.byte13 = r[13];
+        }
         rec.key_low = r[14];
         rec.key_high = r[15] & 0x7F;
         meta.records.push_back(rec);
@@ -217,25 +278,53 @@ DecodedWave decode_wave(const Metadata& meta, const std::vector<uint8_t>& input,
     if (format == "encrypted") {
         return {decode_encrypted_wave(meta, input), "encrypted"};
     }
+    if (format == "upcm" || format == "unsigned") {
+        return {unsigned_from_plain_pcm(meta, input), "upcm"};
+    }
     if (format != "auto") {
         throw std::runtime_error("unknown format: " + format);
     }
 
-    struct Candidate {
-        std::string name;
-        std::vector<uint8_t> data;
-        double score;
+    // SXG-Create-NF unencrypted tables set header 0x1F bit 0 and pair with
+    // unsigned U8/U16 .UPCM files; test signed plain vs UPCM without paying
+    // for stage-1/encrypted copies of large (tens of MB) wave data.
+    DecodedWave best;
+    double best_score = 1e300;
+    bool best_is_input = false;
+    auto consider = [&](const char* name, std::vector<uint8_t>&& data) {
+        const double score = pcm_smoothness(data, meta);
+        if (score < best_score) {
+            best_score = score;
+            best.effective_format = name;
+            best.bytes = std::move(data);
+            best_is_input = false;
+        }
     };
-    std::vector<Candidate> candidates;
-    candidates.push_back({"plain", input, pcm_smoothness(input, meta)});
-    auto stage1 = decode_plain_from_stage1(meta, input);
-    candidates.push_back({"stage1", stage1, pcm_smoothness(stage1, meta)});
-    auto enc = decode_encrypted_wave(meta, input);
-    candidates.push_back({"encrypted", enc, pcm_smoothness(enc, meta)});
-    auto best = std::min_element(
-        candidates.begin(), candidates.end(),
-        [](const Candidate& a, const Candidate& b) { return a.score < b.score; });
-    return {best->data, best->name};
+    const double plain_score = pcm_smoothness(input, meta);
+    best_score = plain_score;
+    best.effective_format = "plain";
+    best_is_input = true;
+    consider("upcm", unsigned_from_plain_pcm(meta, input));
+    if ((meta.header_flags & 0x01u) == 0) {
+        consider("stage1", decode_plain_from_stage1(meta, input));
+        consider("encrypted", decode_encrypted_wave(meta, input));
+    }
+    if (best_is_input) {
+        best.bytes = input;
+    }
+    return best;
+}
+
+std::vector<uint8_t> wave_to_stage1(const Metadata& meta,
+                                    const std::vector<uint8_t>& input,
+                                    std::string* effective_format) {
+    auto decoded = decode_wave(meta, input, "auto");
+    if (effective_format != nullptr) {
+        *effective_format = decoded.effective_format;
+    }
+    // Plain signed PCM -> engine stage-1 representation (bytewise XOR 0xDC
+    // over sample regions). decode_plain_from_stage1 is its own inverse.
+    return decode_plain_from_stage1(meta, decoded.bytes);
 }
 
 std::vector<uint8_t> decode_sxgmasys(const std::vector<uint8_t>& data) {

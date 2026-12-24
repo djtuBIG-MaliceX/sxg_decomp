@@ -257,6 +257,10 @@ Options:
 
 - `--meta` / `--wave` select the metadata and wave table. They default to
   `sxgbin41.tbl` and `sxgwave4.tbl`; `SYXG50_DATA_DIR` is also checked.
+  Accepted pairs include classic SXG metadata with encrypted or
+  `rom/decrypted/*.plain.bin` wave data and SXG-Create-NF big-layout tables
+  with unsigned U8/U16 `.UPCM` wave data (e.g. `SXGMU1KX.TBL` +
+  `SXGMU1KX.UPCM`); `config.ini` `meta_bank`/`wave_bank` use the same loader.
 - If no MIDI file is supplied, `sxg_native_play` opens a live MIDI input
   device. `--list-midi` lists available inputs, `--list-devices` lists
   non-null stereo audio outputs and MIDI inputs, `--midi-device N` selects an

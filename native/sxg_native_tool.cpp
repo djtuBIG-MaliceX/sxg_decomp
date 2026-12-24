@@ -23,8 +23,8 @@ namespace {
 int usage() {
     std::cerr << "usage:\n"
               << "  sxg_native_tool rom-info <sxgbinN.tbl>\n"
-              << "  sxg_native_tool rom-decode <sxgbinN.tbl> <sxgwaveN.tbl> <out.bin> "
-                 "[auto|encrypted|stage1|plain]\n"
+              << "  sxg_native_tool rom-decode <meta.tbl> <wave_or_upcm> <out.bin> "
+                 "[auto|encrypted|stage1|plain|upcm]\n"
               << "  sxg_native_tool smf-info <song.mid>\n"
               << "  sxg_native_tool sys-decode <sxgmasys.tbl> <out.bin>\n"
               << "  sxg_native_tool prevoice <sxgbinN.tbl> <mode> <bank_msb> <bank_lsb> "
@@ -49,6 +49,7 @@ int cmd_rom_info(const std::string& meta_path) {
     }
     std::cout << "metadata: " << meta_path << "\n";
     std::cout << "  magic: " << meta.magic << "\n";
+    std::cout << "  layout: " << (meta.big_layout ? "big" : "classic") << "\n";
     std::cout << "  wave: " << meta.wave_name << "\n";
     std::cout << "  records: " << meta.records.size()
               << " (8-bit " << eight << ", 16-bit " << sixteen << ")\n";
@@ -251,7 +252,7 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
         return 2;
     }
     auto meta = sxg::Metadata::parse(sxg::read_file(meta_path));
-    auto wave = sxg::stage1_decrypt(sxg::read_file(wave_path));
+    auto wave = sxg::wave_to_stage1(meta, sxg::read_file(wave_path));
     auto param_tables = sxg::load_param_tables("native/sxg_param_tables.bin");
     auto static_tables = sxg::load_static_tables("native/sxg_tables.bin");
     sxg::NativeConfig config;

@@ -236,6 +236,7 @@ private:
     std::array<uint8_t, 512> voice_sound117_{};
     std::array<uint8_t, 512> voice_sound118_{};
     std::array<uint8_t, 512> voice_is_drum_{};
+    std::array<uint8_t, 512> voice_ext_drum_{};
     std::array<uint8_t, 512> voice_pending_release_{};
     std::array<uint8_t, 512> voice_held_sustain_{};
     std::array<uint8_t, 512> voice_held_sostenuto_{};

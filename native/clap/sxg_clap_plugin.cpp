@@ -141,8 +141,8 @@ bool load_engine(PluginState& p) {
 
     try {
         p.metadata = sxg::Metadata::parse(sxg::read_file(meta_path.string()));
-        const auto encrypted = sxg::read_file(wave_path.string());
-        p.wave = sxg::stage1_decrypt(encrypted);
+        p.wave = sxg::wave_to_stage1(p.metadata,
+                                     sxg::read_file(wave_path.string()));
         p.param_tables = sxg::parse_param_tables(sxg::embedded::param_tables,
                                                   sxg::embedded::param_tables_size);
         p.static_tables = sxg::parse_static_tables(sxg::embedded::static_tables,

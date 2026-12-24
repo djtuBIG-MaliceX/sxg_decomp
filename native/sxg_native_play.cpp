@@ -406,16 +406,7 @@ void dispatch_event(sxg::NativeEngine& engine, PlaybackState& st,
 
 std::vector<uint8_t> load_stage1_wave(const sxg::Metadata& meta,
                                       const std::vector<uint8_t>& raw) {
-    const auto decoded = sxg::decode_wave(meta, raw, "auto");
-    if (decoded.effective_format == "stage1") {
-        return raw;
-    }
-    if (decoded.effective_format == "encrypted") {
-        return sxg::stage1_decrypt(raw);
-    }
-    // Plain PCM input: the engine consumes stage-1 bytes, so XOR the sample
-    // ranges once to recover the stage-1 representation.
-    return sxg::decode_plain_from_stage1(meta, raw);
+    return sxg::wave_to_stage1(meta, raw);
 }
 
 int run_playback(const Options& opt) {

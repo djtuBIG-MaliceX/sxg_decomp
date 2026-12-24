@@ -1164,12 +1164,24 @@ bool in_section(const Metadata& meta, size_t section, size_t offset,
 bool drum_lookup(const Metadata& meta, int program, int note,
                  SampleRecord& rec, int& pitch_cents, int& release_base,
                  const uint8_t** descriptor_out = nullptr,
-                 uint8_t voice_mode = 1) {
+                 uint8_t voice_mode = 1, uint8_t bank_msb = 0x7F) {
     if (program < 0 || program >= 128 || note < 13 || note > 91) {
         return false;
     }
     size_t block_index = kDrumKitBlock[program];
-    if (voice_mode == 0 && in_section(meta, 0, static_cast<size_t>(program), 1)) {
+    if (meta.big_layout) {
+        // SXG-Create-NF big tables keep all drum kit rows in the table:
+        // 0 GS, 1 XG (MSB 127), 2 SFX (MSB 126), 3 GM2 (MSB 120).
+        size_t row = (voice_mode == 0) ? 0 : 1;
+        if (voice_mode != 0) {
+            if (bank_msb == 126) row = 2;
+            else if (bank_msb == 120) row = 3;
+        }
+        if (in_section(meta, row, static_cast<size_t>(program), 1)) {
+            block_index =
+                meta.bytes[meta.section_offsets[row] + static_cast<size_t>(program)];
+        }
+    } else if (voice_mode == 0 && in_section(meta, 0, static_cast<size_t>(program), 1)) {
         // GS/TG300B mode: section 0 maps the program number to a drum set.
         block_index = meta.bytes[meta.section_offsets[0] + static_cast<size_t>(program)];
     }
@@ -1185,7 +1197,7 @@ bool drum_lookup(const Metadata& meta, int program, int note,
     if (desc_offset == 0xFFFFu) {
         return false;
     }
-    if (!in_section(meta, 5, desc_offset, 32)) {
+    if (!in_section(meta, 5, desc_offset, 30)) {
         return false;
     }
     const uint8_t* d =
@@ -1193,13 +1205,29 @@ bool drum_lookup(const Metadata& meta, int program, int note,
     if (descriptor_out != nullptr) *descriptor_out = d;
 
     rec = SampleRecord{};
-    rec.a_before = (static_cast<uint32_t>(d[19]) << 8) | d[20];
-    rec.b_after = (static_cast<uint32_t>(d[21]) << 16) |
-                  (static_cast<uint32_t>(d[22]) << 8) | d[23];
-    rec.anchor = (static_cast<uint32_t>(d[24]) << 16) |
-                 (static_cast<uint32_t>(d[25]) << 8) | d[26];
-    rec.flags12 = d[27];
-    rec.byte13 = d[28];
+    if (meta.big_layout) {
+        // Big layout: 24-bit start/loop lengths and a 30-bit byte address
+        // with the sample format in the address word's top two bits.
+        rec.a_before = (static_cast<uint32_t>(d[18]) << 16) |
+                       (static_cast<uint32_t>(d[19]) << 8) | d[20];
+        rec.b_after = (static_cast<uint32_t>(d[21]) << 16) |
+                      (static_cast<uint32_t>(d[22]) << 8) | d[23];
+        const uint32_t address =
+            (static_cast<uint32_t>(d[24]) << 24) |
+            (static_cast<uint32_t>(d[25]) << 16) |
+            (static_cast<uint32_t>(d[26]) << 8) | d[27];
+        rec.anchor = address & 0x3FFFFFFFu;
+        rec.flags12 = static_cast<uint8_t>((address >> 24) & 0x80u);
+        rec.byte13 = d[28];
+    } else {
+        rec.a_before = (static_cast<uint32_t>(d[19]) << 8) | d[20];
+        rec.b_after = (static_cast<uint32_t>(d[21]) << 16) |
+                      (static_cast<uint32_t>(d[22]) << 8) | d[23];
+        rec.anchor = (static_cast<uint32_t>(d[24]) << 16) |
+                     (static_cast<uint32_t>(d[25]) << 8) | d[26];
+        rec.flags12 = d[27];
+        rec.byte13 = d[28];
+    }
     rec.key_low = static_cast<uint8_t>(note);
     rec.key_high = static_cast<uint8_t>(note);
     rec.base_key_candidate = d[1];
@@ -1208,8 +1236,11 @@ bool drum_lookup(const Metadata& meta, int program, int note,
 
     const int8_t tuning = static_cast<int8_t>(d[29]);
     const int8_t pitch_byte = static_cast<int8_t>(d[1] - 64);
+    // Root key moved from +0x12 to +0x0A in the big drum descriptor.
+    const int root_key = meta.big_layout ? static_cast<int>(d[10])
+                                         : static_cast<int>(d[18]);
     // The generated per-key table always contributes p28[0] = p28[1] = 64.
-    const int v6 = static_cast<int>(tuning) + 64 - static_cast<int>(d[18]);
+    const int v6 = static_cast<int>(tuning) + 64 - root_key;
     pitch_cents = 100 * v6 + static_cast<int>(pitch_byte);
     return true;
 }
@@ -2820,6 +2851,7 @@ void NativeEngine::configure(const ParamTables& param_tables,
     voice_sound117_.fill(0);
     voice_sound118_.fill(0);
     voice_is_drum_.fill(0);
+    voice_ext_drum_.fill(0);
     voice_alt_group_.fill(0);
     voice_instance_.fill(0);
     next_note_instance_ = 1;
@@ -2897,6 +2929,7 @@ void NativeEngine::reset_voices() {
     voice_sound117_.fill(0);
     voice_sound118_.fill(0);
     voice_is_drum_.fill(0);
+    voice_ext_drum_.fill(0);
     voice_alt_group_.fill(0);
     voice_instance_.fill(0);
     next_note_instance_ = 1;
@@ -2961,6 +2994,7 @@ void NativeEngine::clear_voice_metadata(int index) {
     voice_drum_desc_[static_cast<size_t>(index)] = nullptr;
     voice_velocity_[static_cast<size_t>(index)] = 0;
     voice_is_drum_[static_cast<size_t>(index)] = 0;
+    voice_ext_drum_[static_cast<size_t>(index)] = 0;
     voice_porta_remaining_[static_cast<size_t>(index)] = 0.0f;
     voice_lfo_phase_[static_cast<size_t>(index)] = 0.0f;
     filter_eg_[static_cast<size_t>(index)] = FilterEgState{};
@@ -3413,7 +3447,8 @@ void NativeEngine::refresh_voice_filter(int channel) {
         if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
         VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
         if (voice == nullptr) continue;
-        if (voice_is_drum_[static_cast<size_t>(i)] != 0) {
+        if (voice_is_drum_[static_cast<size_t>(i)] != 0 &&
+            voice_ext_drum_[static_cast<size_t>(i)] == 0) {
             const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
             const int note = voice_note_[static_cast<size_t>(i)];
             if (desc == nullptr || params_.tables == nullptr || note < 0) continue;
@@ -3469,7 +3504,8 @@ void NativeEngine::refresh_voice_envelope(int channel) {
             const float ratio = std::pow(2.0f, -static_cast<float>(new_d - old_d) / 64.0f);
             put_u32(*voice, 288, static_cast<uint32_t>(get_u32(*voice, 288) * ratio));
             voice_decay_time_[static_cast<size_t>(i)] = static_cast<uint8_t>(new_d);
-            if (voice_is_drum_[static_cast<size_t>(i)] != 0) {
+            if (voice_is_drum_[static_cast<size_t>(i)] != 0 &&
+                voice_ext_drum_[static_cast<size_t>(i)] == 0) {
                 const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
                 int level = desc != nullptr ? (static_cast<int>(desc[15]) >> 1) : 0;
                 const int cc75_delta = new_d - 64;
@@ -3505,7 +3541,9 @@ void NativeEngine::refresh_voice_pan(int channel) {
             const uint8_t* elem = voice_element_[static_cast<size_t>(i)];
             part_pan_levels(pan, elem, left, right);
             const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
-            if (voice_is_drum_[static_cast<size_t>(i)] != 0 && desc != nullptr &&
+            if (voice_is_drum_[static_cast<size_t>(i)] != 0 &&
+                voice_ext_drum_[static_cast<size_t>(i)] == 0 &&
+                desc != nullptr &&
                 (d == nullptr || d->mask == 0)) {
                 const int dp = desc[4];
                 if (dp != 0) {
@@ -3541,6 +3579,7 @@ void NativeEngine::refresh_voice_sends(int channel) {
                 ? drum_setup_for(channel, note) : nullptr;
         const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
         if (voice_is_drum_[static_cast<size_t>(i)] != 0 &&
+            voice_ext_drum_[static_cast<size_t>(i)] == 0 &&
             (desc != nullptr || d != nullptr)) {
             // Drum setup send bytes are per-note scaling factors applied to
             // the part send, matching sub_36F41 (default: descriptor bytes).
@@ -3967,6 +4006,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
     std::array<const uint8_t*, 2> elements{};
     std::array<const SampleRecord*, 2> records{};
     int element_count = 0;
+    bool ext_drum_voice = false;
     if (is_drum) {
         if (note >= 0 && note < 128) {
             drum_override = drum_setup_for(channel, note);
@@ -3978,12 +4018,49 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         }
         if (!drum_lookup(*metadata_, part.program, note, drum_record,
                          drum_pitch_cents, drum_release_base, &drum_descriptor,
-                         voice_mode_)) {
+                         voice_mode_, part.bank_msb)) {
             return false;
         }
-        elements[0] = nullptr;
-        records[0] = &drum_record;
-        element_count = 1;
+        // Big SXG-Create-NF tables resolve drum keys whose descriptor points
+        // to an external voice (32-bit ext-offset table in section 6).
+        if (metadata_->big_layout) {
+            size_t ext_available = 0;
+            const uint8_t* ext_voice =
+                find_drum_ext_voice(*metadata_, drum_descriptor, &ext_available);
+            if (ext_voice != nullptr && ext_available >= 2) {
+                PreVoiceInfo ext_info{};
+                ext_info.base = ext_voice;
+                ext_info.available = ext_available;
+                ext_info.id = ext_voice[0];
+                ext_info.flags = ext_voice[1];
+                ext_info.element_count = 1 + ((ext_voice[1] & 2u) != 0 ? 1 : 0);
+                for (int i = 0; i < ext_info.element_count && element_count < 2; ++i) {
+                    const uint8_t* e = prevoice_element(ext_info, i);
+                    if (e == nullptr) continue;
+                    if (note < e[1] || note > e[2] ||
+                        velocity < e[3] || velocity > e[4]) {
+                        continue;
+                    }
+                    // Ext drum voices track reference key 0x40 plus drum
+                    // coarse tune; element[13] supplies the wave-slot shift.
+                    const SampleRecord* r =
+                        find_sample_record(*metadata_, e, 64);
+                    if (r == nullptr) continue;
+                    elements[static_cast<size_t>(element_count)] = e;
+                    records[static_cast<size_t>(element_count)] = r;
+                    ++element_count;
+                }
+                if (element_count > 0) {
+                    pre_info = ext_info;
+                    ext_drum_voice = true;
+                }
+            }
+        }
+        if (!ext_drum_voice) {
+            elements[0] = nullptr;
+            records[0] = &drum_record;
+            element_count = 1;
+        }
     } else {
         const uint8_t* pre = find_prevoice(*metadata_, voice_mode_,
                                            part.bank_msb, part.bank_lsb,
@@ -4177,7 +4254,8 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         }
         ++mono_spawn_index;
         init_note_template(*voice, envelope_rate_scale(params_.rate_hz), elem, note, part, velocity, *params_.tables);
-        if (!is_drum && elem != nullptr) {
+        const bool legacy_drum_voice = is_drum && !ext_drum_voice;
+        if ((!is_drum || ext_drum_voice) && elem != nullptr) {
             filter_eg_[static_cast<size_t>(voice_index)] =
                 make_filter_eg(elem, part, note, velocity);
             pitch_eg_[static_cast<size_t>(voice_index)] =
@@ -4187,7 +4265,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             pitch_eg_[static_cast<size_t>(voice_index)] = PitchEgState{};
         }
         bool drum_zero_start = false;
-        if (is_drum) {
+        if (legacy_drum_voice) {
             const uint32_t scale = envelope_rate_scale(params_.rate_hz);
             const uint32_t drum_env_rate =
                 kEnvRateTable[static_cast<uint32_t>(drum_release_base) & 127u] * scale;
@@ -4334,20 +4412,21 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         const int element_tune = elem != nullptr
             ? static_cast<int>(elem[14]) - 64
             : 0;
+        const int pitch_note = ext_drum_voice ? 64 : note;
         // sub_3BE91: element byte 15 selects the pitch key-scale table
         // {100%, 50%, 20%, 10%, 5%, 0%} around element byte 16's center
         // key.  This is what makes SFX patches (Seashore, Synth Drum,
         // Helicopter, Gunshot, etc.) track less than normal instruments.
         static constexpr int kPitchKeyScale[6] = {100, 50, 20, 10, 5, 0};
-        int key_cents = note * 100;
+        int key_cents = pitch_note * 100;
         if (elem != nullptr) {
             const int center = static_cast<int>(elem[16]);
             const int idx = static_cast<int>(elem[15]);
             const int pct = idx >= 5 ? 0 : kPitchKeyScale[idx & 7];
-            key_cents = center * 100 + (note - center) * pct;
+            key_cents = center * 100 + (pitch_note - center) * pct;
         }
         int pitch_cents =
-            is_drum
+            legacy_drum_voice
                 ? drum_pitch_cents
                 : key_cents +
                       100 * ((elem != nullptr ? static_cast<int>(elem[13]) - 64 : 0) -
@@ -4370,9 +4449,10 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                 pitch_cents += static_cast<int>(drum_override->pitch_fine) - 64;
             }
         }
-        int sound117 = is_drum ? 128 : melodic_sound117(pre_info, elem, note);
-        int sound118 = is_drum ? 0 : melodic_sound118(elem, velocity);
-        if (is_drum && drum_descriptor != nullptr) {
+        int sound117 = legacy_drum_voice
+            ? 128 : melodic_sound117(pre_info, elem, pitch_note);
+        int sound118 = legacy_drum_voice ? 0 : melodic_sound118(elem, velocity);
+        if (legacy_drum_voice && drum_descriptor != nullptr) {
             sound118 = kVelocityAtten[kDrumVelocityCurve[velocity & 0x7F]];
             const int v3 = drum_descriptor[2];
             sound117 = v3 == 0 ? 0 : ((128 * (v3 + 1)) >> 7);
@@ -4393,7 +4473,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         const int pan = (drum_override != nullptr && (drum_override->mask & (1u << 7)) != 0)
             ? drum_override->pan : part.pan;
         part_pan_levels(pan, elem, left, right);
-        if (is_drum && drum_descriptor != nullptr &&
+        if (legacy_drum_voice && drum_descriptor != nullptr &&
             (drum_override == nullptr || drum_override->mask == 0)) {
             const int dp = drum_descriptor[4];
             if (dp != 0) {
@@ -4412,7 +4492,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         uint8_t rev_send = part.reverb_send;
         uint8_t cho_send = part.chorus_send;
         uint8_t var_send = part.variation_send;
-        if (is_drum && (drum_descriptor != nullptr || drum_override != nullptr)) {
+        if (legacy_drum_voice && (drum_descriptor != nullptr || drum_override != nullptr)) {
             // Sub_36F41 scales each part send by the per-note drum setup
             // byte; defaults come from descriptor bytes 5/6/7.
             int rev_scale = drum_descriptor != nullptr ? drum_descriptor[5] : 127;
@@ -4456,7 +4536,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         };
         put_u32(*voice, 112, static_cast<uint32_t>(send_byte(cho_send)) * 8u);
         put_u32(*voice, 116, static_cast<uint32_t>(send_byte(var_send)) * 8u);
-        if (!is_drum && elem != nullptr && params_.tables != nullptr) {
+        if ((!is_drum || ext_drum_voice) && elem != nullptr && params_.tables != nullptr) {
             const FilterEgState& fe = filter_eg_[static_cast<size_t>(voice_index)];
             const MelodicFilter filter =
                 compute_melodic_filter(elem, part, note, velocity, *params_.tables,
@@ -4472,7 +4552,8 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             put_u32(*voice, 24, voice_flags);
         }
         const int peg_cents =
-            is_drum ? 0 : static_cast<int>(pitch_eg_[static_cast<size_t>(voice_index)].level) >> 2;
+            legacy_drum_voice ? 0
+                              : static_cast<int>(pitch_eg_[static_cast<size_t>(voice_index)].level) >> 2;
         int total_pitch_cents = pitch_cents + peg_cents + part_pitch_offset_cents(part) +
                                 static_cast<int>(part.note_shift) * 100 +
                                 transpose_semitones_ * 100 +
@@ -4534,7 +4615,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             // positive CC73 paths seed field64 from field332 (0x07f80000).
             put_u32(*voice, 64, 0u);
         }
-        if (!is_drum && elem != nullptr && params_.tables != nullptr) {
+        if ((!is_drum || ext_drum_voice) && elem != nullptr && params_.tables != nullptr) {
             int sound106 = (16 * (static_cast<int>(elem[66]) - 64) *
                             (note - static_cast<int>(elem[67]))) / 256;
             const int cc75_delta = static_cast<int>(part.decay_time) - 64;
@@ -4551,7 +4632,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             // envelope reaches its element-73 target, the work item applies
             // the delayed element-74 target and element-71 rate.
             voice_delayed_decay_pending_[static_cast<size_t>(voice_index)] = 1;
-        } else if (is_drum) {
+        } else if (legacy_drum_voice) {
             // sub_3BD70/sub_3C52C: drum work items start with target 4
             // (0x00200000); after it is reached the delayed phase applies
             // target -1 (0x07F80000, silent), with the rate from descriptor
@@ -4572,9 +4653,9 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             voice_delayed_decay_pending_[static_cast<size_t>(voice_index)] = 0;
         }
         voice_release_base_[static_cast<size_t>(voice_index)] =
-            is_drum ? static_cast<uint8_t>(drum_release_base)
+            legacy_drum_voice ? static_cast<uint8_t>(drum_release_base)
                     : (elem != nullptr ? elem[72] : 0);
-        if (is_drum) {
+        if (legacy_drum_voice) {
             voice_sound106_[static_cast<size_t>(voice_index)] = 0;
             voice_drum_[static_cast<size_t>(voice_index)] = 1;
         } else {
@@ -4613,6 +4694,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         voice_sound117_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(sound117);
         voice_sound118_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(sound118);
         voice_is_drum_[static_cast<size_t>(voice_index)] = is_drum ? 1 : 0;
+        voice_ext_drum_[static_cast<size_t>(voice_index)] = ext_drum_voice ? 1 : 0;
         voice_porta_cents_[static_cast<size_t>(voice_index)] = static_cast<float>(start_pitch_cents);
         voice_porta_remaining_[static_cast<size_t>(voice_index)] = porta_remaining;
         voice_porta_rate_[static_cast<size_t>(voice_index)] = porta_rate;
