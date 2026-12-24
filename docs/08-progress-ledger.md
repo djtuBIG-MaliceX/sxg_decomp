@@ -107,11 +107,53 @@ parity.
     causing silence on S-YXG50 and SXG-Create-NF; they are now kept alive for
     playback. Verified S-YXG50 default (peak 4320/RMS 1162.9) and
     SXGMU1KX.TBL+UPCM (peak 5358/RMS 1631.3) renders are non-silent.
-  - Remaining gaps: SGP2 filter stages (cutoff/resonance/filter EG), exact
-    key/velocity level+pan curves (`sub_10037130`/`sub_10019CB0`), LFO/PM
-    modules, and exact chorus/effect algorithms are not yet ported. Reset
-    mode details beyond the channel-10 drum bank (`10018970` tables) remain
-    open. Detailed parity checks should use `sxg_vst_play --vst ...` as oracle.
+  - **Pitch/level/pan/RPN/canonical bank update (DONE, 2026-12-24):**
+    - Replaced PCM-autocorrelation pitch with the reference setup pitch model:
+      `element+268` = `100*(key-root) + 100*signed7(byte1) +
+      (25*signed7(byte2))/32` for melodic parts; drum parts use only the
+      sample coarse/fine offset (reference probes: snare D2/E2 -352/-498c,
+      hi-hats -352c). Playback ratio `2^(cents/1200)` scaled by output rate;
+      loops use the stored post-anchor region and `byte6 bit7` selects
+      one-shot. Fixed the low-pitched SGP2 drumkit bug; drum spectral
+      centroids now match reference within ~2%.
+    - Ported the normal setup level/pan module (`sub_1000C110/C290/C310/C350`,
+      `sub_10014580`) using metadata section-5 curves and the pan attenuation
+      table at VA `0x100651F8`; per-layer dry gain uses `sub_10037130`
+      (`level_to_gain((level+8+pan)<<12)`) with a calibrated global output
+      scale. Reference dry RMS matches within ~0-7% for piano/84/415 at
+      velocities 64/100/127; hi-hat L/R attenuation ratios match exactly
+      (0.308/0.344/0.321). `key60` level is exact; extreme-key part curve
+      (`sub_10019CB0`) is approximated by its key-60 offset (11).
+    - Added RPN 0/0 pitch-bend sensitivity (CC101/100 selection, CC6/38 MSB
+      semitones; default 0..24, opt-in `allow_extended_pitch_bend` up to 127);
+      verified +12 semitones with max bend -> C5 (523 Hz) in both native and
+      reference. The config flag is wired into `Sgp2Engine` from
+      `sxg_native_play`, `PluginInstance`, and `sxg_native_tool`.
+    - Added canonical `bank::WaveBank` (`native/sxg_wave_bank.*`) shared by
+      S-YXG50/SXG-Create-NF and SGP2 loaders: plain signed PCM, canonical
+      `SampleRegion` descriptors, and the stage-1 view for NativeEngine;
+      `Sgp2Engine`, `NativeEngine`, `PluginInstance`, `sxg_native_play`, and
+      `sxg_native_tool` all load through it. Fixed a stale `bank_map` pointer
+      in copied `sgp2::Metadata` (lookup now uses the owned section buffer).
+    - All SGP2 sample records are 16-bit mono mode3; no interleaved stereo
+      flag exists. Observed stereo imaging comes from layered zone entries
+      with per-layer pan attenuation (e.g., voice 84's two layers 23/25 and
+      35/19), now reproduced by the engine.
+    - `sxg_sgp2_tests`: 176 assertions / 7 cases pass (added canonical-bank
+      and RPN bend-range cases).
+  - **Filter cutoff port (DONE, 2026-12-24):** ported the normal low-pass
+    cutoff setup (`sub_10011530`/`sub_10011A90`/`sub_10011AE0`/`sub_10011B20`)
+    from deep block +44 (20-byte stage descriptors; bytes2/3 base cutoff,
+    bytes10/11 and 12/13 key/velocity section-5 curves, byte18 scale nibbles).
+    Predicted element+316 cutoffs match reference dumps within 1 Hz
+    (piano 18276, 84a 12881, 84b 13350, 415a 16003, 415b 14500 Hz). The engine
+    now applies a fixed-Q Butterworth biquad low-pass with CC74 brightness
+    scaling; reference dry RMS stays within ~0-6% after this change.
+  - Remaining gaps: exact filter resonance/filter EG
+    (`sub_10033040`/`sub_10033200`), exact `sub_10019CB0` part curve at extreme
+    keys, LFO/PM modules, exact chorus/effect algorithms, and reset mode
+    details beyond channel-10 drum bank (`10018970` tables). Detailed parity
+    checks should use `sxg_vst_play --vst ...` as oracle.
 
 ## Platform, worker, and device-selection update (2026-12-24)
 

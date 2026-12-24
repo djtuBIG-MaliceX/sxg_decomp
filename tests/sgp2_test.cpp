@@ -1,5 +1,6 @@
 #include "sxg_sgp2.hpp"
 #include "sxg_sgp2_engine.hpp"
+#include "sxg_wave_bank.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -82,7 +83,7 @@ std::vector<uint8_t> make_metadata() {
     data[sample + 0] = 60;  // root key
     data[sample + 3] = 0;
     data[sample + 5] = 3;
-    data[sample + 6] = 0;
+    data[sample + 6] = 0x80;  // one-shot
     put_le32(data, sample + 8, 2);
     put_le32(data, sample + 12, 2);
     put_le32(data, sample + 16, 4);
@@ -208,4 +209,73 @@ TEST_CASE("SGP2 native engine handles sustain pedal and pitch bend") {
     engine.render_block(64, pcm.data());
     REQUIRE(std::all_of(pcm.begin(), pcm.end(),
                         [](int16_t v) { return v == 0; }));
+}
+
+TEST_CASE("SGP2 canonical wave bank feeds the engine and preserves sample metadata") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_metadata());
+    std::vector<uint8_t> wave(64, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(1000 + 300 * f);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    auto bank = sxg::bank::WaveBank::from_sgp2(meta, wave);
+    REQUIRE(bank.samples.size() == 1);
+    REQUIRE(bank.samples[0].start_frame == 2);
+    REQUIRE(bank.samples[0].end_frame == 8);
+    REQUIRE(bank.samples[0].root_key == 60);
+    REQUIRE(bank.read_s16(2) == 1600);
+    REQUIRE(bank.stage1.empty());
+
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, std::move(bank), 44100, 32);
+    REQUIRE(engine.ready());
+    engine.control_change(0, 91, 0);
+    REQUIRE(engine.note_on(0, 60, 100));
+    std::vector<int16_t> pcm(16 * 2, 0);
+    REQUIRE(engine.render_block(16, pcm.data()));
+    bool nonzero = false;
+    for (int16_t v : pcm) {
+        if (v != 0) nonzero = true;
+    }
+    REQUIRE(nonzero);
+}
+
+TEST_CASE("SGP2 RPN pitch bend sensitivity changes the bend range") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_metadata());
+    std::vector<uint8_t> wave(64, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(3000 + 700 * f);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    sxg::Sgp2Engine narrow;
+    sxg::Sgp2Engine wide;
+    narrow.configure(meta, wave, 44100, 32);
+    wide.configure(meta, wave, 44100, 32);
+    wide.control_change(0, 101, 0);  // RPN MSB
+    wide.control_change(0, 100, 0);  // RPN LSB: pitch bend sensitivity
+    wide.control_change(0, 6, 12);   // +12 semitones
+    wide.control_change(0, 38, 0);
+    narrow.pitch_bend(0, 0x7F, 0x7F);
+    wide.pitch_bend(0, 0x7F, 0x7F);
+    REQUIRE(narrow.note_on(0, 60, 100));
+    REQUIRE(wide.note_on(0, 60, 100));
+    std::vector<int16_t> a(64 * 2, 0), b(64 * 2, 0);
+    narrow.render_block(64, a.data());
+    wide.render_block(64, b.data());
+    REQUIRE(a != b);
+
+    // The opt-in extended flag raises the RPN 0/0 clamp from 24 to 127.
+    sxg::Sgp2Engine extended;
+    extended.configure(meta, wave, 44100, 32);
+    extended.set_allow_extended_pitch_bend(true);
+    extended.control_change(0, 101, 0);
+    extended.control_change(0, 100, 0);
+    extended.control_change(0, 6, 36);
+    extended.pitch_bend(0, 0x7F, 0x7F);
+    REQUIRE(extended.note_on(0, 60, 100));
+    std::vector<int16_t> c(64 * 2, 0);
+    extended.render_block(64, c.data());
+    REQUIRE(c != b);
 }

@@ -1,13 +1,13 @@
 // Portable native playback engine for Yamaha SGP2 / S-YXG2006LE wave data.
 //
 // This backend is independent of the S-YXG50 NativeEngine: SGP2 uses a
-// different metadata format, bank/program layout, sample pitch convention,
-// and a 32-voice engine with no variation effect. Sample PCM, voice/zone
-// selection, root-key pitch, looping, program/bank handling, drum bank
-// selection, and core MIDI controllers are handled natively.
+// different metadata format, bank/program layout, root-key/coarse-fine pitch
+// convention, setup level/pan curves, and a 32-voice engine with no variation
+// effect. Wave PCM is loaded through the shared canonical bank::WaveBank form.
 #pragma once
 
 #include "sxg_sgp2.hpp"
+#include "sxg_wave_bank.hpp"
 
 #include <array>
 #include <cstdint>
@@ -22,8 +22,20 @@ public:
     void configure(const sgp2::Metadata& metadata,
                    const std::vector<uint8_t>& wave_plain,
                    int sample_rate = 44100, int polyphony = 32);
+    // Canonical load path shared with NativeEngine. Sgp2Engine owns the bank
+    // for the lifetime of playback.
+    void configure(const sgp2::Metadata& metadata,
+                   bank::WaveBank wave_bank,
+                   int sample_rate = 44100, int polyphony = 32);
+    const bank::WaveBank& wave_bank() const { return wave_bank_; }
     void set_sample_rate(int rate_hz);
     void set_polyphony(int voices);
+    void set_allow_extended_pitch_bend(bool allow) {
+        allow_extended_pitch_bend_ = allow;
+    }
+    bool allow_extended_pitch_bend() const {
+        return allow_extended_pitch_bend_;
+    }
     int polyphony() const { return polyphony_; }
     int sample_rate() const { return sample_rate_; }
     bool ready() const { return ready_; }
@@ -61,6 +73,11 @@ private:
         int expression = 127;
         int pan = 64;
         int bend = 8192;
+        int bend_range_cents = 200;  // RPN 0x00/0x00, default +/-2 semitones
+        int rpn_msb = 0x7F;          // 0x7F/0x7F = null
+        int rpn_lsb = 0x7F;
+        int data_entry_msb = 0;      // CC6 latch for active RPN
+        int data_entry_lsb = 0;      // CC38 latch for active RPN
         int modulation = 0;
         int filter_cutoff = 127;
         int filter_resonance = 0;
@@ -82,7 +99,6 @@ private:
         uint32_t age = 0;
         int sample_index = -1;
         uint8_t key = 60;
-        double natural_hz = 440.0;
         double position = 0.0;
         double start_frame = 0.0;
         double end_frame = 0.0;
@@ -112,8 +128,22 @@ private:
         double eg_gain_prev = 1.0;
         double eg_gain_curr = 1.0;
         double filter_state = 0.0;
+        double filter_cutoff_hz = 0.0;
+        bool filter_active = false;
+        double bq_x1 = 0.0;
+        double bq_x2 = 0.0;
+        double bq_y1 = 0.0;
+        double bq_y2 = 0.0;
+        double bq_b0 = 1.0;
+        double bq_b1 = 0.0;
+        double bq_b2 = 0.0;
+        double bq_a1 = 0.0;
+        double bq_a2 = 0.0;
         double lfo_phase = 0.0;
         double base_ratio = 1.0;
+        double bend_range_cents = 200.0;
+        double setup_gain_l = 0.0;
+        double setup_gain_r = 0.0;
         double pitch_ratio = 1.0;
         double filter_alpha = 1.0;
         double gain = 0.0;
@@ -129,23 +159,23 @@ private:
     Part make_default_part(int channel) const;
     void apply_part_gains(int channel);
     void update_voice_pitch(Voice& voice, double bend_semitones);
-    double sample_natural_hz(size_t sample_index);
     void release_voice(Voice& voice);
     Voice* allocate_voice();
-    bool start_zone_voice(int channel, int note, int velocity, uint8_t key,
-                          uint32_t param_index);
+    bool start_zone_voice(int channel, int note, int velocity,
+                          const sgp2::EntryMatch& match);
     double sample_at(double frame) const;
     void init_reverb();
     void reset_reverb();
     void process_reverb(double in_l, double in_r, double* out_l, double* out_r);
 
     sgp2::Metadata metadata_{};
+    bank::WaveBank wave_bank_;
     const uint8_t* wave_ = nullptr;
     size_t wave_bytes_ = 0;
-    std::vector<double> sample_hz_cache_{};
     int sample_rate_ = 44100;
     int polyphony_ = 32;
     bool ready_ = false;
+    bool allow_extended_pitch_bend_ = false;
     uint32_t next_age_ = 1;
     int tick_phase_ = 0;
     std::array<Part, kPartCount> parts_{};

@@ -59,8 +59,7 @@ private:
     void handle_midi(const MidiMessage& msg);
 
     Metadata metadata_;
-    std::vector<uint8_t> wave_;
-    std::vector<uint8_t> sgp2_wave_;
+    bank::WaveBank wave_bank_;
     ParamTables param_tables_;
     StaticTables static_tables_;
     NativeEngine engine_;

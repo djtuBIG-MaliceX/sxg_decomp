@@ -1,5 +1,6 @@
 #include "sxg_sgp2_engine.hpp"
 #include "sxg_sgp2_eg_tables.hpp"
+#include "sxg_sgp2_setup_tables.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -8,7 +9,9 @@ namespace sxg {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kMasterGain = 0.20;
+// Global scaling for the reference level-to-gain lookup, calibrated against
+// the SGP2 reference renderer.
+constexpr double kSgp2SetupGainScale = 4.85;
 
 double clamp01(double v) {
     return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
@@ -16,6 +19,25 @@ double clamp01(double v) {
 
 int clamp_int(int v, int lo, int hi) {
     return v < lo ? lo : (v > hi ? hi : v);
+}
+
+// SGP2's pitch/level table byte_10062C20 maps 0..63 to 0..63 and 64..127 to
+// -64..-1 (a signed 7-bit value stored as a byte).
+int signed7(uint8_t value) {
+    return value < 64 ? static_cast<int>(value)
+                      : static_cast<int>(value) - 128;
+}
+
+int signed8_curve(uint8_t value) {
+    return value < 128 ? static_cast<int>(value)
+                       : static_cast<int>(value) - 256;
+}
+
+int floor_div_pow2(int value, int shift) {
+    const int denom = 1 << shift;
+    return value >= 0 ? value / denom
+                      : -static_cast<int>((-static_cast<int64_t>(value) +
+                                           denom - 1) / denom);
 }
 
 // SGP2 amplitude levels are Q12 attenuation values; 0 is full scale and
@@ -61,13 +83,22 @@ bool ramp_level(int& value, int target, int rate) {
 void Sgp2Engine::configure(const sgp2::Metadata& metadata,
                            const std::vector<uint8_t>& wave_plain,
                            int sample_rate, int polyphony) {
+    bank::WaveBank canonical =
+        bank::WaveBank::from_sgp2_decoded(metadata, wave_plain);
+    configure(metadata, std::move(canonical), sample_rate, polyphony);
+}
+
+void Sgp2Engine::configure(const sgp2::Metadata& metadata,
+                           bank::WaveBank wave_bank,
+                           int sample_rate, int polyphony) {
     metadata_ = metadata;
-    wave_ = wave_plain.empty() ? nullptr : wave_plain.data();
-    wave_bytes_ = wave_plain.size();
+    wave_bank_ = std::move(wave_bank);
+    wave_ = wave_bank_.data();
+    wave_bytes_ = wave_bank_.bytes();
     sample_rate_ = sample_rate > 0 ? sample_rate : 44100;
     polyphony_ = std::clamp(polyphony, 1, kMaxVoices);
-    sample_hz_cache_.assign(metadata_.samples.size(), 0.0);
-    ready_ = wave_ != nullptr && wave_bytes_ >= 2;
+    ready_ = wave_ != nullptr && wave_bytes_ >= 2 &&
+             wave_bank_.samples.size() >= metadata_.samples.size();
     init_reverb();
     reset();
 }
@@ -215,141 +246,65 @@ void Sgp2Engine::apply_part_gains(int channel) {
     const double volume = clamp01(static_cast<double>(p.volume) / 127.0);
     const double expression = clamp01(static_cast<double>(p.expression) / 127.0);
     const double pan = clamp01(static_cast<double>(p.pan) / 127.0);
-    const double angle = pan * (kPi * 0.5);
+    // CC10=64 is the exact center; map 0..64 to left and 64..127 to right.
+    const double angle =
+        p.pan <= 64
+            ? (static_cast<double>(p.pan) / 64.0) * (kPi * 0.25)
+            : (kPi * 0.25) +
+                  (static_cast<double>(p.pan - 64) / 63.0) * (kPi * 0.25);
     const double pan_l = std::cos(angle);
     const double pan_r = std::sin(angle);
+    // The setup pan curve already stores left/right attenuation; part CC10
+    // pans around that using a normalized equal-power pair (center = 1.0).
+    const double part_pan_l = std::cos(angle) * std::sqrt(2.0);
+    const double part_pan_r = std::sin(angle) * std::sqrt(2.0);
     for (auto& voice : voices_) {
         if (!voice.active || voice.channel != ch) {
             continue;
         }
-        // SGP2's velocity response is close to a linear dB law (~0.20 dB per
-        // velocity step) rather than a fixed power curve.
-        const double vel_db =
-            static_cast<double>(voice.velocity - 100) * 0.20;
-        const double vel_gain = 0.70 * std::pow(10.0, vel_db / 20.0);
-        voice.gain = kMasterGain * vel_gain * volume * expression;
-        voice.pan_l = pan_l;
-        voice.pan_r = pan_r;
-        // A simple one-pole low-pass controlled by CC74. CC74 at 127 is open.
-        if (p.filter_cutoff >= 127) {
-            voice.filter_alpha = 1.0;
-        } else {
-            const double cutoff_hz =
-                120.0 * std::pow(2.0, static_cast<double>(p.filter_cutoff) * 7.0 / 127.0);
-            const double clamped =
-                std::min(cutoff_hz, sample_rate_ * 0.45);
-            const double alpha =
-                1.0 - std::exp(-2.0 * kPi * clamped / static_cast<double>(sample_rate_));
-            voice.filter_alpha = clamp01(alpha);
+        // Level/velocity and pan attenuation come from the setup curve port
+        // (C290/C310/C350 and the pan module); no additional velocity power
+        // curve is applied here.
+        voice.gain = kSgp2SetupGainScale * volume * expression;
+        voice.pan_l = voice.setup_gain_l * part_pan_l;
+        voice.pan_r = voice.setup_gain_r * part_pan_r;
+        // Setup filter descriptor cutoff with CC74 brightness scaling.
+        if (voice.filter_active) {
+            double cutoff_hz = voice.filter_cutoff_hz;
+            if (p.filter_cutoff < 127) {
+                cutoff_hz *= std::pow(
+                    2.0, static_cast<double>(p.filter_cutoff - 127) * 7.0 / 127.0);
+            }
+            const double clamped = std::clamp(
+                cutoff_hz, 20.0, static_cast<double>(sample_rate_) * 0.45);
+            const double w0 =
+                2.0 * kPi * clamped / static_cast<double>(sample_rate_);
+            const double cosw = std::cos(w0);
+            const double sinw = std::sin(w0);
+            const double q = 0.7071067811865476;
+            const double alpha = sinw / (2.0 * q);
+            const double a0 = 1.0 + alpha;
+            voice.bq_b0 = (1.0 - cosw) * 0.5 / a0;
+            voice.bq_b1 = (1.0 - cosw) / a0;
+            voice.bq_b2 = voice.bq_b0;
+            voice.bq_a1 = -2.0 * cosw / a0;
+            voice.bq_a2 = (1.0 - alpha) / a0;
         }
     }
 }
 
 void Sgp2Engine::update_voice_pitch(Voice& voice, double bend_semitones) {
-    double note = static_cast<double>(voice.key) + bend_semitones;
+    double semitones = bend_semitones;
     if (voice.channel >= 0 && voice.channel < kPartCount) {
         const Part& p = parts_[static_cast<size_t>(voice.channel)];
         if (p.modulation > 0) {
             const double depth = static_cast<double>(p.modulation) / 127.0 * 0.5;
-            note += std::sin(voice.lfo_phase) * depth;
+            semitones += std::sin(voice.lfo_phase) * depth;
         }
     }
-    const double target_hz = 440.0 * std::pow(2.0, (note - 69.0) / 12.0);
-    if (voice.natural_hz > 1.0) {
-        voice.pitch_ratio = target_hz / voice.natural_hz;
-    } else {
-        voice.pitch_ratio = 1.0;
-    }
-}
-
-double Sgp2Engine::sample_natural_hz(size_t sample_index) {
-    if (sample_index >= metadata_.samples.size() || wave_ == nullptr) {
-        return 440.0;
-    }
-    if (sample_index < sample_hz_cache_.size() &&
-        sample_hz_cache_[sample_index] > 0.0) {
-        return sample_hz_cache_[sample_index];
-    }
-    static constexpr int kMaxFrames = 4096;
-    const sgp2::SampleRecord& rec = metadata_.samples[sample_index];
-    const int64_t start_frame = std::max<int64_t>(0, rec.start_byte() / 2);
-    const int64_t end_frame = std::min<int64_t>(
-        static_cast<int64_t>(wave_bytes_ / 2),
-        static_cast<int64_t>(rec.end_byte() / 2));
-    const int frames = static_cast<int>(
-        std::min<int64_t>(kMaxFrames, std::max<int64_t>(0, end_frame - start_frame)));
-    if (frames < 32) {
-        sample_hz_cache_[sample_index] = 440.0;
-        return 440.0;
-    }
-    std::vector<double> x(static_cast<size_t>(frames), 0.0);
-    double mean = 0.0;
-    for (int i = 0; i < frames; ++i) {
-        const size_t off = static_cast<size_t>(start_frame + i) * 2;
-        const int16_t v = static_cast<int16_t>(
-            static_cast<uint16_t>(wave_[off]) |
-            (static_cast<uint16_t>(wave_[off + 1]) << 8));
-        x[static_cast<size_t>(i)] = static_cast<double>(v);
-        mean += static_cast<double>(v);
-    }
-    mean /= static_cast<double>(frames);
-    double energy = 0.0;
-    for (double& v : x) {
-        v -= mean;
-        energy += v * v;
-    }
-    double freq = 440.0;
-    if (energy > 1.0) {
-        // Prefer the fundamental: search the musically relevant period range
-        // (~30 Hz..2 kHz) and pick the strongest autocorrelation peak.
-        const int min_lag = std::max(22, 44100 / 2000);
-        const int max_lag = std::min(frames - 2, 1470);
-        std::vector<double> ac;
-        if (max_lag > min_lag) {
-            ac.resize(static_cast<size_t>(max_lag - min_lag + 1), 0.0);
-            for (int lag = min_lag; lag <= max_lag; ++lag) {
-                double sum = 0.0;
-                for (int i = 0; i + lag < frames; ++i) {
-                    sum += x[static_cast<size_t>(i)] *
-                           x[static_cast<size_t>(i + lag)];
-                }
-                ac[static_cast<size_t>(lag - min_lag)] = sum / energy;
-            }
-            int best = -1;
-            double best_corr = 0.0;
-            for (int i = 1; i + 1 < static_cast<int>(ac.size()); ++i) {
-                if (ac[static_cast<size_t>(i)] >= ac[static_cast<size_t>(i - 1)] &&
-                    ac[static_cast<size_t>(i)] >= ac[static_cast<size_t>(i + 1)] &&
-                    ac[static_cast<size_t>(i)] > best_corr) {
-                    best_corr = ac[static_cast<size_t>(i)];
-                    best = i;
-                }
-            }
-            if (best >= 0) {
-                double delta = 0.0;
-                if (best > 0 && best + 1 < static_cast<int>(ac.size())) {
-                    const double a0 = ac[static_cast<size_t>(best - 1)];
-                    const double a1 = ac[static_cast<size_t>(best)];
-                    const double a2 = ac[static_cast<size_t>(best + 1)];
-                    const double denom = a0 - 2.0 * a1 + a2;
-                    if (denom != 0.0) {
-                        delta = std::clamp(0.5 * (a0 - a2) / denom, -0.5, 0.5);
-                    }
-                }
-                const double lag = static_cast<double>(min_lag + best) + delta;
-                if (lag > 1.0) {
-                    freq = 44100.0 / lag;
-                }
-            }
-        }
-    }
-    if (freq < 25.0 || freq > 5000.0) {
-        freq = 440.0;
-    }
-    if (sample_index < sample_hz_cache_.size()) {
-        sample_hz_cache_[sample_index] = freq;
-    }
-    return freq;
+    voice.pitch_ratio = voice.base_ratio *
+        std::pow(2.0, semitones / 12.0) *
+        (static_cast<double>(sample_rate_) / 44100.0);
 }
 
 void Sgp2Engine::release_voice(Voice& voice) {
@@ -400,23 +355,35 @@ Sgp2Engine::Voice* Sgp2Engine::allocate_voice() {
 }
 
 bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
-                                  uint8_t key, uint32_t param_index) {
+                                  const sgp2::EntryMatch& match) {
+    if (match.voice_index >= metadata_.voices.size()) {
+        return false;
+    }
+    const sgp2::Voice& voice_meta = metadata_.voices[match.voice_index];
+    if (match.group_index >= voice_meta.groups.size()) {
+        return false;
+    }
+    const sgp2::ZoneGroup& group_meta = voice_meta.groups[match.group_index];
+    if (match.entry_index >= group_meta.entries.size()) {
+        return false;
+    }
+    const sgp2::ZoneEntry& entry_meta = group_meta.entries[match.entry_index];
+    const uint32_t param_index = entry_meta.param_index;
+    const uint8_t key = match.key;
     if (param_index >= metadata_.params.size()) {
         return false;
     }
     const sgp2::ParamRecord& param = metadata_.params[param_index];
-    const sgp2::SampleRecord* rec = metadata_.sample(param.sample_index);
-    if (rec == nullptr) {
+    if (param.sample_index >= wave_bank_.samples.size()) {
         return false;
     }
-    const int64_t start_byte = rec->start_byte();
-    const uint64_t end_byte = rec->end_byte();
-    if (start_byte < 0 || end_byte <= static_cast<uint64_t>(start_byte)) {
+    const bank::SampleRegion& rec = wave_bank_.samples[param.sample_index];
+    if (rec.end_frame <= rec.start_frame) {
         return false;
     }
-    const double start_frame = static_cast<double>(start_byte / 2);
+    const double start_frame = static_cast<double>(rec.start_frame);
     const double end_frame = std::min<double>(
-        static_cast<double>(end_byte) * 0.5,
+        static_cast<double>(rec.end_frame),
         static_cast<double>(wave_bytes_ / 2));
     if (end_frame <= start_frame) {
         return false;
@@ -433,39 +400,53 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     voice->age = next_age_++;
     voice->sample_index = param.sample_index;
     voice->key = key;
-    voice->natural_hz = sample_natural_hz(param.sample_index);
     voice->start_frame = start_frame;
     voice->end_frame = end_frame;
     const bool drum_part = parts_[static_cast<size_t>(voice->channel)].drum;
+    const bool one_shot = rec.one_shot;
     voice->loop = false;
-    if (!drum_part && rec->loop_samples >= 16 && voice->natural_hz > 1.0) {
-        const double anchor_frame =
-            static_cast<double>(rec->anchor_byte() / 2);
-        const double raw_period = 44100.0 / voice->natural_hz;
-        const double available = static_cast<double>(rec->loop_samples);
-        const double cycles = std::floor(available / raw_period);
-        // Prefer an integer number of cycles when the stored loop region spans
-        // one or more periods; short loops (< one period) still loop the full
-        // stored post-anchor region, as the reference engine does.
-        const double loop_len = cycles >= 1.0
-            ? cycles * raw_period : available;
-        if (loop_len >= 1.0) {
-            voice->loop = true;
-            voice->loop_start = std::clamp(anchor_frame, start_frame, end_frame);
-            voice->loop_end = std::min(end_frame, voice->loop_start + loop_len);
-            voice->loop_length = voice->loop_end - voice->loop_start;
-            if (voice->loop_length < 1.0) {
-                voice->loop = false;
-            }
+    if (!one_shot && rec.loop_frames > 0) {
+        // The reference engine loops the stored post-anchor region directly
+        // (element+256 frames) for non-one-shot samples. byte6 bit 7 selects
+        // the one-shot stop-at-end buffer generator.
+        const double anchor_frame = static_cast<double>(rec.anchor_frame);
+        const double loop_len = static_cast<double>(rec.loop_frames);
+        voice->loop = true;
+        voice->loop_start = std::clamp(anchor_frame, start_frame, end_frame);
+        voice->loop_end = std::min(end_frame, voice->loop_start + loop_len);
+        voice->loop_length = voice->loop_end - voice->loop_start;
+        if (voice->loop_length < 1.0) {
+            voice->loop = false;
         }
     }
     voice->position = start_frame;
     voice->env = 0.0;
     voice->filter_state = 0.0;
     voice->lfo_phase = 0.0;
-    const double target_hz =
-        440.0 * std::pow(2.0, (static_cast<double>(key) - 69.0) / 12.0);
-    voice->base_ratio = target_hz / voice->natural_hz;
+
+    // Exact SGP2 pitch model (sub_10014D20/sub_10014F80/sub_10034310):
+    // element+268 is a cents offset combining the played key, sample root
+    // key (+0 & 0x7F), sample coarse/fine bytes (+1/+2, signed 7-bit), the
+    // sample byte3 term, and (for melodic parts) key scaling. Playback ratio
+    // is 2^(cents/1200), not equal-tempered normalization to the note pitch.
+    double cents = 0.0;
+    const int coarse = static_cast<int>(rec.pitch_coarse);
+    const int fine = static_cast<int>(rec.pitch_fine);
+    const int sample_pitch = 100 * coarse + (25 * fine) / 32;
+    // Reference probe: drum voices receive only the sample coarse/fine pitch
+    // offset in element+268 (e.g. snare D2/E2 = -352/-498 cents); the played
+    // key is not transposed against the sample root key.
+    if (drum_part || rec.root_special) {
+        cents = static_cast<double>(sample_pitch);
+    } else {
+        cents = 100.0 * static_cast<double>(
+                             static_cast<int>(key) -
+                             static_cast<int>(rec.root_key)) +
+                static_cast<double>(sample_pitch);
+    }
+    // element+260/voice+316: sample byte3 contributes a small pitch term.
+    cents += static_cast<double>(signed7(rec.pitch_byte3)) * 1.171875;
+    voice->base_ratio = std::pow(2.0, cents / 1200.0);
     voice->pitch_ratio = voice->base_ratio;
     voice->ignore_note_off = drum_part;
 
@@ -511,6 +492,115 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
         voice->eg_decay2_index = decay2_index;
         voice->eg_gain_prev = level_to_gain(voice->eg_level);
         voice->eg_gain_curr = voice->eg_gain_prev;
+    }
+    // Setup level/pan port (sub_1000C7C0 / sub_1000C110 / sub_10014580).
+    // Defaults keep synthetic/partial banks audible even without section 5.
+    int level = 64;
+    int pan_left = 24;
+    int pan_right = 24;
+    const uint8_t* setup_sub = nullptr;
+    if (sub_off > 0 && sub_off + 32 <= metadata_.bytes.size()) {
+        setup_sub = metadata_.bytes.data() + sub_off;
+    }
+    const uint8_t* param_raw = param.header.data();
+    const int base_level = static_cast<int>(rec.source_byte4) +
+                           static_cast<int>(entry_meta.byte4) +
+                           static_cast<int>(param_raw[0]);
+    int level_add = 0;
+    if (setup_sub != nullptr) {
+        const uint16_t curve_key =
+            static_cast<uint16_t>(setup_sub[12] | (setup_sub[13] << 8));
+        const uint8_t v_key = metadata_.curve_byte(curve_key, key);
+        if (v_key != 0) {
+            const int n = (static_cast<int>(setup_sub[30]) >> 4) + 1;
+            level_add += (n * signed8_curve(v_key)) / -8;
+        }
+        const uint16_t curve_vel =
+            static_cast<uint16_t>(setup_sub[16] | (setup_sub[17] << 8));
+        const int vel_index =
+            velocity < 0 ? 0 : (velocity > 127 ? 127 : velocity);
+        const uint8_t v_vel =
+            metadata_.curve_byte(curve_vel, static_cast<uint8_t>(vel_index));
+        if (v_vel != 0) {
+            const int n = (static_cast<int>(setup_sub[31]) >> 4) + 1;
+            level_add += (n * signed8_curve(v_vel)) / -8;
+        }
+    }
+    const int c290 = base_level + level_add;
+    int c310 = c290 + static_cast<int>(voice_meta.header[14]) +
+               static_cast<int>(group_meta.raw[6]);
+    if (c310 < 0) c310 = 0;
+    if (c310 > 255) c310 = 255;
+    // Default part key-scaling offset from sub_10019CB0 (key 60 -> 11).
+    const int part_curve = 11;
+    level = c310 + part_curve;
+    if (level < 0) level = 0;
+    if (level > 255) level = 255;
+
+    int pan_position = (static_cast<int>(entry_meta.raw[5] & 0x7Fu) - 64) +
+                       static_cast<int>(group_meta.raw[7] & 0x7Fu);
+    if (param.secondary_sample_index != 0xFFFFu) {
+        const uint8_t sec =
+            metadata_.curve_byte(param.secondary_sample_index, key);
+        if (sec != 0) {
+            const int n = (static_cast<int>(param_raw[10]) >> 4) + 1;
+            pan_position += floor_div_pow2(n * signed8_curve(sec), 4);
+        }
+    }
+    if (pan_position < 1) pan_position = 1;
+    if (pan_position > 127) pan_position = 127;
+    const int part_pan_index = 64;
+    pan_left = 8 + static_cast<int>(sgp2::kSgp2PanAttenuation[pan_position]) +
+               static_cast<int>(sgp2::kSgp2PanAttenuation[part_pan_index]);
+    pan_right =
+        8 + static_cast<int>(sgp2::kSgp2PanAttenuation[128 - pan_position]) +
+        static_cast<int>(sgp2::kSgp2PanAttenuation[128 - part_pan_index]);
+    pan_left = std::clamp(pan_left, 0, 255);
+    pan_right = std::clamp(pan_right, 0, 255);
+    // layer 0 offset is element+532 (= 8 for the shipped setup).
+    voice->setup_gain_l = level_to_gain((level + 8 + pan_left) << 12);
+    voice->setup_gain_r = level_to_gain((level + 8 + pan_right) << 12);
+
+    // Filter setup (sub_10011530, normal module): deep block +44 holds one
+    // 20-byte descriptor per stage. All shipped descriptors use filter type 0
+    // (low-pass); cutoff is descriptor bytes2/3 (clamped 9600..19200) plus
+    // key/velocity curve contributions (section 5), clamped 4800..19200.
+    const uint32_t deep_off = metadata_.param_deep_block(param_index);
+    if (deep_off > 0 && deep_off + 64 <= metadata_.bytes.size()) {
+        const uint8_t* fd = metadata_.bytes.data() + deep_off + 44;
+        if ((fd[0] & 0xC0u) == 0xC0u) {
+            int base_cut = static_cast<int>(fd[2] | (fd[3] << 8));
+            if (base_cut <= 0x4B00) {
+                if (base_cut < 0x2580) {
+                    base_cut = 9600;
+                }
+            } else {
+                base_cut = 19200;
+            }
+            int filter_mod = 0;
+            const uint16_t key_curve =
+                static_cast<uint16_t>(fd[10] | (fd[11] << 8));
+            if (key_curve != 0xFFFFu) {
+                const uint8_t v = metadata_.curve_byte(key_curve, key);
+                if (v != 0) {
+                    const int n = (static_cast<int>(fd[18]) >> 4) + 1;
+                    filter_mod += (75 * n * signed8_curve(v)) / 16;
+                }
+            }
+            const uint16_t vel_curve =
+                static_cast<uint16_t>(fd[12] | (fd[13] << 8));
+            if (vel_curve != 0xFFFFu) {
+                const uint8_t v = metadata_.curve_byte(
+                    vel_curve, static_cast<uint8_t>(voice->velocity));
+                if (v != 0) {
+                    const int n = (static_cast<int>(fd[18]) & 0xF) + 1;
+                    filter_mod += (75 * n * signed8_curve(v)) / 16;
+                }
+            }
+            voice->filter_cutoff_hz = static_cast<double>(
+                std::clamp(base_cut + filter_mod, 4800, 19200));
+            voice->filter_active = (fd[0] & 0x0Fu) == 0;
+        }
     }
     apply_part_gains(voice->channel);
     return true;
@@ -575,7 +665,7 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
         if (seen_count < seen.size()) {
             seen[seen_count++] = entry.param_index;
         }
-        if (start_zone_voice(ch, n, velocity, match.key, entry.param_index)) {
+        if (start_zone_voice(ch, n, velocity, match)) {
             started = true;
         }
         if (seen_count >= 4) {
@@ -662,6 +752,30 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
             break;
         case 1:
             p.modulation = v;
+            break;
+        case 6:
+            p.data_entry_msb = v;
+            if (p.rpn_msb == 0 && p.rpn_lsb == 0) {
+                // RPN 0/0 uses the Data Entry MSB as semitones; the opt-in
+                // config flag extends the clamp from +/-24 to +/-127.
+                const int max_range = allow_extended_pitch_bend_ ? 127 : 24;
+                p.bend_range_cents =
+                    clamp_int(p.data_entry_msb, 0, max_range) * 100;
+            }
+            break;
+        case 38:
+            p.data_entry_lsb = v;
+            if (p.rpn_msb == 0 && p.rpn_lsb == 0) {
+                const int max_range = allow_extended_pitch_bend_ ? 127 : 24;
+                p.bend_range_cents =
+                    clamp_int(p.data_entry_msb, 0, max_range) * 100;
+            }
+            break;
+        case 100:
+            p.rpn_lsb = v;
+            break;
+        case 101:
+            p.rpn_msb = v;
             break;
         case 7:
             p.volume = v;
@@ -847,7 +961,8 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
         }
         const Part& p = parts_[static_cast<size_t>(voice.channel)];
         const double bend_semitones =
-            (static_cast<double>(p.bend) - 8192.0) / 8192.0 * 2.0;
+            (static_cast<double>(p.bend) - 8192.0) / 8192.0 *
+            (static_cast<double>(p.bend_range_cents) / 100.0);
         update_voice_pitch(voice, bend_semitones);
     }
 
@@ -1006,10 +1121,17 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
                 continue;
             }
             double sample = sample_at(voice.position);
-            if (voice.filter_alpha < 1.0) {
-                voice.filter_state +=
-                    voice.filter_alpha * (sample - voice.filter_state);
-                sample = voice.filter_state;
+            if (voice.filter_active) {
+                const double x = sample;
+                const double y = voice.bq_b0 * x + voice.bq_b1 * voice.bq_x1 +
+                                 voice.bq_b2 * voice.bq_x2 -
+                                 voice.bq_a1 * voice.bq_y1 -
+                                 voice.bq_a2 * voice.bq_y2;
+                voice.bq_x2 = voice.bq_x1;
+                voice.bq_x1 = x;
+                voice.bq_y2 = voice.bq_y1;
+                voice.bq_y1 = y;
+                sample = y;
             }
             double amp = 1.0;
             if (voice.eg_available) {

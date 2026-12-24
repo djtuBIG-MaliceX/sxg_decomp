@@ -304,15 +304,18 @@ build-win32/original/Release/sxg_vst_play.exe \
   --offline --rate 44100 --block 512 --duration 5 --wav out.sgp2.wav --start-logging song.mid
 ```
 
-The portable `Sgp2Engine` backend handles SGP2 sample/zone selection, PCM-
-calibrated pitch (sample fundamental estimated by autocorrelation; concert
-pitch taken from the played key), integer-cycle loop trimming with raw-region
-fallback for sub-cycle loops, 16-bit cubic sample interpolation, the SGP2
-amplitude EG state machine (parameter-tree sub-block rates/levels and the
-reference 128-entry rate tables), a linear-dB velocity response, drum-bank
-playback, basic MIDI CCs, sustain, pitch bend, 32-voice allocation, a
-lightweight stereo reverb, and GM/GS/XG resets (SGP2 selects channel-10 drum
-bank MSB 120 after GM2/GS resets and 127 after GM/XG resets). `PluginInstance` (CLAP/VST2)
+The portable `Sgp2Engine` backend handles SGP2 sample/zone selection, the
+reference root-key/coarse-fine pitch model (`sample+0/+1/+2`, with drum parts
+using only the sample pitch offset), stored-region looping with byte-6
+one-shot selection, 16-bit cubic sample interpolation, the SGP2 amplitude EG
+state machine (parameter-tree sub-block rates/levels and the reference
+128-entry rate tables), setup level/pan curves (`sub_1000C7C0`/`sub_1000C110`
+and the pan attenuation module), per-layer stereo balances, drum-bank playback,
+basic MIDI CCs, RPN 0/0 pitch-bend range (CC6/38; 0..24 semitones, up to 127 with allow_extended_pitch_bend), sustain, pitch bend,
+32-voice allocation, a lightweight stereo reverb, and GM/GM2/GS/XG resets
+(SGP2 selects channel-10 drum bank MSB 120 after GM2/GS resets and 127 after
+GM/XG resets). Both engines load their wave ROMs through the shared canonical
+`bank::WaveBank` form (`native/sxg_wave_bank.*`). `PluginInstance` (CLAP/VST2)
 auto-detects SGP2 metadata;
 `sxg_native_tool sgp2-render` / `native-render` render SGP2 SMFs, and
 `sxg_native_play` accepts SGP2 with an explicit metadata/wave pair:
@@ -323,11 +326,12 @@ sxg_native_play --offline --meta "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/s
   --wav out.sgp2.native.wav song.mid
 ```
 
-Remaining gaps: the SGP2 filter stages (cutoff/resonance/filter EG), exact
-key/velocity level and pan curves from the setup context, LFO/modulation, and
-the exact chorus/effect modules are not yet ported. The backend currently
-uses the SGP2 amplitude EG plus a CC74 one-pole lowpass and a compact
-feedback-delay reverb approximation, so detailed parity still requires
-`sxg_vst_play --vst ...` as the oracle.
+Remaining gaps: the SGP2 filter resonance/filter EG (cutoff and a fixed-Q
+lowpass are ported), exact part key-scaling curve `sub_10019CB0` at extreme
+keys, LFO/modulation, and the exact chorus/effect modules are not yet ported.
+The backend currently uses the SGP2 amplitude EG plus the setup filter cutoff
+with a fixed-Q biquad lowpass and a compact feedback-delay reverb
+approximation, so detailed parity still requires `sxg_vst_play --vst ...` as
+the oracle.
 
 </details>

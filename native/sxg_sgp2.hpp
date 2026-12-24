@@ -172,6 +172,10 @@ struct Metadata {
     uint32_t param_sub_block(uint32_t param_index) const;
     uint32_t param_deep_block(uint32_t param_index) const;
 
+    // Curve byte from section 5 (1064 x 128 curves). Returns 0 when the
+    // curve index/position is outside the section.
+    uint8_t curve_byte(uint16_t curve_index, uint8_t position) const;
+
     // Find zones in a voice matching note/velocity after applying the group
     // transpose/key-scaling rules from sub_1002BFA0/sub_1002C950.
     std::vector<EntryMatch> find_entries(uint16_t voice_index, uint8_t note,

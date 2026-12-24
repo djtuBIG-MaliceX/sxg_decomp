@@ -467,11 +467,6 @@ void dispatch_event(PlaybackEngine& engine, PlaybackState& st,
     }
 }
 
-std::vector<uint8_t> load_stage1_wave(const sxg::Metadata& meta,
-                                      const std::vector<uint8_t>& raw) {
-    return sxg::wave_to_stage1(meta, raw);
-}
-
 int run_playback(const Options& opt) {
     const bool live = opt.midi_path.empty();
     const bool two_meg = opt.native_config.waveset &&
@@ -492,30 +487,33 @@ int run_playback(const Options& opt) {
     engine.is_sgp2 = sxg::sgp2::is_metadata(meta_bytes);
     bool fast_midi_offline = false;
     // Both backends keep non-owning pointers/references into their loaded
-    // metadata/tables/wave storage; keep those buffers alive for playback.
-    std::vector<uint8_t> sgp2_wave_plain;
+    // metadata/tables/stage-1 storage; keep those buffers alive for playback.
     std::unique_ptr<sxg::Metadata> native_meta;
-    std::vector<uint8_t> native_wave;
+    std::unique_ptr<sxg::bank::WaveBank> native_bank;
     std::unique_ptr<sxg::ParamTables> param_tables;
     std::unique_ptr<sxg::StaticTables> static_tables;
     if (engine.is_sgp2) {
         const auto sgp2_meta = sxg::sgp2::Metadata::parse(meta_bytes);
-        sgp2_wave_plain = sxg::sgp2::decode_wave_auto(sgp2_meta, wave_bytes);
         const int poly = opt.polyphony_set
             ? std::max(1, std::min(opt.polyphony, 64))
             : 32;
-        engine.sgp2.configure(sgp2_meta, sgp2_wave_plain, opt.rate, poly);
+        engine.sgp2.configure(
+            sgp2_meta, sxg::bank::WaveBank::from_sgp2(sgp2_meta, wave_bytes),
+            opt.rate, poly);
+        engine.sgp2.set_allow_extended_pitch_bend(
+            opt.native_config.allow_extended_pitch_bend);
     } else {
         native_meta = std::make_unique<sxg::Metadata>(
             sxg::Metadata::parse(meta_bytes));
-        native_wave = load_stage1_wave(*native_meta, wave_bytes);
+        native_bank = std::make_unique<sxg::bank::WaveBank>(
+            sxg::bank::WaveBank::from_sygx50(*native_meta, wave_bytes));
         param_tables = std::make_unique<sxg::ParamTables>(
             sxg::parse_param_tables(sxg::embedded::param_tables,
                                     sxg::embedded::param_tables_size));
         static_tables = std::make_unique<sxg::StaticTables>(
             sxg::parse_static_tables(sxg::embedded::static_tables,
                                      sxg::embedded::static_tables_size));
-        engine.native.configure(*param_tables, *static_tables, native_wave,
+        engine.native.configure(*param_tables, *static_tables, *native_bank,
                                 native_meta.get());
         engine.native.set_sample_rate(opt.rate);
         engine.native.set_polyphony(opt.polyphony);

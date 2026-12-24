@@ -96,10 +96,12 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
         const auto wave_bytes = read_file(wave_path.string());
         if (sgp2::is_metadata(meta_bytes)) {
             const auto sgp2_meta = sgp2::Metadata::parse(meta_bytes);
-            sgp2_wave_ = sgp2::decode_wave_auto(sgp2_meta, wave_bytes);
             sgp2_engine_.configure(
-                sgp2_meta, sgp2_wave_, static_cast<int>(sample_rate_),
+                sgp2_meta, bank::WaveBank::from_sgp2(sgp2_meta, wave_bytes),
+                static_cast<int>(sample_rate_),
                 config.polyphony ? *config.polyphony : 32);
+            sgp2_engine_.set_allow_extended_pitch_bend(
+                config.allow_extended_pitch_bend);
             sgp2_mode_ = true;
             loaded_ = true;
             reset();
@@ -107,12 +109,13 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
         }
         sgp2_mode_ = false;
         metadata_ = Metadata::parse(meta_bytes);
-        wave_ = wave_to_stage1(metadata_, wave_bytes);
+        wave_bank_ = bank::WaveBank::from_sygx50(metadata_, wave_bytes);
         param_tables_ = parse_param_tables(embedded::param_tables,
                                            embedded::param_tables_size);
         static_tables_ = parse_static_tables(embedded::static_tables,
                                              embedded::static_tables_size);
-        engine_.configure(param_tables_, static_tables_, wave_, &metadata_);
+        engine_.configure(param_tables_, static_tables_, wave_bank_,
+                          &metadata_);
         engine_.set_sample_rate(static_cast<int>(sample_rate_));
         if (config.polyphony) {
             engine_.set_polyphony(*config.polyphony);

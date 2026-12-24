@@ -200,15 +200,20 @@ sxg_native_play --offline --meta "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/s
   --wav out.sgp2.native.wav song.mid
 ```
 
-This backend covers sample/zone selection, PCM-autocorrelation pitch
-(concert pitch from played key, no global 24 kHz factor), integer-cycle loop
-trimming with raw-region fallback, cubic interpolation, the SGP2 amplitude EG
-and its reference rate tables, linear-dB velocity response, drum-bank one-shot
-playback, 32-voice allocation, sustain, pitch bend, bank/program changes,
+This backend covers sample/zone selection, the reference root-key and
+coarse/fine pitch model (with drum parts using only the sample pitch offset),
+stored-region looping with byte-6 one-shot selection, cubic interpolation, the
+SGP2 amplitude EG and its reference rate tables, setup level/pan curves and
+per-layer stereo attenuation, drum-bank playback, 32-voice allocation,
+sustain, pitch bend, RPN 0/0 pitch-bend range (with `allow_extended_pitch_bend`
+support), bank/program changes,
 CC7/CC10/CC11/CC74, a compact reverb approximation, and GM/GS/XG reset SysEx
 (GM2/GS select channel-10 drum bank MSB 120; GM/XG select 127); CC94 is
-ignored. The SGP2 filter stages/filter EG, exact key/velocity level and
-pan curves, LFOs, and exact chorus/effect modules are not yet ported, so use
+ignored. Both S-YXG50/SXG-Create-NF and SGP2 wave inputs are loaded through
+the canonical `bank::WaveBank` representation (`native/sxg_wave_bank.*`). The
+SGP2 filter cutoff is ported (deep descriptor + key/velocity curves) with a
+fixed-Q low-pass; exact filter resonance/filter EG, exact part key-scaling at
+extreme keys, LFOs, and exact chorus/effect modules are not yet ported, so use
 `sxg_vst_play --vst ...` as the behavioral reference oracle for detailed parity
 checks.
 

@@ -126,7 +126,7 @@ Metadata Metadata::parse(const std::vector<uint8_t>& data) {
     if (!meta.present[0] || meta.section_sizes[0] < 128u * 128u) {
         throw std::runtime_error("SGP2 missing bank map section");
     }
-    meta.bank_map = data.data() + meta.offsets[0];
+    meta.bank_map = meta.bytes.data() + meta.offsets[0];
     meta.bank_map_size = meta.section_sizes[0];
 
     // Section 1: 87x128 program -> voice index map.
@@ -322,10 +322,11 @@ const SampleRecord* Metadata::sample(uint16_t index) const {
 
 bool Metadata::lookup_voice(uint8_t bank_msb, uint8_t bank_lsb,
                             uint8_t program, uint16_t* voice_index) const {
-    if (bank_map == nullptr || program_rows == 0) {
+    const uint8_t* map = section_data(0);
+    if (map == nullptr || section_size(0) < 128u * 128u || program_rows == 0) {
         return false;
     }
-    const uint8_t row = bank_map[static_cast<size_t>(bank_msb) * 128u + bank_lsb];
+    const uint8_t row = map[static_cast<size_t>(bank_msb) * 128u + bank_lsb];
     if (row >= program_rows) {
         return false;
     }
@@ -459,6 +460,15 @@ uint32_t Metadata::param_deep_block(uint32_t param_index) const {
         }
     }
     return 0;
+}
+
+uint8_t Metadata::curve_byte(uint16_t curve_index, uint8_t position) const {
+    const size_t offset =
+        static_cast<size_t>(curve_index) * 128u + static_cast<size_t>(position);
+    if (offset >= section5.size()) {
+        return 0;
+    }
+    return section5[offset];
 }
 
 std::vector<EntryMatch> Metadata::find_entries(uint16_t voice_index,

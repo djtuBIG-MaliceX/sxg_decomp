@@ -439,9 +439,14 @@ Sample record fields verified from `sub_10017050`/`sub_10034590`:
 
 | Offset | Size | Meaning |
 |---:|---:|---|
-| `+0x00` | 3 | `+0` is the sample root-key/pitch reference byte used by setup modules; `+1..+2` preserved raw. Native playback estimates the sample's natural fundamental from PCM autocorrelation and plays concert pitch for the MIDI key |
-| `+0x03` | 1 | low 7 bits = signed-7-bit pitch offset |
-| `+0x04..+0x07` | 4 | packed flags/fields; `+5 & 7` mode (3 = 16-bit PCM), `+6` bit 6 loop, bit 7 flag |
+| `+0x00` | 1 | root key (`byte0 & 0x7f`); bit 7 selects the special pitch path |
+| `+0x01` | 1 | signed-7-bit coarse pitch offset (100 cents per unit) |
+| `+0x02` | 1 | signed-7-bit fine pitch offset (`25 * value / 32` cents) |
+| `+0x03` | 1 | signed-7-bit sample pitch term (element+260 = 2 * signed7) |
+| `+0x04` | 1 | setup level/pan sample index (base level in `sub_1000C290`) |
+| `+0x05` | 1 | sample mode in low 3 bits (3 = 16-bit mono PCM); higher bits runtime |
+| `+0x06` | 1 | bit 7 selects one-shot stop-at-end, bit 6 alternate loop flag, low 6 runtime |
+| `+0x07` | 1 | low 5 bits runtime field |
 | `+0x08` | 4 | loop anchor in 4-byte units (byte anchor = 4 * value) |
 | `+0x0c` | 4 | attack/negative offset in 16-bit sample frames |
 | `+0x10` | 4 | forward/loop length in 16-bit sample frames |
@@ -451,12 +456,16 @@ records satisfy `0 <= start <= end <= wave_size` and the union of regions covers
 the wave ROM except the trailing signature/tail. For melodic playback the
 reference engine treats the post-anchor region as a loop (the `+6` bit 6 field
 is zero on the GM piano and most shipped samples); drum-channel samples are
-one-shot. SGP2 normalizes every sample to concert pitch for the played key
-rather than applying a fixed 24 kHz resampling clock; native playback derives
-the sample's natural fundamental from its PCM via autocorrelation and scales by
-`concert_hz(note) / natural_hz`. Loops are trimmed to an integer number of
-fundamental cycles from the anchor to the sample end to avoid loop-boundary
-subharmonics.
+one-shot. SGP2 does not normalize every sample to concert pitch with a global
+24 kHz clock. The setup pitch module computes a cents offset in element+268:
+`100 * (key - sample_root)` plus the sample record's signed-7-bit coarse/fine
+bytes (`+1`/`+2`), with sample byte3 contributing a small term. Drum parts
+were verified to receive only the sample coarse/fine offset (no note-to-root
+transposition): snare D2/E2 use -352/-498 cents and hi-hats -352 cents, which
+matches the reference spectral centroids. Playback ratio is
+`2^(cents/1200)` (scaled by output rate / 44.1 kHz). Credited loops use the
+stored post-anchor region (`record+16` frames); `byte6 bit 7` selects the
+one-shot stop-at-end generator.
 
 Wave decoding differs from S-YXG50 and is two-stage
 (`sub_1004C900` + `sub_10002EF0`):
@@ -492,24 +501,28 @@ pair. The native SGP2 backend (`native/sxg_sgp2_engine.*`) implements
 bank/program lookup, zone selection, PCM sample playback, 32-voice polyphony,
 the SGP2 amplitude EG (element+468..484 built from the parameter-tree sub
 block and the reference attack/decay/release rate tables in
-`native/sxg_sgp2_eg_tables.hpp`), a linear-dB velocity response, cubic
-sample interpolation, drum-channel one-shot handling, sustain, pitch bend,
-CC7/10/11/74, a compact reverb approximation, and GM/GS/XG reset SysEx; CC94
-is ignored because SGP2 has no variation effect. SGP2 reset semantics were
-verified against the reference: GM/XG resets select channel-10 drum bank MSB
-127, while GM2/GS resets select bank MSB 120 (bank 120/0 program 0 is the
-GM2/GS drum bank).
+`native/sxg_sgp2_eg_tables.hpp`), exact setup level/pan curves, cubic sample
+interpolation, stored-region looping, byte-6 one-shot selection, sustain,
+pitch bend, RPN 0/0 pitch-bend sensitivity (CC6/CC38), CC7/10/11/74, a compact
+reverb approximation, and GM/GS/XG reset SysEx; CC94 is ignored because SGP2
+has no variation effect. SGP2 reset semantics were verified against the
+reference: GM/XG resets select channel-10 drum bank MSB 127, while GM2/GS
+resets select bank MSB 120 (bank 120/0 program 0 is the GM2/GS drum bank).
 
-The newer SGP2 samples are 16-bit mono (sample mode 3 uses reader
-`sub_10034ED0`, 2 bytes/frame with runtime XOR 0x5A). SGP2 normalizes samples
-to concert pitch for the played key, so the backend estimates each sample's
-natural fundamental from its PCM with autocorrelation (lag range ~22..1470,
-parabolic interpolation), then scales by
-`440 * 2^((key+bend+vibrato-69)/12) / natural_hz`; it does not apply a global
-24 kHz factor or use sample byte 0 as the only root-key source. Loops are
-trimmed to an integer number of waveform cycles from the anchor to the end of
-the sample region, which removes loop-boundary subharmonics observed with a
-raw anchor..end loop. Short/looping drum samples remain one-shot.
+The newer SGP2 samples are signed 16-bit mono (sample mode 3 uses reader
+`sub_10034ED0`, 2 bytes/frame with runtime XOR 0x5A). Sample record byte0 is
+the root key, bytes1/2 are signed-7-bit coarse/fine pitch offsets, byte4 is
+the setup level/pan index, byte5 selects the sample mode, byte6 bit7 selects
+the one-shot buffer generator and bit6 the alternate loop flag. No interleaved
+stereo flag exists in the sample records or mode readers: observed stereo
+spread (for example, voice 84's two layers) comes from layered zone entries
+with independent setup pan attenuation. The reference pitch computation uses
+the setup pitch module (`sub_10014D20`/`sub_10014F80`/`sub_10034310`), with
+`signed7(byte1)*100 + (signed7(byte2)*25)/32` and (for melodic parts)
+`100 * (key - root)`; playback ratio is `2^(cents/1200)`. Drum parts were
+probed at D2/E2 and F#2/G#2/A#2: element+268 equals only the sample pitch
+offset (-352/-498/-352 cents), so the played key is not transposed against
+the sample root; this fixed the low-pitched drumkit bug.
 
 Reverse-engineered setup state (from `.work` probe dumps and
 `docs/decompiled/`): active voice element state is a 5680-byte object with
@@ -524,11 +537,59 @@ rate, `[4]` release-mode selector, `[5]` release rate, `[8]` attack level,
 `[9]` decay level and `[10]` sustain level. Element `+468..+484` is the
 amplitude EG state-machine input (`sub_100307F0`/`sub_10030980`/
 `sub_100310A0`/`sub_10031160`), with Q12 attenuation levels converted by
-`sub_10031A60` and rate tables extracted from the reference runtime. Element
-`+524/+528/+530` feed the per-layer amplitude/pan gain mixer in
-`sub_10037130` via `sub_10019CB0` key/velocity curves; exact curve-context
-mapping is still being ported. SGP2 filters (`10011530`/`10012220`) and LFO
-modules remain open for parity.
+`sub_10031A60` and rate tables extracted from the reference runtime.
+
+Setup level/pan is now ported for the normal module (`sub_1000C110` /
+`sub_1000C290` / `sub_1000C310` / `sub_1000C350` and `sub_10014580`):
+- Level base = `sample.byte4 + entry.byte4 + param_rec.byte0`; C420 adds
+  `((sub[30]>>4)+1) * signed8(curve[sub[12]][key]) / -8`; C510 adds the same
+  for `sub[16]` and `curve[velocity]`; C310 adds `voice.header[14] +
+  group.byte6`; C350 adds the default part curve `sub_10019CB0` (11 at key
+  60). Curves are read from metadata section 5 (`Metadata::curve_byte`).
+- Pan position = `(entry.byte5 & 0x7f) - 64 + (group.byte7 & 0x7f)` (plus the
+  optional secondary-sample curve); the pan window at VA `0x100651F8` maps it
+  to left/right attenuation: `L = 8 + pan[p] + pan[64]`,
+  `R = 8 + pan[128-p] + pan[64]`. Element `+528/+530` are these attenuations.
+- Per-layer dry gain is `sub_10037130`: layer 0 uses
+  `level_to_gain((level + 8 + pan_side) << 12)`; layer 1 is the mono
+  reverb-send gain. Probe data across piano, 84, and 415 at velocities
+  64/100/127 and keys 48/60/72 confirmed the level formula (exact at key 60;
+  +/-4 levels at extreme keys from the approximated part curve).
+- Reference dry RMS now matches within ~0-7% for piano/84/415 at velocities
+  64/100/127 with the calibrated global output scale; hi-hat left/right
+  attenuation ratios (0.308/0.344/0.321) match the reference exactly.
+- Canonical wave-bank form: `native/sxg_wave_bank.hpp/.cpp` loads either
+  S-YXG50/SXG-Create-NF or SGP2 wave inputs into plain signed PCM plus
+  format-independent `SampleRegion` descriptors (root, coarse/fine, loop,
+  one-shot, byte4, source flags) and, for S-YXG50, the stage-1 renderer view.
+  `Sgp2Engine` owns its canonical bank; `NativeEngine::configure` accepts the
+  shared bank; `sxg_native_play`, `PluginInstance`, and `sxg_native_tool` all
+  route through it. This also fixed a latent stale-pointer bug in copied
+  `sgp2::Metadata::bank_map` by making `lookup_voice` use the owned section
+  buffer.
+
+RPN 0/0 pitch-bend sensitivity is implemented (CC101=0, CC100=0, CC6/CC38;
+MSB semitones, default clamp 0..24, opt-in `allow_extended_pitch_bend` up to
+127) and verified against the reference: default +/-2 semitones vs RPN=12 with
+maximum bend produced the same C5 (523 Hz) pitch in both engines. The config
+flag is wired into `Sgp2Engine` from `sxg_native_play`, `PluginInstance`, and
+`sxg_native_tool`.
+
+Filter setup now ports the normal low-pass cutoff (`sub_10011530` /
+`sub_10011A90` / `sub_10011AE0` / `sub_10011B20`): deep block `+44` holds one
+20-byte descriptor per stage; bytes 2/3 are the base cutoff (clamped
+9600..19200), descriptor bytes 10/11 and 12/13 are key/velocity curve indices
+from section 5, and descriptor byte 18 holds the coarse/fine modulation
+scales. Verified cutoffs match the reference element+316 dumps within 1 Hz for
+piano, 84, and 415 (18276/12881/13350/16003/14500 Hz). The backend applies a
+fixed-Q Butterworth biquad low-pass with CC74 brightness scaling; exact
+resonance/filter EG (`sub_10033040`/`sub_10033200`) remains open.
+
+All SGP2 wave samples are mono mode3; no interleaved stereo flag exists in the
+records or readers. Stereo imaging comes from layered zone entries with
+per-layer pan attenuation. The canonical `bank::WaveBank` representation is
+used by both engines and all frontends (`Sgp2Engine` owns its bank;
+`NativeEngine` consumes the stage-1 view).
 
 ## Remaining work
 

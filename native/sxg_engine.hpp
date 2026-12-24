@@ -11,6 +11,7 @@
 #include "sxg_tables.hpp"
 #include "sxg_voice.hpp"
 #include "sxg_voice_param.hpp"
+#include "sxg_wave_bank.hpp"
 
 #include <array>
 #include <cstddef>
@@ -102,6 +103,13 @@ public:
     void configure(const ParamTables& param_tables,
                    const StaticTables& render_tables,
                    const std::vector<uint8_t>& wave,
+                   const Metadata* metadata = nullptr);
+    // Canonical wave-bank load path shared with Sgp2Engine. NativeEngine uses
+    // WaveBank::stage1 (the S-YXG50 renderer view) and keeps a pointer to the
+    // caller-owned bank's stage1 storage.
+    void configure(const ParamTables& param_tables,
+                   const StaticTables& render_tables,
+                   const bank::WaveBank& wave_bank,
                    const Metadata* metadata = nullptr);
     void reset_voices();
     void set_metadata(const Metadata* metadata) { metadata_ = metadata; }

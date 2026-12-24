@@ -2956,6 +2956,13 @@ void NativeEngine::reset_voices() {
     eg_frames_until_tick_ = 0;
 }
 
+void NativeEngine::configure(const ParamTables& param_tables,
+                             const StaticTables& render_tables,
+                             const bank::WaveBank& wave_bank,
+                             const Metadata* metadata) {
+    configure(param_tables, render_tables, wave_bank.stage1_bytes(), metadata);
+}
+
 void NativeEngine::set_sample_rate(int rate_hz) {
     if (rate_hz > 0) {
         output_rate_hz_ = rate_hz;

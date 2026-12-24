@@ -530,9 +530,20 @@ int cmd_sgp2_render(const std::string& meta_path, const std::string& wave_path,
         return 2;
     }
     const auto meta = sxg::sgp2::Metadata::parse(sxg::read_file(meta_path));
-    const auto wave = sxg::sgp2::decode_wave_auto(meta, sxg::read_file(wave_path));
+    auto wave_bank = sxg::bank::WaveBank::from_sgp2(
+        meta, sxg::read_file(wave_path));
     sxg::Sgp2Engine engine;
-    engine.configure(meta, wave, rate, polyphony);
+    engine.configure(meta, std::move(wave_bank), rate, polyphony);
+    sxg::NativeConfig config;
+    if (const auto config_path = sxg::find_native_config_file(
+            sxg::native_executable_directory())) {
+        std::string error;
+        if (!sxg::load_native_config(*config_path, config, &error)) {
+            std::cerr << "warning: config " << config_path->string()
+                      << ": " << error << "\n";
+        }
+    }
+    engine.set_allow_extended_pitch_bend(config.allow_extended_pitch_bend);
     const auto smf = sxg::parse_smf(sxg::read_file(midi_path));
     const auto times = sxg::timing_map(smf);
     std::vector<int16_t> pcm;
@@ -647,7 +658,8 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
         return cmd_sgp2_render(meta_path, wave_path, midi_path, out_path, rate, 32);
     }
     auto meta = sxg::Metadata::parse(meta_probe);
-    auto wave = sxg::wave_to_stage1(meta, sxg::read_file(wave_path));
+    auto wave_bank = sxg::bank::WaveBank::from_sygx50(
+        meta, sxg::read_file(wave_path));
     auto param_tables = sxg::load_param_tables("native/sxg_param_tables.bin");
     auto static_tables = sxg::load_static_tables("native/sxg_tables.bin");
     sxg::NativeConfig config;
@@ -660,7 +672,7 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
         }
     }
     sxg::NativeEngine engine;
-    engine.configure(param_tables, static_tables, wave, &meta);
+    engine.configure(param_tables, static_tables, wave_bank, &meta);
     engine.set_sample_rate(rate);
     if (fast_midi_override) {
         config.fast_midi = true;
