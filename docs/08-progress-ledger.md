@@ -263,7 +263,8 @@ channel-9 renders and confirmed with channel-9 NRPN variants:
 ## Fast MIDI scheduling and extended pitch-bend config (2026-12-24)
 
 - **`fast_midi` (DONE, opt-in):** `sxg_config` parses `fast_midi` (default
-  false). `sxg_native_tool native-render` keeps the exact default 512-frame
+  false); `--fast-midi` overrides it on `sxg_native_tool native-render` and
+  offline `sxg_native_play` (live MIDI remains block-rate). Both keep the exact default 512-frame
   event-drain path when false; when true, `NativeEngine` renders voices in
   4-internal-frame segments inside each 512-frame effects/output block and
   invokes a callback before each segment so `sxg_native_tool` dispatches queued

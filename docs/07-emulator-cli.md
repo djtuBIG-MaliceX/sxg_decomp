@@ -233,7 +233,8 @@ against the emulator. The native engine also builds a CLAP synthesizer plugin
 the `extern/clap` submodule supplies the CLAP headers.
 
 `config.ini` `[native]` flags also affect `sxg_native_tool native-render`:
-`fast_midi` (default false) keeps the 512-frame event-drain path unchanged
+`fast_midi` (also `--fast-midi` on `sxg_native_tool native-render` and offline
+`sxg_native_play`) keeps the 512-frame event-drain path unchanged
 and, when true, dispatches MIDI/SysEx events between 4-internal-frame voice
 segments inside 512-frame engine blocks while preserving the 128-frame voice
 control cadence and 512-frame effects/output block. Partial `F0...F7` SysEx
@@ -266,6 +267,8 @@ Options:
   ALSA PCM endpoints remain selectable).
   The worker/helper layout and native Linux PE execution path are documented
   in [`10-platform-workers.md`](10-platform-workers.md).
+- `--fast-midi` forces fine-grained SMF event dispatch for offline playback
+  (overrides `config.ini`; live MIDI input remains block-rate).
 - `--rate` selects 11025, 22050, or 44100 Hz (default 44100).
 - `--poly N` sets the native engine voice limit (24–512, default 512).
 - `--block FRAMES` sets the render block size (default 512).

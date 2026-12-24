@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -43,6 +44,7 @@ struct Options {
     double tail_seconds = 2.0;
     double duration_seconds = -1.0;
     bool start_logging = false;
+    bool fast_midi_argument = false;
     bool quiet = false;
     bool list_midi = false;
     bool list_devices = false;
@@ -64,6 +66,8 @@ int usage() {
         << "                     audio output device index (from --list-devices)\n"
         << "                     or name/id substring (default: backend default)\n"
         << "  --midi-device N    live MIDI input device index (default: first)\n"
+        << "  --fast-midi        force fine-grained SMF event dispatch for this run\n"
+        << "                     (offline playback only; overrides config.ini)\n"
         << "  --config PATH      config.ini path (default: search near executable,\n"
         << "                     ancestors, then working directory; SYXG50_CONFIG\n"
         << "                     overrides the search)\n"
@@ -128,6 +132,8 @@ bool parse_args(int argc, char** argv, Options& opt) {
         if (arg == "--help" || arg == "-h") {
             usage();
             std::exit(0);
+        } else if (arg == "--fast-midi") {
+            opt.fast_midi_argument = true;
         } else if (arg == "--config") {
             const char* v = need_value("--config");
             if (!v) return false;
@@ -283,6 +289,9 @@ bool load_native_playback_config(Options& opt) {
         }
     }
 
+    if (opt.fast_midi_argument) {
+        opt.native_config.fast_midi = true;
+    }
     if (!opt.polyphony_set && opt.native_config.polyphony) {
         opt.polyphony = *opt.native_config.polyphony;
     }
@@ -429,6 +438,8 @@ int run_playback(const Options& opt) {
         opt.native_config.channel10_melodic_bank_select);
     engine.set_allow_extended_pitch_bend(
         opt.native_config.allow_extended_pitch_bend);
+    const bool fast_midi_offline = !live && opt.native_config.fast_midi;
+    engine.set_fast_midi(fast_midi_offline);
 
     sxg::SmfFile smf;
     std::vector<int64_t> event_frames;
@@ -533,11 +544,22 @@ int run_playback(const Options& opt) {
     }
 
     PlaybackState state;
-    std::vector<int16_t> block(static_cast<size_t>(opt.block_frames) * 2);
+    std::vector<int16_t> block(
+        static_cast<size_t>(opt.block_frames + (fast_midi_offline ? 16 : 0)) * 2);
     std::vector<sxg::MidiInMessage> live_messages;
     size_t event_index = 0;
     int64_t rendered = 0;
     bool quit_requested = false;
+    sxg::SysExAssembler fast_sysex;
+    auto dispatch_fast_event = [&](const sxg::SmfEvent& ev) {
+        if (ev.kind == sxg::SmfEventKind::SysEx && !ev.data.empty()) {
+            fast_sysex.feed(ev.data, [&](const std::vector<uint8_t>& bytes) {
+                dispatch_midi_message(engine, state, bytes);
+            });
+        } else {
+            dispatch_event(engine, state, ev);
+        }
+    };
 
     auto continue_playing = [&]() {
         if (live) {
@@ -572,34 +594,61 @@ int run_playback(const Options& opt) {
             continue;
         }
 
-        if (!live) {
-            while (event_index < smf.events.size() &&
-                   event_index < event_frames.size() &&
-                   event_frames[event_index] <= rendered) {
-                dispatch_event(engine, state, smf.events[event_index]);
-                ++event_index;
-            }
-        }
-
         int n = opt.block_frames;
-        if (!live) {
-            int64_t next_event_frame = total_frames;
-            if (event_index < event_frames.size()) {
-                next_event_frame = std::min(next_event_frame,
-                                            event_frames[event_index]);
-            }
-            const int64_t until_event = next_event_frame - rendered;
+        if (fast_midi_offline) {
             const int64_t remaining = total_frames - rendered;
-            const int64_t n64 = std::min<int64_t>(
-                {static_cast<int64_t>(opt.block_frames), remaining,
-                 until_event > 0 ? until_event : static_cast<int64_t>(opt.block_frames)});
-            n = static_cast<int>(std::max<int64_t>(1, n64));
-        } else if (live_limit_frames >= 0 &&
-                   rendered + n > live_limit_frames) {
-            n = static_cast<int>(std::max<int64_t>(1, live_limit_frames - rendered));
-        }
+            const int64_t step = std::max<int64_t>(
+                16, static_cast<int64_t>(opt.block_frames & ~15));
+            n = static_cast<int>(std::min<int64_t>(step, remaining));
+            const int n_render = ((n + 15) / 16) * 16;
+            struct FastPlaybackContext {
+                std::function<void(int64_t)> dispatch;
+            };
+            FastPlaybackContext ctx;
+            const int64_t block_base = rendered;
+            ctx.dispatch = [&](int64_t local_offset) {
+                const int64_t frame = block_base + local_offset;
+                while (event_index < smf.events.size() &&
+                       event_index < event_frames.size() &&
+                       event_frames[event_index] <= frame) {
+                    dispatch_fast_event(smf.events[event_index]);
+                    ++event_index;
+                }
+            };
+            auto callback = [](void* context, int64_t local_offset) {
+                static_cast<FastPlaybackContext*>(context)
+                    ->dispatch(local_offset);
+            };
+            engine.render_block(n_render, block.data(), 4, 4080, 4080,
+                                callback, &ctx);
+        } else {
+            if (!live) {
+                while (event_index < smf.events.size() &&
+                       event_index < event_frames.size() &&
+                       event_frames[event_index] <= rendered) {
+                    dispatch_event(engine, state, smf.events[event_index]);
+                    ++event_index;
+                }
+            }
+            if (!live) {
+                int64_t next_event_frame = total_frames;
+                if (event_index < event_frames.size()) {
+                    next_event_frame = std::min(next_event_frame,
+                                                event_frames[event_index]);
+                }
+                const int64_t until_event = next_event_frame - rendered;
+                const int64_t remaining = total_frames - rendered;
+                const int64_t n64 = std::min<int64_t>(
+                    {static_cast<int64_t>(opt.block_frames), remaining,
+                     until_event > 0 ? until_event : static_cast<int64_t>(opt.block_frames)});
+                n = static_cast<int>(std::max<int64_t>(1, n64));
+            } else if (live_limit_frames >= 0 &&
+                       rendered + n > live_limit_frames) {
+                n = static_cast<int>(std::max<int64_t>(1, live_limit_frames - rendered));
+            }
 
-        engine.render_block(n, block.data(), 4);
+            engine.render_block(n, block.data(), 4);
+        }
         while (!audio->submit(block.data(), n)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
@@ -609,6 +658,17 @@ int run_playback(const Options& opt) {
         rendered += n;
     }
 
+    if (fast_midi_offline) {
+        while (event_index < smf.events.size() &&
+               event_index < event_frames.size() &&
+               event_frames[event_index] <= rendered) {
+            dispatch_fast_event(smf.events[event_index]);
+            ++event_index;
+        }
+        fast_sysex.flush([&](const std::vector<uint8_t>& bytes) {
+            dispatch_midi_message(engine, state, bytes);
+        });
+    }
     audio->drain();
     if (logger.is_open()) {
         logger.close();

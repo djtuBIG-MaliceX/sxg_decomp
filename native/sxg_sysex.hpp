@@ -35,6 +35,44 @@ struct SysExInfo {
 SysExInfo classify_sysex(const std::vector<uint8_t>& bytes);
 const char* sysex_kind_name(SysExKind kind);
 
+// Accumulates SMF SysEx segments (F0 start followed by F7 continuation
+// escapes) and emits only when a terminating F7 is present or on flush().
+class SysExAssembler {
+public:
+    template <typename Emit>
+    void feed(const std::vector<uint8_t>& bytes, Emit&& emit) {
+        if (bytes.empty()) {
+            return;
+        }
+        if (bytes.front() == 0xF0) {
+            flush(emit);
+            buffer_.assign(bytes.begin(), bytes.end());
+        } else if (bytes.front() == 0xF7 && !buffer_.empty()) {
+            if (bytes.size() == 1) {
+                buffer_.push_back(0xF7);
+            } else {
+                buffer_.insert(buffer_.end(), bytes.begin() + 1, bytes.end());
+            }
+        } else {
+            return;
+        }
+        if (!buffer_.empty() && buffer_.back() == 0xF7) {
+            flush(emit);
+        }
+    }
+
+    template <typename Emit>
+    void flush(Emit&& emit) {
+        if (!buffer_.empty()) {
+            emit(buffer_);
+            buffer_.clear();
+        }
+    }
+
+private:
+    std::vector<uint8_t> buffer_;
+};
+
 enum class CcRole {
     BankSelectMSB,
     Modulation,

@@ -196,7 +196,9 @@ default drum part on channel 10 when Bank Select changes its bank; set
 `channel10_melodic_bank_select = true` to restore melodic bank selection on
 channel 10.
 
-`fast_midi` leaves the default 512-frame render/event-drain path unchanged.
+`fast_midi` (also selectable with `--fast-midi` in `sxg_native_tool
+native-render` and for offline `sxg_native_play`, where it overrides
+`config.ini`) leaves the default 512-frame render/event-drain path unchanged.
 When enabled, `sxg_native_tool native-render` dispatches queued MIDI/SysEx
 events at 4-internal-frame boundaries (about 5 output samples at 44.1 kHz)
 while preserving the voice renderer's 128-frame envelope/LFO control cadence
@@ -243,6 +245,8 @@ SMF file:
 
 ```bash
 sxg_native_tool native-render sxgbin41.tbl sxgwave4.tbl song.mid out.wav 44100
+# optional CLI override for the config.ini fast_midi flag:
+sxg_native_tool native-render sxgbin41.tbl sxgwave4.tbl song.mid out.wav 44100 --fast-midi
 ```
 
 The native core has optional Catch2 tests under `tests/`. Initialize the

@@ -32,7 +32,7 @@ int usage() {
               << "  sxg_native_tool sysex-info <song.mid>\n"
               << "  sxg_native_tool midi-state <song.mid>\n"
               << "  sxg_native_tool native-render <sxgbin4.tbl> <sxgwave4.tbl> "
-                 "<song.mid> <out.wav> [rate]\n";
+                 "<song.mid> <out.wav> [rate] [--fast-midi]\n";
     return 2;
 }
 
@@ -221,43 +221,6 @@ int cmd_sys_decode(const std::string& in_path, const std::string& out_path) {
     return 0;
 }
 
-class SysExQueue {
-public:
-    template <typename Emit>
-    void feed(const std::vector<uint8_t>& bytes, Emit&& emit) {
-        if (bytes.empty()) {
-            return;
-        }
-        if (bytes.front() == 0xF0) {
-            flush(emit);
-            buffer_.assign(bytes.begin(), bytes.end());
-        } else if (bytes.front() == 0xF7 && !buffer_.empty()) {
-            if (bytes.size() == 1) {
-                // An empty F7 escape event acts as the terminating F7.
-                buffer_.push_back(0xF7);
-            } else {
-                buffer_.insert(buffer_.end(), bytes.begin() + 1, bytes.end());
-            }
-        } else {
-            return;
-        }
-        if (!buffer_.empty() && buffer_.back() == 0xF7) {
-            flush(emit);
-        }
-    }
-
-    template <typename Emit>
-    void flush(Emit&& emit) {
-        if (!buffer_.empty()) {
-            emit(buffer_);
-            buffer_.clear();
-        }
-    }
-
-private:
-    std::vector<uint8_t> buffer_;
-};
-
 void write_wav_header(std::ofstream& out, uint32_t frames, uint32_t rate) {
     const uint32_t data_bytes = frames * 4;
     const uint32_t riff_size = 36 + data_bytes;
@@ -283,7 +246,7 @@ void write_wav_header(std::ofstream& out, uint32_t frames, uint32_t rate) {
 
 int cmd_native_render(const std::string& meta_path, const std::string& wave_path,
                       const std::string& midi_path, const std::string& out_path,
-                      int rate) {
+                      int rate, bool fast_midi_override = false) {
     if (rate != 11025 && rate != 22050 && rate != 44100) {
         return 2;
     }
@@ -303,6 +266,9 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
     sxg::NativeEngine engine;
     engine.configure(param_tables, static_tables, wave, &meta);
     engine.set_sample_rate(rate);
+    if (fast_midi_override) {
+        config.fast_midi = true;
+    }
     if (config.polyphony) {
         engine.set_polyphony(*config.polyphony);
     }
@@ -331,7 +297,7 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
     bank_msb[9] = 0x7F;  // XG default drum part uses bank MSB 127
     int bank_lsb[16] = {};
     int program[16] = {};
-    SysExQueue sysex_queue;
+    sxg::SysExAssembler sysex_queue;
     auto process_sysex = [&](const std::vector<uint8_t>& bytes) {
         if (bytes.empty()) {
             return;
@@ -496,9 +462,29 @@ int main(int argc, char** argv) {
         if (cmd == "midi-state" && argc == 3) {
             return cmd_midi_state(argv[2]);
         }
-        if (cmd == "native-render" && (argc == 6 || argc == 7)) {
-            return cmd_native_render(argv[2], argv[3], argv[4], argv[5],
-                                     argc == 7 ? std::stoi(argv[6]) : 22050);
+        if (cmd == "native-render") {
+            std::vector<std::string> positional;
+            bool fast_midi = false;
+            for (int i = 2; i < argc; ++i) {
+                const std::string arg = argv[i];
+                if (arg == "--fast-midi") {
+                    fast_midi = true;
+                } else if (arg == "--help" || arg == "-h") {
+                    return usage();
+                } else if (!arg.empty() && arg[0] == '-') {
+                    std::cerr << "error: unknown option " << arg << "\n";
+                    return usage();
+                } else {
+                    positional.push_back(arg);
+                }
+            }
+            if (positional.size() < 4 || positional.size() > 5) {
+                return usage();
+            }
+            return cmd_native_render(
+                positional[0], positional[1], positional[2], positional[3],
+                positional.size() == 5 ? std::stoi(positional[4]) : 22050,
+                fast_midi);
         }
         return usage();
     } catch (const std::exception& exc) {
