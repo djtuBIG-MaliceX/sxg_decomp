@@ -523,10 +523,17 @@ spread (for example, voice 84's two layers) comes from layered zone entries
 with independent setup pan attenuation. The reference pitch computation uses
 the setup pitch module (`sub_10014D20`/`sub_10014F80`/`sub_10034310`), with
 `signed7(byte1)*100 + (signed7(byte2)*25)/32` and (for melodic parts)
-`100 * (key - root)`; playback ratio is `2^(cents/1200)`. Drum parts were
+`100 * (key - root)`; playback ratio is `2^(cents/1200)`. Drum voices are
+selected by voice header byte +1 (`voice.field1`, set for bank 127/120 drum
+kits and SFX kits), not by MIDI channel: probes on channels 0/9/15 show bank
+127/120 kits play identically without key-to-root transposition and ignore
+note-off, while channel 9 bank 0 plays as a melodic voice. Drum voices were
 probed at D2/E2 and F#2/G#2/A#2: element+268 equals only the sample pitch
 offset (-352/-498/-352 cents), so the played key is not transposed against
-the sample root; this fixed the low-pitched drumkit bug.
+the sample root; this fixed the low-pitched drumkit bug. Bank select is
+pending until a program change commits the patch (bank select alone keeps the
+previous voice); an invalid program in a drum bank retains a valid current
+kit or falls back to program 0 in that bank (bank 127/0 PC26 plays kit 0).
 
 Reverse-engineered setup state (from `.work` probe dumps and
 `docs/decompiled/`): active voice element state is a 5680-byte object with

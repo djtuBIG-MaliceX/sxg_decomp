@@ -66,9 +66,16 @@ public:
 
 private:
     struct Part {
+        // Pending bank select state (CC0/CC32). Reference SGP2 resolves the
+        // active patch only on program change/reset; bank select alone does
+        // not switch the sounding voice.
         int bank_msb = 0;
         int bank_lsb = 0;
         int program = 0;
+        int active_bank_msb = 0;
+        int active_bank_lsb = 0;
+        uint16_t active_voice = 0;
+        bool active_voice_valid = false;
         int volume = 100;
         int expression = 127;
         int pan = 64;
@@ -94,7 +101,6 @@ private:
         int reverb_send = 40;
         int chorus_send = 0;
         bool sustain = false;
-        bool drum = false;
     };
 
     struct Voice {
@@ -220,6 +226,10 @@ private:
     int clamp_channel(int channel) const;
     int clamp_note(int note) const;
     Part make_default_part(int channel) const;
+    bool try_resolve_voice(int bank_msb, int bank_lsb, int program,
+                           uint16_t* voice_index) const;
+    void commit_part_patch(Part& part, int bank_msb, int bank_lsb,
+                           int program);
     void apply_part_gains(int channel);
     void apply_registered_parameter(int channel);
     void update_voice_pitch(Voice& voice, double bend_semitones);

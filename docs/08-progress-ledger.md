@@ -245,6 +245,22 @@ parity.
       controller step responses match without extra lag.
     - `sxg_sgp2_tests` 181 assertions/7 cases and `sxg_tests` 11 assertions/
       1 case pass.
+  - **Drum voice / patch commit parity (DONE, 2026-12-25):**
+    - Drum playback is selected from the resolved voice header byte +1
+      (`voice.field1`), not channel 9: bank 127/120 kits play without key
+      transposition and ignore note-off on any channel, while channel-9
+      bank 0 plays melodic. Reference probes match channel 0/9/15 bank-127
+      kits (D2 centroid 1207.7 vs native 1207.2 Hz) and channel-9 bank-0
+      melodic behavior.
+    - Bank select (CC0/CC32) is pending until program change or reset commits
+      the bank+program; invalid programs retain the current kit when the
+      pending bank maps the current program, otherwise fall back to program 0
+      in the pending bank (bank 127/0 PC26 => kit 0). This fixes non-channel-10
+      drumkits playing down-transposed and the bank-127 fallback to melodic
+      bank 0 program 26. Added `SGP2 drum voices are selected by patch, not
+      channel` regression coverage.
+    - `sxg_sgp2_tests` 188 assertions/8 cases and `sxg_tests` 11 assertions/
+      1 case pass after the change.
   - Reset probing (2026-12-25): after program/controller changes, GM/GM2/GS/XG
     resets restore the reference default state on channel 0 (waveform
     correlation 1.0); channel-9 drum resets select the same GM/XG (127) or

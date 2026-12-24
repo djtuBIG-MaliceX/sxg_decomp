@@ -240,17 +240,45 @@ int Sgp2Engine::clamp_note(int note) const {
 
 Sgp2Engine::Part Sgp2Engine::make_default_part(int channel) const {
     Part p;
-    p.drum = clamp_channel(channel) == 9;
-    if (p.drum) {
-        p.bank_msb = 0x7F;
-        p.bank_lsb = 0;
-    }
+    // GM/XG default channel-10 drum bank; other parts default to bank 0.
+    const bool drum_channel = clamp_channel(channel) == 9;
+    p.bank_msb = p.active_bank_msb = drum_channel ? 0x7F : 0;
+    p.bank_lsb = p.active_bank_lsb = 0;
+    p.program = 0;
     return p;
+}
+
+bool Sgp2Engine::try_resolve_voice(int bank_msb, int bank_lsb, int program,
+                                   uint16_t* voice_index) const {
+    return metadata_.lookup_voice(
+        static_cast<uint8_t>(bank_msb & 0x7F),
+        static_cast<uint8_t>(bank_lsb & 0x7F),
+        static_cast<uint8_t>(program & 0x7F), voice_index);
+}
+
+void Sgp2Engine::commit_part_patch(Part& part, int bank_msb, int bank_lsb,
+                                   int program) {
+    part.bank_msb = bank_msb & 0x7F;
+    part.bank_lsb = bank_lsb & 0x7F;
+    part.program = program & 0x7F;
+    part.active_bank_msb = part.bank_msb;
+    part.active_bank_lsb = part.bank_lsb;
+    uint16_t voice_index = 0;
+    if (try_resolve_voice(part.active_bank_msb, part.active_bank_lsb,
+                          part.program, &voice_index)) {
+        part.active_voice = voice_index;
+        part.active_voice_valid = true;
+    } else {
+        part.active_voice = 0;
+        part.active_voice_valid = false;
+    }
 }
 
 void Sgp2Engine::reset_all_parts() {
     for (int ch = 0; ch < kPartCount; ++ch) {
-        parts_[static_cast<size_t>(ch)] = make_default_part(ch);
+        Part part = make_default_part(ch);
+        commit_part_patch(part, part.bank_msb, part.bank_lsb, part.program);
+        parts_[static_cast<size_t>(ch)] = part;
     }
 }
 
@@ -1318,7 +1346,11 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     voice->key = key;
     voice->start_frame = start_frame;
     voice->end_frame = end_frame;
-    const bool drum_part = parts_[static_cast<size_t>(voice->channel)].drum;
+    // Voice header +1 selects the percussion/drum playback path. It is a
+    // property of the resolved voice (bank 127/120 kits, SFX kits), not of
+    // the MIDI channel: reference SGP2 plays bank 127 kits identically on
+    // every channel, and bank 0 on channel 10 as a melodic voice.
+    const bool drum_voice = voice_meta.field1 != 0;
     const bool one_shot = rec.one_shot;
     voice->loop = false;
     if (!one_shot && rec.loop_frames > 0) {
@@ -1350,7 +1382,7 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     // Reference probe: drum voices receive only the sample coarse/fine pitch
     // offset in element+268 (e.g. snare D2/E2 = -352/-498 cents); the played
     // key is not transposed against the sample root key.
-    if (drum_part || rec.root_special) {
+    if (drum_voice || rec.root_special) {
         cents = static_cast<double>(sample_pitch);
     } else {
         cents = 100.0 * static_cast<double>(
@@ -1362,7 +1394,7 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     cents += static_cast<double>(signed7(rec.pitch_byte3)) * 1.171875;
     voice->base_ratio = std::pow(2.0, cents / 1200.0);
     voice->pitch_ratio = voice->base_ratio;
-    voice->ignore_note_off = drum_part;
+    voice->ignore_note_off = drum_voice;
 
     // Pitch EG setup (sub_10015290 / sub_100161c0): parameters live in the
     // parameter-tree base block. Targets are in cents with a key/velocity
@@ -1910,22 +1942,24 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
     const int ch = clamp_channel(channel);
     const int n = clamp_note(note);
     Part& p = parts_[static_cast<size_t>(ch)];
+    // Bank-select changes are pending until a program change commits the
+    // patch. Reference SGP2 keeps the previously resolved voice when only
+    // CC0/CC32 changes; note_on arguments mirror that raw bank state.
     if (bank_msb >= 0) {
         p.bank_msb = bank_msb & 0x7F;
     }
     if (bank_lsb >= 0) {
         p.bank_lsb = bank_lsb & 0x7F;
     }
-    if (program >= 0) {
-        p.program = program & 0x7F;
-    }
+    (void)program;
     uint16_t voice_index = 0;
-    if (!metadata_.lookup_voice(static_cast<uint8_t>(p.bank_msb),
-                                static_cast<uint8_t>(p.bank_lsb),
-                                static_cast<uint8_t>(p.program),
-                                &voice_index)) {
-        if (!metadata_.lookup_voice(0, 0, static_cast<uint8_t>(p.program),
-                                    &voice_index)) {
+    if (p.active_voice_valid) {
+        voice_index = p.active_voice;
+    } else if (!try_resolve_voice(p.active_bank_msb, p.active_bank_lsb,
+                                  p.program, &voice_index)) {
+        if (!try_resolve_voice(p.bank_msb, p.bank_lsb, p.program,
+                               &voice_index) &&
+            !try_resolve_voice(0, 0, p.program, &voice_index)) {
             return false;
         }
     }
@@ -2032,7 +2066,29 @@ void Sgp2Engine::program_change(int channel, int program) {
         return;
     }
     const int ch = clamp_channel(channel);
-    parts_[static_cast<size_t>(ch)].program = program & 0x7F;
+    Part& p = parts_[static_cast<size_t>(ch)];
+    const int candidate = program & 0x7F;
+    uint16_t voice_index = 0;
+    int chosen = -1;
+    // Reference resolves bank+program on program change. An invalid program
+    // retains the previously resolved voice when the pending bank still
+    // maps the current program, otherwise falls back to program 0 in the
+    // pending bank (notably bank 127/120 drum kit 0).
+    if (try_resolve_voice(p.bank_msb, p.bank_lsb, candidate, &voice_index)) {
+        chosen = candidate;
+    } else if (try_resolve_voice(p.bank_msb, p.bank_lsb, p.program,
+                                 &voice_index)) {
+        chosen = p.program;
+    } else if (try_resolve_voice(p.bank_msb, p.bank_lsb, 0, &voice_index)) {
+        chosen = 0;
+    }
+    if (chosen >= 0) {
+        p.program = chosen & 0x7F;
+        p.active_bank_msb = p.bank_msb;
+        p.active_bank_lsb = p.bank_lsb;
+        p.active_voice = voice_index;
+        p.active_voice_valid = true;
+    }
 }
 
 void Sgp2Engine::apply_registered_parameter(int channel) {
@@ -2231,13 +2287,9 @@ void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
     // SGP2 uses bank MSB 127 for GM/XG channel-10 drums, but selects the
     // GM2/GS drum bank (bank MSB 120) after GM2 and GS resets.
     if (gm2_reset || gs_reset) {
-        parts_[9].bank_msb = 120;
-        parts_[9].bank_lsb = 0;
-        parts_[9].program = 0;
+        commit_part_patch(parts_[9], 120, 0, 0);
     } else if (gm_reset || xg_reset) {
-        parts_[9].bank_msb = 0x7F;
-        parts_[9].bank_lsb = 0;
-        parts_[9].program = 0;
+        commit_part_patch(parts_[9], 0x7F, 0, 0);
     }
 }
 

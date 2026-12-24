@@ -22,14 +22,16 @@ void put_le32(std::vector<uint8_t>& data, size_t off, uint32_t v) {
     data[off + 3] = static_cast<uint8_t>((v >> 24) & 0xFF);
 }
 
-std::vector<uint8_t> make_metadata() {
+std::vector<uint8_t> make_metadata(bool with_drum_voice = false) {
     const uint32_t sec0 = 0x40;
     const uint32_t sec1 = sec0 + 0x4000;
     const uint32_t sec2 = sec1 + 0x5700;
     const uint32_t table2 = sec2;
-    const uint32_t voice_off = table2 + 4;
-    // One voice: 16-byte header + 12-byte group + 16-byte zone = 44 bytes.
-    const uint32_t sec3 = voice_off + 44;
+    const uint32_t voice_count = with_drum_voice ? 2u : 1u;
+    const uint32_t voice0_off = table2 + voice_count * 4;
+    const uint32_t voice1_off = voice0_off + 44;
+    // Each voice: 16-byte header + 12-byte group + 16-byte zone = 44 bytes.
+    const uint32_t sec3 = voice0_off + voice_count * 44;
     const uint32_t table3 = sec3;
     const uint32_t param_off = table3 + 4;
     const uint32_t sec4 = param_off + 20;
@@ -50,26 +52,43 @@ std::vector<uint8_t> make_metadata() {
     }
     data[sec0 + 0] = 0;
     put_le16(data, sec1 + 0, 0);
+    if (with_drum_voice) {
+        // Bank 0/0 program 26 is melodic voice 0; bank 127/0 program 0 and 26
+        // resolve to the percussion voice 1 (row 1 has program 0 only).
+        put_le16(data, sec1 + 26 * 2, 0);
+        data[sec0 + 127u * 128u] = 1;
+        put_le16(data, sec1 + 128u * 2, 1);
+    }
 
-    put_le32(data, table2, voice_off);
-    // Voice header.
-    data[voice_off + 0] = 0;
-    data[voice_off + 2] = 1;  // one group
-    // Group: one entry, transpose 0, center 60, mode 0.
-    data[voice_off + 16] = 0;
-    data[voice_off + 16 + 1] = 1;
-    data[voice_off + 16 + 2] = 0;
-    data[voice_off + 16 + 3] = 60;
-    data[voice_off + 16 + 4] = 0;
-    // Zone: key 0..127, vel 1..127, layer mask 0, param 0.
-    const uint32_t zone = voice_off + 16 + 12;
-    data[zone + 0] = 127;
-    data[zone + 1] = 0;
-    data[zone + 2] = 127;
-    data[zone + 3] = 1;
-    data[zone + 6] = 0;
-    put_le32(data, zone + 8, 0xFFFFFFFFu);
-    put_le32(data, zone + 12, 0);
+    put_le32(data, table2, voice0_off);
+    if (with_drum_voice) {
+        put_le32(data, table2 + 4, voice1_off);
+    }
+    auto write_voice = [&](uint32_t voice_off, bool drum) {
+        // Voice header: field1 (+1) marks a percussion/drum voice.
+        data[voice_off + 0] = 0;
+        data[voice_off + 1] = drum ? 1 : 0;
+        data[voice_off + 2] = 1;  // one group
+        // Group: one entry, transpose 0, center 60, mode 0.
+        data[voice_off + 16] = 0;
+        data[voice_off + 16 + 1] = 1;
+        data[voice_off + 16 + 2] = 0;
+        data[voice_off + 16 + 3] = 60;
+        data[voice_off + 16 + 4] = 0;
+        // Zone: key 0..127, vel 1..127, layer mask 0, param 0.
+        const uint32_t zone = voice_off + 16 + 12;
+        data[zone + 0] = 127;
+        data[zone + 1] = 0;
+        data[zone + 2] = 127;
+        data[zone + 3] = 1;
+        data[zone + 6] = 0;
+        put_le32(data, zone + 8, 0xFFFFFFFFu);
+        put_le32(data, zone + 12, 0);
+    };
+    write_voice(voice0_off, false);
+    if (with_drum_voice) {
+        write_voice(voice1_off, true);
+    }
 
     // Parameter record: sample 0 at +6, chain selector positive at +12.
     put_le32(data, table3, param_off);
@@ -180,6 +199,61 @@ TEST_CASE("SGP2 native engine renders selected sample and stops at end") {
     for (size_t i = 64 * 2; i < pcm.size(); ++i) {
         REQUIRE(pcm[i] == 0);
     }
+}
+
+TEST_CASE("SGP2 drum voices are selected by patch, not channel") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_metadata(true));
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(10000 + 1000 * f);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+
+    sxg::Sgp2Engine drum;
+    drum.configure(meta, wave, 44100, 32);
+    drum.control_change(15, 91, 0);
+    drum.control_change(15, 93, 0);
+    drum.control_change(15, 0, 127);   // Bank MSB 127
+    drum.control_change(15, 32, 0);    // Bank LSB 0
+    drum.program_change(15, 26);       // invalid kit PC -> fallback kit 0
+    REQUIRE(drum.note_on(15, 36, 100));
+    std::vector<int16_t> drum_pcm(128 * 2, 0);
+    drum.render_block(128, drum_pcm.data());
+
+    // Channel 0 bank 0/0 PC26 is melodic voice 0; at key 60 its root key
+    // matches, so its playback ratio is 1.0 like a drum voice at any key.
+    sxg::Sgp2Engine reference;
+    reference.configure(meta, wave, 44100, 32);
+    reference.control_change(0, 91, 0);
+    reference.control_change(0, 93, 0);
+    reference.program_change(0, 26);
+    REQUIRE(reference.note_on(0, 60, 100));
+    std::vector<int16_t> reference_pcm(128 * 2, 0);
+    reference.render_block(128, reference_pcm.data());
+
+    size_t drum_nonzero = 0;
+    size_t reference_nonzero = 0;
+    for (size_t i = 0; i < drum_pcm.size(); i += 2) {
+        if (drum_pcm[i] != 0) ++drum_nonzero;
+        if (reference_pcm[i] != 0) ++reference_nonzero;
+    }
+    REQUIRE(drum_nonzero > 0);
+    REQUIRE(drum_nonzero == reference_nonzero);
+    REQUIRE(drum_pcm == reference_pcm);
+
+    // The same bank-127 kit on channel 10 and channel 15 is identical.
+    sxg::Sgp2Engine channel10;
+    channel10.configure(meta, wave, 44100, 32);
+    channel10.control_change(9, 91, 0);
+    channel10.control_change(9, 93, 0);
+    channel10.control_change(9, 0, 127);
+    channel10.control_change(9, 32, 0);
+    channel10.program_change(9, 26);
+    REQUIRE(channel10.note_on(9, 36, 100));
+    std::vector<int16_t> channel10_pcm(128 * 2, 0);
+    channel10.render_block(128, channel10_pcm.data());
+    REQUIRE(channel10_pcm == drum_pcm);
 }
 
 TEST_CASE("SGP2 native engine handles sustain pedal and pitch bend") {
