@@ -286,6 +286,30 @@ channel-9 renders and confirmed with channel-9 NRPN variants:
   `rom/decrypted/sxgwave4.plain.bin` renders are byte-identical; and
   `sxg_native_play --offline` renders identically from `--meta`/`--wave` and
   from `config.ini` `meta_bank`/`wave_bank`.
+- **Drum distortion fix (2026-12-24):** standard-kit keys 40 (snare), 52
+  (china/crash), and 64 (conga) distorted because their internal sample ranges
+  live in big-layout section-5 descriptors, outside `meta.records`, so
+  `sample_ranges()` omitted them from unsigned `.UPCM` conversion. They were
+  therefore played as if signed, giving a near-full-scale DC offset and
+  clipping. `sample_ranges()` now unions big-layout internal drum ranges;
+  verified decoded bytes XOR 0x80 for key 40/52/64 ranges, dry renders have
+  zero DC offset and no clipping, and output/raw spectral ratios match the
+  descriptor pitch formula (key 52: 1.0206 vs expected 1.0204; key 64: 0.635
+  vs expected 0.630; key 40 noise-band ratio 0.630 vs expected 0.630).
+- **Residual 8-bit drum fix (2026-12-24):** keys 46 (open hihat) and 52
+  (crash) still distorted after range inclusion because the depth filter in
+  `sample_ranges(meta, 0, ...)` skipped 8-bit drum ranges during the stage-1
+  XOR pass (`decode_plain_from_stage1`). Depth 0 now means all sample regions.
+  Key 46 dropped from peak 9234/rms 1007 to peak 3618/rms 330 with zero clip,
+  and output/raw spectral ratios are 1.0262 vs expected 1.0263 (key 46) and
+  1.0206 vs expected 1.0204 (key 52); key 52 loop point/length
+  (`0x4ea36d1` / 26,250 samples) and 8-bit decoding are preserved.
+- **Big-layout ext drum voice fix (2026-12-24):** ext drum voices (e.g. 81
+  triangle, 83 jingle bells) selected sampled records by fixed key 64 instead
+  of the element's wave-slot byte `+0x0D`, picking the wrong record and
+  producing extreme pitch errors. Lookup now uses `element[13]`; spectral
+  rate ratios match the expected formulas (key 81: 0.9902 vs 0.9902; key 83:
+  0.5365 vs 0.5365) with no clipping.
 
 ## Fast MIDI scheduling and extended pitch-bend config (2026-12-24)
 

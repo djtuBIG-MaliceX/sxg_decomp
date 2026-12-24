@@ -4042,9 +4042,10 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                         continue;
                     }
                     // Ext drum voices track reference key 0x40 plus drum
-                    // coarse tune; element[13] supplies the wave-slot shift.
+                    // coarse tune for pitch; element[13] is the wave slot
+                    // used to pick the matching multi-sample record.
                     const SampleRecord* r =
-                        find_sample_record(*metadata_, e, 64);
+                        find_sample_record(*metadata_, e, e[13]);
                     if (r == nullptr) continue;
                     elements[static_cast<size_t>(element_count)] = e;
                     records[static_cast<size_t>(element_count)] = r;

@@ -84,6 +84,46 @@ std::vector<std::pair<size_t, size_t>> sample_ranges(const Metadata& meta,
             ranges.emplace_back(start, end);
         }
     }
+    // SXG-Create-NF big tables keep internal drum samples in section 5
+    // rather than the wavedata table. Their regions still need the same
+    // unsigned-to-signed UPCM conversion as melodic wave records.
+    if (meta.big_layout && meta.section_offsets[5] <= meta.bytes.size() &&
+        meta.section_sizes[5] <=
+            meta.bytes.size() - meta.section_offsets[5]) {
+        const size_t sec5 = meta.section_offsets[5];
+        const size_t sec5_size = meta.section_sizes[5];
+        for (size_t off = 0; off + 30 <= sec5_size; off += 30) {
+            const uint8_t* d = meta.bytes.data() + sec5 + off;
+            if (d[17] != 0xFF) {
+                continue;  // external drum voice
+            }
+            const uint32_t a = be24(d + 18);
+            const uint32_t b = be24(d + 21);
+            const uint32_t address = be32(d + 24);
+            const bool is_8bit = (address & 0x80000000u) != 0;
+            // bit_depth 0 means "all sample regions" for stage-1 transform;
+            // depth-filtered calls (8/16) select matching samples only.
+            if (bit_depth != 0 && (bit_depth == 8) != is_8bit) {
+                continue;
+            }
+            const int64_t scale = is_8bit ? 1 : 2;
+            const int64_t anchor = static_cast<int64_t>(address & 0x3FFFFFFFu);
+            const int64_t start_signed = anchor - scale * static_cast<int64_t>(a);
+            const int64_t end_signed = anchor + scale * static_cast<int64_t>(b);
+            if (start_signed < 0 || end_signed <= start_signed) {
+                continue;
+            }
+            const size_t start = static_cast<size_t>(start_signed);
+            if (start >= wave_size) {
+                continue;
+            }
+            const size_t end =
+                std::min(static_cast<size_t>(end_signed), wave_size);
+            if (end > start) {
+                ranges.emplace_back(start, end);
+            }
+        }
+    }
     return union_ranges(std::move(ranges));
 }
 

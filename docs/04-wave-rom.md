@@ -357,7 +357,18 @@ Compared with the classic S-YXG50 layout:
   format in the top two bits, an LE 16-bit ext-voice index at `+0x10`, and the
   root key at `+0x0A`;
 - `.UPCM` wave data is unencrypted unsigned U8/U16LE PCM and is converted to
-  the engine's signed-PCM/stage-1 representation at load time.
+  the engine's signed-PCM/stage-1 representation at load time. The conversion
+  must cover internal drum sample ranges from section 5 as well as section-16
+  wavedata records: big-layout kit keys such as snare (40), china/crash (52),
+  and conga (64) reference section-5 sample regions directly, and leaving them
+  unsigned produces a large DC offset and loud clipped distortion. The
+  unsigned-to-signed conversion and the stage-1 XOR pass both use the union
+  of section-16 records and section-5 drum ranges; depth `0` means every
+  sample region, so 8-bit drum ranges must not be skipped there (open hihat
+  key 46 and crash key 52 depend on this). Big-layout ext drum voices select
+  their sampled record using element byte `+0x0D` as the wave slot, not the
+  fixed reference key `0x40`; selecting by `0x40` picks the wrong sample and
+  shifts ext drum keys such as 81/83 far off pitch.
 
 `Metadata::parse` detects the big layout from the model magic or the
 wavedata-offset table size and keeps the MAP2 appendix's MSB 48/LSB row
