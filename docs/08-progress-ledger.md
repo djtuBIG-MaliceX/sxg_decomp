@@ -193,11 +193,34 @@ parity.
       (`sub_10012120`) are not separately wired, and sample-independent
       waveform correlation still reflects the pre-existing polarity/curve
       approximations.
+  - **Chorus effect parity (DONE, 2026-12-25):**
+    - Ported the reference SGP2.OLD SIMD chorus chain (`0x10094CB0`, entry 24
+      `sub_100468C0`) into `Sgp2Engine`: 64-sample block processing, dry
+      polarity inversion, CC93 send routing through `kSgp2SendAttenuation`
+      (`byte_100697D0[byte_10063460[cc]]` in
+      `native/sxg_sgp2_effect_tables.hpp`), send-trim ramp (0 -> -3.21875,
+      step -5/64 every 512 frames), stereo pre-filter `sub_100467B0`,
+      modulated 32768-sample single-ring delay with 4-sample LFO hold
+      (p58 0x420/0x4f0/0x500/0x600/0x690), activity gate, and smoothed return
+      mix `sub_100478A0` (p58 0x0e0/0x170 = 0.177734375). Chorus cross-send
+      p58 0x120/0x130 is zero for the default connection.
+    - Reference raw mix-buffer probe validated the kernel, pre-filter, gate,
+      send ramp, and return mix exactly: program 0 and program 84 post blocks
+      match within <4e-4 (float), including left-only combined ring writes.
+      Reference CC93=0/32/64/96/127 WAV probes show matching stereo side
+      energy; CC93=127 wet-difference RMS for program 0 is 506.9 vs 508.6
+      reference (-0.3%) and side RMS 374.6 vs 378.4 (-1.1%); spectral cosine
+      0.981. Program 84 early windows (0-0.3s) mid/side wet energy is within
+      ~0-8%, while post-release tail differences remain tied to the existing
+      amplitude-envelope release approximation.
+    - `sxg_sgp2_tests` 181 assertions/7 cases and `sxg_tests` 11 assertions/
+      1 case pass after the change.
   - Remaining gaps: exact `sub_10019CB0` part curve at extreme keys, LFO
-    waveform type 8 and alternate pitch EG setup, exact chorus/effect
-    algorithms, and reset mode details beyond channel-10 drum bank (`10018970`
-    tables). Detailed parity checks should use `sxg_vst_play --vst ...` as
-    oracle.
+    waveform type 8 and alternate pitch EG setup, exact reference reverb
+    algorithm/routing (current reverb is approximate), reset mode details
+    beyond channel-10 drum bank (`10018970` tables), and reference part
+    volume/pan/send attenuation-domain smoothing for non-default controllers.
+    Detailed parity checks should use `sxg_vst_play --vst ...` as oracle.
 
 ## Platform, worker, and device-selection update (2026-12-24)
 

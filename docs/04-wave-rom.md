@@ -503,9 +503,10 @@ the SGP2 amplitude EG (element+468..484 built from the parameter-tree sub
 block and the reference attack/decay/release rate tables in
 `native/sxg_sgp2_eg_tables.hpp`), exact setup level/pan curves, cubic sample
 interpolation, stored-region looping, byte-6 one-shot selection, sustain,
-pitch bend, RPN 0/0 pitch-bend sensitivity (CC6/CC38), CC7/10/11/74, a compact
-reverb approximation, and GM/GS/XG reset SysEx; CC94 is ignored because SGP2
-has no variation effect. SGP2 reset semantics were verified against the
+  pitch bend, RPN 0/0 pitch-bend sensitivity (CC6/CC38), CC7/10/11/74, the
+  reference chorus type-1 chain, a compact reverb approximation, and
+  GM/GS/XG reset SysEx; CC94 is ignored because SGP2 has no variation effect.
+  SGP2 reset semantics were verified against the
 reference: GM/XG resets select channel-10 drum bank MSB 127, while GM2/GS
 resets select bank MSB 120 (bank 120/0 program 0 is the GM2/GS drum bank).
 
@@ -558,6 +559,22 @@ Setup level/pan is now ported for the normal module (`sub_1000C110` /
 - Reference dry RMS now matches within ~0-7% for piano/84/415 at velocities
   64/100/127 with the calibrated global output scale; hi-hat left/right
   attenuation ratios (0.308/0.344/0.321) match the reference exactly.
+- CC93 chorus send uses the reference part attenuation table
+  (`native/sxg_sgp2_effect_tables.hpp`, `byte_100697D0[byte_10063460[cc]]`):
+  the send bus gain is `level_to_gain((level + pan + send_atten) << 12)`
+  where the dry bus uses offset 8 (`element+532`). The default SGP2.OLD SIMD
+  chorus (renderer vtable `0x10094CB0`, entry 24 `sub_100468C0`) is ported as
+  a 64-sample block chain: dry polarity inversion and ramped chorus send trim
+  (0 -> -3.21875 over 42 blocks of 512 frames), stereo pre-filter
+  `sub_100467B0` (p58 0x490..0x4e0), modulated 32768-float single-ring delay
+  with 4-sample LFO hold, activity gate, and smoothed return mix
+  `sub_100478A0` (0.177734375 return; p58 0x120/0x130 cross-send is zero for
+  the default connection). Reference dry output is polarity-inverted.
+  Reference raw-buffer validation reproduces program 0 and program 84 post
+  blocks with max float error < 4e-4; CC93=127 wet-difference RMS for program
+  0 is 506.9 vs 508.6 reference (-0.3%) and side RMS 374.6 vs 378.4 (-1.1%).
+  The compact reverb path remains approximate; exact reference reverb/effect
+  routing is the next effect gap.
 - Canonical wave-bank form: `native/sxg_wave_bank.hpp/.cpp` loads either
   S-YXG50/SXG-Create-NF or SGP2 wave inputs into plain signed PCM plus
   format-independent `SampleRegion` descriptors (root, coarse/fine, loop,

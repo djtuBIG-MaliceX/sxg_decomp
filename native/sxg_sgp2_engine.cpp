@@ -1,4 +1,5 @@
 #include "sxg_sgp2_engine.hpp"
+#include "sxg_sgp2_effect_tables.hpp"
 #include "sxg_sgp2_eg_tables.hpp"
 #include "sxg_sgp2_filter_tables.hpp"
 #include "sxg_sgp2_lfo_tables.hpp"
@@ -212,6 +213,7 @@ void Sgp2Engine::set_sample_rate(int rate_hz) {
         sample_rate_ = rate_hz;
         init_reverb();
         reset_reverb();
+        reset_chorus();
     }
 }
 
@@ -276,6 +278,7 @@ void Sgp2Engine::reset() {
     next_age_ = 1;
     tick_phase_ = 0;
     reset_reverb();
+    reset_chorus();
 }
 
 void Sgp2Engine::init_reverb() {
@@ -309,6 +312,22 @@ void Sgp2Engine::reset_reverb() {
     reverb_comb_lp_r_.fill(0.0f);
     reverb_ap_pos_l_.fill(0);
     reverb_ap_pos_r_.fill(0);
+}
+
+void Sgp2Engine::reset_chorus() {
+    chorus_ring_.fill(0.0f);
+    for (int ch = 0; ch < 2; ++ch) {
+        chorus_pf_x_[ch] = 0.0;
+        chorus_pf_y1_[ch] = 0.0;
+        chorus_pf_y2_[ch] = 0.0;
+    }
+    chorus_phase_ = 0;
+    chorus_write_ = 0;
+    chorus_return_gain_ = 0.0;
+    chorus_gate_latched_ = false;
+    chorus_mix_latched_ = false;
+    chorus_quiet_counter_ = 0;
+    effect_sample_pos_ = 0;
 }
 
 void Sgp2Engine::process_reverb(double in_l, double in_r,
@@ -348,6 +367,166 @@ void Sgp2Engine::process_reverb(double in_l, double in_r,
                              reverb_comb_lp_l_, reverb_ap_l_, reverb_ap_pos_l_);
     *out_r = process_channel(reverb_comb_r_, reverb_comb_pos_r_,
                              reverb_comb_lp_r_, reverb_ap_r_, reverb_ap_pos_r_);
+}
+
+void Sgp2Engine::process_chorus_chunk(double* dry_l, double* dry_r,
+                                      const double* send_l,
+                                      const double* send_r) {
+    // SGP2.OLD chorus type 1, SIMD renderer (vtable 0x10094CB0).
+    // The send trim starts at zero and ramps linearly every 512 frames to
+    // the steady-state p58 coefficient (-206/64) in the reference effect
+    // parameter smoothing path.
+    const int block_index = static_cast<int>(effect_sample_pos_ / 512u);
+    double send_coeff = 0.0;
+    if (block_index >= 42) {
+        send_coeff = -3.21875;
+    } else if (block_index > 0) {
+        send_coeff = -(5.0 / 64.0) * static_cast<double>(block_index);
+    }
+
+    // Pre-scale: dry polarity inversion and chorus send trim.
+    for (int i = 0; i < 64; ++i) {
+        dry_l[i] = -dry_l[i];
+        dry_r[i] = -dry_r[i];
+    }
+    double sl[64];
+    double sr[64];
+    for (int i = 0; i < 64; ++i) {
+        sl[i] = send_l[i] * send_coeff;
+        sr[i] = send_r[i] * send_coeff;
+    }
+
+    // Reference renderer gates on raw mix-buffer magnitude >= 1.0; one
+    // native unit corresponds to 1/8192 of a reference mix-buffer unit.
+    constexpr double kHotThreshold = 1.0 / 8192.0;
+    auto hot = [](const double* a, const double* b, double threshold) {
+        for (int i = 0; i < 64; ++i) {
+            if (std::fabs(a[i]) >= threshold ||
+                std::fabs(b[i]) >= threshold) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    if (!chorus_mix_latched_ && hot(sl, sr, kHotThreshold)) {
+        chorus_gate_latched_ = true;
+        chorus_quiet_counter_ = 0;
+    }
+    if (!chorus_gate_latched_) {
+        return;
+    }
+
+    // sub_100467B0: stereo second-order pre-filter applied in place to the
+    // chorus send blocks before the delay ring. Coefficients are p58
+    // offsets 0x490..0x4e0 for the default type-1 preset.
+    constexpr double kPfC490 = -1.3203125;
+    constexpr double kPfC4A0 = 1.4140625;
+    constexpr double kPfC4B0 = 0.931640625;
+    constexpr double kPfC4C0 = -0.546875;
+    constexpr double kPfC4D0 = 1.0;
+    constexpr double kPfC4E0 = 0.546875;
+    for (int i = 0; i < 64; ++i) {
+        double* channels[2] = {&sl[i], &sr[i]};
+        for (int ch = 0; ch < 2; ++ch) {
+            const double x = *channels[ch];
+            const double y1 =
+                x * kPfC4A0 + chorus_pf_x_[ch] * kPfC490 +
+                chorus_pf_y1_[ch] * kPfC4B0;
+            const double y2 =
+                y1 * kPfC4D0 + chorus_pf_y1_[ch] * kPfC4C0 +
+                chorus_pf_y2_[ch] * kPfC4E0;
+            chorus_pf_x_[ch] = x;
+            chorus_pf_y1_[ch] = y1;
+            chorus_pf_y2_[ch] = y2;
+            *channels[ch] = y2;
+        }
+    }
+
+    // sub_100468C0: modulated single-ring chorus. Reads use the previous
+    // ring sample with SIMD interpolation; both writes target the same
+    // ring slot for the default write offsets, so the combined L+R write
+    // overwrites the right-channel write.
+    constexpr uint32_t kPhaseInc = 0xc0;       // 0xc0 once per 4 samples
+    constexpr uint32_t kPhaseOffsetR = 0x400000;
+    constexpr uint32_t kLfoDepth = 432;        // renderer field 118/119
+    constexpr uint32_t kTapL = 32013;          // 32768 + 1 - 756
+    constexpr uint32_t kTapR = 32012;          // 32768 + 0 - 756
+    constexpr double kRingFb = 0.1484375;      // p58 0x4f0 / 0x420
+    constexpr double kRingInR = 1.0;           // p58 0x500
+    constexpr double kOutGain = 0.984375;      // p58 0x600 / 0x690
+    double out_l[64];
+    double out_r[64];
+    const uint32_t write0 = chorus_write_;
+
+    auto lfo = [=](uint32_t phase, uint32_t* offset, double* frac) {
+        const uint32_t top = phase >> 22;
+        const uint32_t tri = phase ^ (top == 0 ? 0u : 0x7fffffu);
+        const uint32_t product = tri * kLfoDepth;
+        *offset = product >> 22;
+        *frac = static_cast<double>(product & 0x3fffffu) *
+                (1.0 / 4194304.0);
+    };
+
+    for (int g = 0; g < 16; ++g) {
+        chorus_phase_ = (chorus_phase_ + kPhaseInc) & 0x7fffffu;
+        uint32_t off_l = 0;
+        uint32_t off_r = 0;
+        double frac_l = 0.0;
+        double frac_r = 0.0;
+        lfo(chorus_phase_, &off_l, &frac_l);
+        lfo((chorus_phase_ - kPhaseOffsetR) & 0x7fffffu,
+            &off_r, &frac_r);
+        const uint32_t w = (write0 + static_cast<uint32_t>(g * 4)) & 0x7fffu;
+        const uint32_t read_l = (kTapL - off_l + w) & 0x7fffu;
+        const uint32_t read_r = (kTapR - off_r + w) & 0x7fffu;
+        for (int k = 0; k < 4; ++k) {
+            const uint32_t il = (read_l + static_cast<uint32_t>(k)) & 0x7fffu;
+            const uint32_t ir = (read_r + static_cast<uint32_t>(k)) & 0x7fffu;
+            const double r0_l = chorus_ring_[il];
+            const double rp_l = chorus_ring_[(il - 1u) & 0x7fffu];
+            const double r0_r = chorus_ring_[ir];
+            const double rp_r = chorus_ring_[(ir - 1u) & 0x7fffu];
+            const double vl = r0_l + frac_l * (rp_l - r0_l);
+            const double vr = r0_r + frac_r * (rp_r - r0_r);
+            const int n = g * 4 + k;
+            chorus_ring_[(w + static_cast<uint32_t>(k)) & 0x7fffu] =
+                static_cast<float>(sl[n] + kRingInR * sr[n] + vl * kRingFb);
+            out_l[n] = vl * kOutGain;
+            out_r[n] = vr * kOutGain;
+        }
+    }
+    chorus_write_ = (write0 + 64u) & 0x7fffu;
+
+    const bool output_hot = hot(out_l, out_r, kHotThreshold);
+    bool do_mix = false;
+    if (output_hot) {
+        chorus_mix_latched_ = true;
+        chorus_quiet_counter_ = 0;
+        do_mix = true;
+    } else if (chorus_quiet_counter_ >= 512) {
+        chorus_mix_latched_ = false;
+    } else {
+        chorus_mix_latched_ = true;
+        ++chorus_quiet_counter_;
+        do_mix = true;
+    }
+
+    // sub_100478A0: smoothed return mix into the dry blocks.
+    if (do_mix) {
+        constexpr double kRetL = 0.177734375;  // p58 0x170
+        constexpr double kRetR = 0.177734375;  // p58 0x0e0
+        const double old_gain = chorus_return_gain_;
+        const double next_gain = std::min(
+            1.0, 0.3649865388870239 * old_gain + 0.6350134611129761);
+        chorus_return_gain_ = next_gain;
+        const double step = (next_gain - old_gain) * 0.015625;
+        for (int i = 0; i < 64; ++i) {
+            const double gain = old_gain + step * static_cast<double>(i);
+            dry_l[i] += gain * kRetL * out_l[i];
+            dry_r[i] += gain * kRetR * out_r[i];
+        }
+    }
 }
 
 void Sgp2Engine::apply_part_gains(int channel) {
@@ -1308,8 +1487,10 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     pan_left = std::clamp(pan_left, 0, 255);
     pan_right = std::clamp(pan_right, 0, 255);
     // layer 0 offset is element+532 (= 8 for the shipped setup).
-    voice->setup_gain_l = level_to_gain((level + 8 + pan_left) << 12);
-    voice->setup_gain_r = level_to_gain((level + 8 + pan_right) << 12);
+    voice->dry_level_l = level + 8 + pan_left;
+    voice->dry_level_r = level + 8 + pan_right;
+    voice->setup_gain_l = level_to_gain(voice->dry_level_l << 12);
+    voice->setup_gain_r = level_to_gain(voice->dry_level_r << 12);
 
     // Filter setup (sub_10011530 + sub_1000CF20/sub_100328E0:
     //   deep block +44..+63 = 20-byte filter stage descriptor
@@ -2221,7 +2402,14 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
         }
     };
 
-    for (int f = 0; f < frames; ++f) {
+    int rendered = 0;
+    while (rendered < frames) {
+        const int chunk_len = std::min(64, frames - rendered);
+        double chunk_dry_l[64] = {};
+        double chunk_dry_r[64] = {};
+        double chorus_in_l[64] = {};
+        double chorus_in_r[64] = {};
+        for (int f = 0; f < chunk_len; ++f) {
         double reverb_in_l = 0.0;
         double reverb_in_r = 0.0;
         if (tick_phase_ == 0) {
@@ -2349,6 +2537,24 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
             // level stays close to the reference while releasing tails exist.
             reverb_in_l += ll * send;
             reverb_in_r += rr * send;
+            // Reference CC93 send: the part attenuation table replaces the
+            // dry bus offset (element+532 = 8) with the send attenuation.
+            const int send_atten = sgp2::kSgp2SendAttenuation[
+                static_cast<size_t>(std::clamp(vp.chorus_send, 0, 127))];
+            if (voice.setup_gain_l > 0.0) {
+                const int send_level_l =
+                    voice.dry_level_l - 8 + send_atten;
+                const double send_gain_l =
+                    level_to_gain(send_level_l << 12);
+                chorus_in_l[f] += ll * (send_gain_l / voice.setup_gain_l);
+            }
+            if (voice.setup_gain_r > 0.0) {
+                const int send_level_r =
+                    voice.dry_level_r - 8 + send_atten;
+                const double send_gain_r =
+                    level_to_gain(send_level_r << 12);
+                chorus_in_r[f] += rr * (send_gain_r / voice.setup_gain_r);
+            }
             voice.position += voice.pitch_ratio;
         }
         double wet_l = 0.0;
@@ -2356,11 +2562,23 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
         process_reverb(reverb_in_l, reverb_in_r, &wet_l, &wet_r);
         left += wet_l * 0.10;
         right += wet_r * 0.10;
+        chunk_dry_l[f] = left;
+        chunk_dry_r[f] = right;
         tick_phase_ = (tick_phase_ + 1) & 63;
-        left = std::clamp(left, -1.0, 1.0);
-        right = std::clamp(right, -1.0, 1.0);
-        stereo_pcm[f * 2] = static_cast<int16_t>(std::lround(left * 32767.0));
-        stereo_pcm[f * 2 + 1] = static_cast<int16_t>(std::lround(right * 32767.0));
+        }
+        process_chorus_chunk(chunk_dry_l, chunk_dry_r,
+                             chorus_in_l, chorus_in_r);
+        for (int f = 0; f < chunk_len; ++f) {
+            const double left = std::clamp(chunk_dry_l[f], -1.0, 1.0);
+            const double right = std::clamp(chunk_dry_r[f], -1.0, 1.0);
+            const size_t out = static_cast<size_t>(rendered + f) * 2;
+            stereo_pcm[out] =
+                static_cast<int16_t>(std::lround(left * 32767.0));
+            stereo_pcm[out + 1] =
+                static_cast<int16_t>(std::lround(right * 32767.0));
+        }
+        rendered += chunk_len;
+        effect_sample_pos_ += 64;
     }
     return true;
 }

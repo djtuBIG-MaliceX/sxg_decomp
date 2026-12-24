@@ -201,6 +201,10 @@ private:
         double bend_range_cents = 200.0;
         double setup_gain_l = 0.0;
         double setup_gain_r = 0.0;
+        // Reference dry-bus Q12 attenuation levels (element+532 + pan).
+        // Chorus sends use the same level with the CC93 attenuation table.
+        int dry_level_l = 0;
+        int dry_level_r = 0;
         double pitch_ratio = 1.0;
         double filter_alpha = 1.0;
         double gain = 0.0;
@@ -229,6 +233,9 @@ private:
     void init_reverb();
     void reset_reverb();
     void process_reverb(double in_l, double in_r, double* out_l, double* out_r);
+    void reset_chorus();
+    void process_chorus_chunk(double* dry_l, double* dry_r,
+                              const double* send_l, const double* send_r);
 
     sgp2::Metadata metadata_{};
     bank::WaveBank wave_bank_;
@@ -254,6 +261,21 @@ private:
     std::array<std::vector<float>, 2> reverb_ap_r_{};
     std::array<size_t, 2> reverb_ap_pos_l_{};
     std::array<size_t, 2> reverb_ap_pos_r_{};
+
+    // Reference SGP2 chorus type-1 chain (renderer vtable 0x10094CB0):
+    // pre-filter (sub_100467B0), modulated delay ring (sub_100468C0), and
+    // return mix (sub_100478A0).
+    std::array<float, 32768> chorus_ring_{};
+    double chorus_pf_x_[2] = {0.0, 0.0};
+    double chorus_pf_y1_[2] = {0.0, 0.0};
+    double chorus_pf_y2_[2] = {0.0, 0.0};
+    uint32_t chorus_phase_ = 0;
+    uint32_t chorus_write_ = 0;
+    double chorus_return_gain_ = 0.0;
+    bool chorus_gate_latched_ = false;
+    bool chorus_mix_latched_ = false;
+    int chorus_quiet_counter_ = 0;
+    uint64_t effect_sample_pos_ = 0;
 };
 
 }  // namespace sxg
