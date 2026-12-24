@@ -81,8 +81,16 @@ private:
         int data_entry_msb = 0;      // CC6 latch for active RPN
         int data_entry_lsb = 0;      // CC38 latch for active RPN
         int modulation = 0;
-        int filter_cutoff = 127;
-        int filter_resonance = 0;
+        // Part modulation curve values used by the SGP2 LFO setup
+        // (partCtx+5140 curve types 3/4/5). CC1 drives curve 3 (pitch).
+        int mod_curve3 = 0;
+        int mod_curve4 = 0;
+        int mod_curve5 = 0;
+        int vibrato_rate = 64;      // CC76, default 64
+        int vibrato_depth = 0;      // CC77
+        int vibrato_delay = 0;      // CC78
+        int filter_cutoff = 64;     // CC74, center 64
+        int filter_resonance = 64;  // CC71, center 64
         int reverb_send = 40;
         int chorus_send = 0;
         bool sustain = false;
@@ -127,21 +135,68 @@ private:
         int eg_special_state = 7;
         int eg_decay1_index = 0;
         int eg_decay2_index = 0;
+        bool eg_attack_slope_flag = true;
+        bool eg_release_high = false;
+        bool eg_release_slope_flag = false;
+        double eg_attack_slope = 0.0;
+        double eg_attack_intercept = 1.0;
         double eg_gain_prev = 1.0;
         double eg_gain_curr = 1.0;
-        double filter_state = 0.0;
-        double filter_cutoff_hz = 0.0;
+        // Reference filter (sub_10033040 / sub_100331a0 / sub_10033200).
         bool filter_active = false;
-        double bq_x1 = 0.0;
-        double bq_x2 = 0.0;
-        double bq_y1 = 0.0;
-        double bq_y2 = 0.0;
-        double bq_b0 = 1.0;
-        double bq_b1 = 0.0;
-        double bq_b2 = 0.0;
-        double bq_a1 = 0.0;
-        double bq_a2 = 0.0;
-        double lfo_phase = 0.0;
+        bool filter_key_follow = false;   // element+328
+        bool filter_vel_follow = false;   // element+329
+        double filter_cutoff_hz = 0.0;    // setup element+316
+        int filter_eg_state = 7;          // voice+500
+        int filter_eg_level = 0;          // voice+504 (fixed cutoff modulation)
+        int filter_eg_target[4] = {};     // voice+528/+532/+536/+540
+        int filter_eg_rate[4] = {};       // voice+508/+512/+516/+524
+        int filter_start_counter = 0;     // voice+96
+        int filter_start_target = 0;      // voice+100
+        bool filter_gate = true;          // voice+104
+        int filter_delay_counter = 0;     // voice+544
+        int filter_delay_target = 0;      // voice+548
+        int filter_current_cutoff = 0;    // filter+36 fixed
+        int filter_target_cutoff = 0;     // filter+44 fixed
+        int filter_smooth_rate = 0;       // filter+40 (rtable[element+318])
+        int filter_cap = 0;               // filter+60
+        double filter_q = 1.0;            // filter+88 damping
+        double svf_state1 = 0.0;          // filter+0x6c
+        double svf_state2 = 0.0;          // filter+0x70
+        double svf_f_cur = 0.0;           // filter+0x5c/+0x60
+        double svf_f_start = 0.0;         // old target (filter+0x5c)
+        double svf_f_target = 0.0;        // new target (filter+0x64)
+        double svf_f_step = 0.0;          // (target-start)/64
+        double svf_damping = 1.0;         // clamped damping for block
+        // Reference SGP2 LFO object (voice+116) and pitch modulation output.
+        bool lfo_available = false;
+        int lfo_wave_type = 6;
+        int lfo_leaf0 = 70;
+        uint32_t lfo_phase = 0;
+        uint32_t lfo_phase_inc = 0;
+        int lfo_base_period = 509;
+        uint32_t lfo_phase_off[3] = {0, 0, 0};
+        bool lfo_depth_fade[3] = {false, false, false};
+        int lfo_depth_fixed[3] = {0, 0, 0};
+        int lfo_max_fixed[3] = {0, 0, 0};
+        double lfo_slope[3] = {0.0, 0.0, 0.0};
+        double lfo_bias[3] = {0.0, 0.0, 0.0};
+        int lfo_pitch_output = 0;
+        int lfo_amp_output = 0;
+        int lfo_filter_sub = 0;
+        int lfo_filter_add = 0;
+        bool lfo_output3_enabled = false;
+        int lfo_delay_state = 2;
+        int lfo_delay_counter = 0;
+        int lfo_delay_target = 0;
+        int lfo_fade_target = 0;
+        bool pitch_eg_available = false;
+        int pitch_eg_state = 0;
+        int pitch_eg_level = 0;
+        int pitch_eg_target[4] = {0, 0, 0, 0};
+        int pitch_eg_step[4] = {0, 0, 0, 0};
+        int pitch_eg_delay_counter = 0;
+        int pitch_eg_delay_target = 0;
         double base_ratio = 1.0;
         double bend_range_cents = 200.0;
         double setup_gain_l = 0.0;
@@ -162,6 +217,10 @@ private:
     void apply_part_gains(int channel);
     void apply_registered_parameter(int channel);
     void update_voice_pitch(Voice& voice, double bend_semitones);
+    void update_lfo_tick(Voice& voice);
+    void update_pitch_eg_tick(Voice& voice);
+    void update_filter_tick(Voice& voice);
+    void recompute_filter_coefficient(Voice& voice);
     void release_voice(Voice& voice);
     Voice* allocate_voice();
     bool start_zone_voice(int channel, int note, int velocity,

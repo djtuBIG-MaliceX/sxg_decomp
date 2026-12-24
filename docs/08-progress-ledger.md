@@ -153,11 +153,51 @@ parity.
     (piano 18276, 84a 12881, 84b 13350, 415a 16003, 415b 14500 Hz). The engine
     now applies a fixed-Q Butterworth biquad low-pass with CC74 brightness
     scaling; reference dry RMS stays within ~0-6% after this change.
-  - Remaining gaps: exact filter resonance/filter EG
-    (`sub_10033040`/`sub_10033200`), exact `sub_10019CB0` part curve at extreme
-    keys, LFO/PM modules, exact chorus/effect algorithms, and reset mode
-    details beyond channel-10 drum bank (`10018970` tables). Detailed parity
-    checks should use `sxg_vst_play --vst ...` as oracle.
+  - **Descriptor filter, envelope timing, LFO and pitch EG update (DONE,
+    2026-12-24):**
+    - Replaced the fixed-Q biquad with the reference Chamberlin SVF
+      (`sub_10033040`/`sub_10033200`), including the reference fixed-point
+      coefficient conversion, `word_10093198` cutoff cap, state output
+      semantics, and descriptor/CC71-derived damping. CC74 is a linear
+      +-4800 cutoff offset centered at 64 (127 uses the +4800 endpoint); CC71
+      applies the `sub_10012180` resonance curve (negative offset subtracts,
+      positive offset imposes a 16+offset floor). Reference band-energy checks
+      for piano/84 at CC74 0/64/127 and CC71 0/64/127 now track the reference
+      (previously CC74 over-attenuated and CC71 had no effect).
+    - Ported filter EG common-header setup (deep+4/5/6 rates, +10 initial and
+      +12/+14/+16 hold targets, +24 velocity curve, +33 scale), filter EG
+      state machine, and standard zero release rate/target (+362/+372); fixed
+      the amplitude EG off-by-one target mapping and added the reference
+      linear-gain slope/intercept attack/release behavior and state timing.
+    - Ported LFO leaf descriptor setup, `sub_10035aa0` phase increment, phase/
+      period tables, waveform types 5/6, pitch/amp/filter output scaling, and
+      CC76/77/78 vibrato rate/depth/delay (`kSgp2VibratoRatePeriod`,
+      `kSgp2VibratoDelay`). Removed a leftover per-sample LFO accumulator that
+      corrupted the new 20-bit phase accumulator. Reference vibrato sweeps and
+      CC78 delay onsets match (e.g. CC77 96/127 span 247-276 / 235-291 Hz;
+      CC78 80/88/96/104 onset 0.28/0.44/0.68/1.10 s).
+    - Ported pitch EG setup and runtime (`sub_10015290`/`10034310..10034560`/
+      `100349b0`/`10034b00..10034d30`) from the base block: target levels,
+      rate offsets, delay, key/velocity scaling, shared filter-rate table
+      (`kSgp2FilterRate`), immediate transition for zero delay, and gate-gated
+      segment transitions. Reference pitch_a/pitch_d onset traces and the
+      voice element+268..298 probe values now match.
+    - Added `native/sxg_sgp2_filter_tables.hpp`,
+      `native/sxg_sgp2_lfo_tables.hpp`, and
+      `native/sxg_sgp2_pitch_tables.hpp` with the extracted reference tables.
+    - Verified `sxg_sgp2_tests` (181 assertions/7 cases) and `sxg_tests`
+      (11 assertions/1 case) pass; reference `sxg_vst_play` restored and
+      rebuilt clean. Remaining minor gaps: LFO wave type 8 uses the triangle
+      fallback (only two drum/SFX-layer descriptors in the shipped bank),
+      pitch EG alternate setup mode (`sub_10015c40`) and part curve12
+      (`sub_10012120`) are not separately wired, and sample-independent
+      waveform correlation still reflects the pre-existing polarity/curve
+      approximations.
+  - Remaining gaps: exact `sub_10019CB0` part curve at extreme keys, LFO
+    waveform type 8 and alternate pitch EG setup, exact chorus/effect
+    algorithms, and reset mode details beyond channel-10 drum bank (`10018970`
+    tables). Detailed parity checks should use `sxg_vst_play --vst ...` as
+    oracle.
 
 ## Platform, worker, and device-selection update (2026-12-24)
 

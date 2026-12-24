@@ -579,15 +579,53 @@ C5 (523 Hz) in both engines, and RPN 0/2 MSB 76 gave 523 Hz, MSB 100 gave
 flag is wired into `Sgp2Engine` from `sxg_native_play`, `PluginInstance`, and
 `sxg_native_tool`.
 
-Filter setup now ports the normal low-pass cutoff (`sub_10011530` /
+Filter setup ports the normal low-pass cutoff (`sub_10011530` /
 `sub_10011A90` / `sub_10011AE0` / `sub_10011B20`): deep block `+44` holds one
 20-byte descriptor per stage; bytes 2/3 are the base cutoff (clamped
-9600..19200), descriptor bytes 10/11 and 12/13 are key/velocity curve indices
-from section 5, and descriptor byte 18 holds the coarse/fine modulation
-scales. Verified cutoffs match the reference element+316 dumps within 1 Hz for
-piano, 84, and 415 (18276/12881/13350/16003/14500 Hz). The backend applies a
-fixed-Q Butterworth biquad low-pass with CC74 brightness scaling; exact
-resonance/filter EG (`sub_10033040`/`sub_10033200`) remains open.
+4800..19200 after modulation), descriptor bytes 10/11 and 12/13 are
+key/velocity curve indices from section 5, and descriptor byte 18 holds the
+coarse/fine modulation scales. Verified cutoffs match the reference
+element+316 dumps within 1 Hz for piano, 84, and 415
+(18276/12881/13350/16003/14500 Hz). CC74 adds a linear +-4800 cutoff offset
+centered at 64 (reference probes: 0/64/96/127 -> -4800/0/+2400/+4800; value
+127 uses the full endpoint); CC71 (part byte 27) applies `sub_10012180`:
+negative curve offsets subtract 124*curve/64, positive offsets impose a
+resonance floor of 16+124*curve/64. Descriptor byte 1 is clamped 16..140,
+plus the velocity curve, and converted to the reference damping value v16.
+
+The filter kernel is the reference Chamberlin SVF (`sub_10033040`/
+`sub_10033200`): coefficient conversion `(256+frac)/2^(24-exp)`, cutoff cap
+from `word_10093198`, output is old `state2`, and damping comes from the
+descriptor/CC71 resonance chain. Filter EG setup consumes the 44-byte common
+header at the deep-block base: bytes 4/5/6 are rate indices into the runtime
+filter rate table (`kSgp2FilterRate`), offsets 10/12/14/16 are initial and
+three hold targets, offset 24 is the velocity level curve, and byte 33 holds
+the coarse scale nibble. The 30 ms note-start gate (`voice+104`) and state
+machine (`sub_10032a80`/`sub_10032d60`) are ported; standard setup leaves the
+release rate/target fields (element+362/+372) zero, so release uses rate-table
+index 0 and a zero fixed cutoff target.
+
+The amplitude EG (`sub_100307f0`/`10030980`/`10030a70`/`10030c20`/
+`10030cb0`/`10030d40`/`10030ee0`/`100310a0`/`10031160`) is also ported with
+the reference delay/attack/decay/sustain/release state machine, linear-gain
+slope/intercept correction in attack and high-index release states, and the
+30 ms start gate.
+
+The LFO module consumes the parameter-tree leaf block as element+380: low
+nibble selects the waveform via `kSgp2LfoWaveMap`, byte 1 indexes the period
+table (`kSgp2LfoPeriod`), byte 2 the initial phase table, byte 3 amplitude
+depth, bytes 6/7 filter depth, bytes 8/9 fade flags, bytes 10/11 delay/fade,
+and byte 15 output slope signs. The phase increment function `sub_10035aa0`
+and output conversion (pitch fixed units = cents*4096/75, amp Q12, filter
+cutoff add/sub) are ported. CC76 (rate), CC77 (depth 0..127 centered at 64;
+`depth_word = (value-64)*400/63`), and CC78 (delay via `word_10064308`) match
+reference vibrato rate/depth/delay measurements; delay/fade use `sub_10035970`
+with the shared 30 ms gate. Pitch EG setup (base block words +8/+10/+12/+14
+targets, bytes +4..+7 rate offsets, word +2 delay, key/velocity curve bytes
++23/+24, section-5 level scale) and runtime state machine
+(`sub_10034310..10034560`, `sub_100349b0`, `sub_10034b00..10034d30`) are
+ported, including immediate transition when delay is zero and gate-gated
+segment transitions.
 
 All SGP2 wave samples are mono mode3; no interleaved stereo flag exists in the
 records or readers. Stereo imaging comes from layered zone entries with

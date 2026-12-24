@@ -1,5 +1,8 @@
 #include "sxg_sgp2_engine.hpp"
 #include "sxg_sgp2_eg_tables.hpp"
+#include "sxg_sgp2_filter_tables.hpp"
+#include "sxg_sgp2_lfo_tables.hpp"
+#include "sxg_sgp2_pitch_tables.hpp"
 #include "sxg_sgp2_setup_tables.hpp"
 
 #include <algorithm>
@@ -8,10 +11,95 @@
 namespace sxg {
 namespace {
 
+int clamp_int(int v, int lo, int hi);
+
 constexpr double kPi = 3.14159265358979323846;
 // Global scaling for the reference level-to-gain lookup, calibrated against
 // the SGP2 reference renderer.
 constexpr double kSgp2SetupGainScale = 4.85;
+
+// Mirror sub_10035AA0: period index -> phase increment per 64-sample tick.
+uint32_t sgp2_lfo_phase_increment(int period, double sample_rate) {
+    int code = 0;
+    double v3 = 0.0;
+    if (period <= 0) {
+        code = 0;
+    } else if (period <= 534) {
+        const uint64_t value =
+            (2042448811ull * ((static_cast<uint64_t>(period) << 19) +
+                              2205000ull)) >> 32;
+        code = static_cast<int>(value >> 21);
+        code = clamp_int(code, 1, 63);
+    } else if (period <= 1072) {
+        int v = ((period << 19) + 2205000) / 4410000 - 64;
+        code = clamp_int(v, 0, 63) | 0x40;
+    } else if (period <= 2145) {
+        int v = ((period << 18) + 2205000) / 4410000 - 64;
+        code = clamp_int(v, 0, 63) | 0x80;
+    } else if (period <= 4290) {
+        int v = ((period << 17) + 2205000) / 4410000 - 64;
+        code = clamp_int(v, 0, 63) | 0xC0;
+    } else if (period <= 8546) {
+        int v = ((period << 15) + 2205000) / 4410000 - 32;
+        code = clamp_int(v, 0, 31) | 0x60;
+    } else if (period <= 17092) {
+        int v = ((period << 14) + 2205000) / 4410000 - 32;
+        code = clamp_int(v, 0, 31) | 0x80;
+    } else if (period <= 34184) {
+        int v = ((period << 13) + 2205000) / 4410000 - 32;
+        code = clamp_int(v, 0, 31) | 0xA0;
+    } else if (period <= 68368) {
+        int v = ((period << 12) + 2205000) / 4410000 - 32;
+        code = clamp_int(v, 0, 31) | 0xC0;
+    } else if (period < 136736) {
+        int v = static_cast<int>(
+            (220872704LL * period) / 4410000 - 32);
+        code = clamp_int(v, 0, 31) | 0xE0;
+    } else {
+        code = 255;
+    }
+    if (period > 4290) {
+        const int low = code & 0x1F;
+        const int high = code >> 5;
+        if (high != 0) {
+            v3 = static_cast<double>(low) /
+                     static_cast<double>(1 << (6 - high)) +
+                 static_cast<double>((1 << high) >> 1);
+        } else {
+            v3 = static_cast<double>(low) * 0.03125;
+        }
+    } else {
+        const int group = code >> 6;
+        const int low = code & 0x3F;
+        const int div_shift = 7 - ((1 << group) >> 2);
+        v3 = static_cast<double>(low) /
+                 static_cast<double>(1 << div_shift) +
+             static_cast<double>((1 << group) >> 1) * 0.5;
+    }
+    const double rate = sample_rate > 1.0 ? sample_rate : 44100.0;
+    const double result =
+        v3 * 10.766602 / rate * 67108864.0;
+    return static_cast<uint32_t>(static_cast<int64_t>(result)) & 0xFFFFFu;
+}
+
+// Convert the reference fixed-point cutoff used by the filter module
+// (sub_100333a0) into the Chamberlin SVF coefficient.
+double sgp2_filter_coefficient(int fixed_cutoff) {
+    fixed_cutoff = std::clamp(fixed_cutoff, 0x80000, 0x100000);
+    const int shifted = fixed_cutoff >> 8;
+    const int frac = shifted & 0xFF;
+    const int exp = shifted >> 8;
+    const int shift = 24 - exp;
+    if (shift <= 0) {
+        return 1.0;
+    }
+    if (shift > 30) {
+        return 0.0;
+    }
+    const double value =
+        static_cast<double>(256 + frac) / static_cast<double>(1 << shift);
+    return value > 1.0 ? 1.0 : value;
+}
 
 double clamp01(double v) {
     return v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
@@ -55,6 +143,22 @@ double level_to_gain(int level) {
         return static_cast<double>(mantissa) / denom;
     }
     return 0.0;
+}
+
+// Mirrors sub_10031AB0: convert a linear gain back to the Q12 attenuation
+// level used by the amplitude envelope state machine.
+int gain_to_level(double gain) {
+    int64_t value = static_cast<int64_t>(gain * 131071.0);
+    if (value <= 0) {
+        return 0xFFFFF;
+    }
+    int shift = 0;
+    while ((value & 0x10000) == 0) {
+        value = static_cast<int64_t>(static_cast<uint32_t>(value) << 1);
+        ++shift;
+    }
+    return (shift << 16) |
+           static_cast<int>(static_cast<uint16_t>(~value));
 }
 
 // Mirrors sub_100319D0: move toward target, returning true on arrival.
@@ -147,8 +251,14 @@ void Sgp2Engine::reset_controllers(int channel) {
     p.pan = 64;
     p.bend = 8192;
     p.modulation = 0;
-    p.filter_cutoff = 127;
-    p.filter_resonance = 0;
+    p.mod_curve3 = 0;
+    p.mod_curve4 = 0;
+    p.mod_curve5 = 0;
+    p.vibrato_rate = 64;
+    p.vibrato_depth = 0;
+    p.vibrato_delay = 0;
+    p.filter_cutoff = 64;
+    p.filter_resonance = 64;
     p.reverb_send = 40;
     p.chorus_send = 0;
     p.sustain = false;
@@ -268,27 +378,11 @@ void Sgp2Engine::apply_part_gains(int channel) {
         voice.gain = kSgp2SetupGainScale * volume * expression;
         voice.pan_l = voice.setup_gain_l * part_pan_l;
         voice.pan_r = voice.setup_gain_r * part_pan_r;
-        // Setup filter descriptor cutoff with CC74 brightness scaling.
+        // Filter setup cutoff (element+316) already includes the part CC74
+        // offset applied in start_zone_voice.
         if (voice.filter_active) {
-            double cutoff_hz = voice.filter_cutoff_hz;
-            if (p.filter_cutoff < 127) {
-                cutoff_hz *= std::pow(
-                    2.0, static_cast<double>(p.filter_cutoff - 127) * 7.0 / 127.0);
-            }
-            const double clamped = std::clamp(
-                cutoff_hz, 20.0, static_cast<double>(sample_rate_) * 0.45);
-            const double w0 =
-                2.0 * kPi * clamped / static_cast<double>(sample_rate_);
-            const double cosw = std::cos(w0);
-            const double sinw = std::sin(w0);
-            const double q = 0.7071067811865476;
-            const double alpha = sinw / (2.0 * q);
-            const double a0 = 1.0 + alpha;
-            voice.bq_b0 = (1.0 - cosw) * 0.5 / a0;
-            voice.bq_b1 = (1.0 - cosw) / a0;
-            voice.bq_b2 = voice.bq_b0;
-            voice.bq_a1 = -2.0 * cosw / a0;
-            voice.bq_a2 = (1.0 - alpha) / a0;
+            voice.filter_target_cutoff = static_cast<int>(
+                voice.filter_cutoff_hz * 4096.0 / 75.0);
         }
     }
 }
@@ -299,14 +393,433 @@ void Sgp2Engine::update_voice_pitch(Voice& voice, double bend_semitones) {
         const Part& p = parts_[static_cast<size_t>(voice.channel)];
         semitones += static_cast<double>(p.coarse_tune_semitones) +
                      static_cast<double>(p.fine_tune_cents) / 100.0;
-        if (p.modulation > 0) {
-            const double depth = static_cast<double>(p.modulation) / 127.0 * 0.5;
-            semitones += std::sin(voice.lfo_phase) * depth;
+        if (voice.lfo_available) {
+            // LFO output 0 (voice+284) is in the same fixed pitch units as
+            // element+268: cents = fixed * 75 / 4096.
+            const double lfo_cents =
+                static_cast<double>(voice.lfo_pitch_output) * 75.0 / 4096.0;
+            semitones += lfo_cents / 100.0;
         }
+    }
+    if (voice.pitch_eg_available) {
+        const double pe_cents =
+            static_cast<double>(voice.pitch_eg_level) * 75.0 / 4096.0;
+        semitones += pe_cents / 100.0;
     }
     voice.pitch_ratio = voice.base_ratio *
         std::pow(2.0, semitones / 12.0) *
         (static_cast<double>(sample_rate_) / 44100.0);
+}
+
+void Sgp2Engine::recompute_filter_coefficient(Voice& voice) {
+    if (!voice.filter_active) {
+        return;
+    }
+    voice.svf_f_start = voice.svf_f_target;
+    int fixed = voice.filter_current_cutoff;
+    if (voice.filter_key_follow) {
+        fixed += voice.filter_eg_level;
+    }
+    fixed = std::clamp(fixed, 0x80000, 0x100000);
+    if (voice.filter_vel_follow) {
+        fixed += voice.lfo_filter_add;
+        fixed = std::clamp(fixed, 0x80000, 0x100000);
+    }
+    if (fixed > voice.filter_cap) {
+        fixed = voice.filter_cap;
+    }
+    if (voice.filter_vel_follow) {
+        fixed -= voice.lfo_filter_sub;
+    }
+    voice.svf_f_target = sgp2_filter_coefficient(fixed);
+}
+
+void Sgp2Engine::update_lfo_tick(Voice& voice) {
+    if (!voice.lfo_available) {
+        return;
+    }
+    auto wave = [&](int index) -> double {
+        const uint32_t p =
+            (voice.lfo_phase + voice.lfo_phase_off[index]) & 0xFFFFFu;
+        if (voice.lfo_wave_type == 5) {
+            // sub_100362b0 / sub_10036390 sawtooth family.
+            const int s = static_cast<int>(p) - 0x80000;
+            return static_cast<double>(s) * voice.lfo_slope[index] +
+                   voice.lfo_bias[index];
+        }
+        // sub_10036400 / sub_100364e0 triangle family (type 6; type 8
+        // fallback uses the same phase folding).
+        uint32_t q = p;
+        if (q & 0x80000u) {
+            q ^= 0xFFFFFu;
+        }
+        const int s = static_cast<int>(q) - 0x40000;
+        return static_cast<double>(s) * voice.lfo_slope[index] +
+               voice.lfo_bias[index];
+    };
+
+    const Part& p = parts_[static_cast<size_t>(voice.channel)];
+    {
+        int effective_period = voice.lfo_base_period;
+        const int rate = clamp_int(p.vibrato_rate, 0, 127);
+        if (rate != 64) {
+            const int mapped = sgp2::kSgp2VibratoRatePeriod[rate];
+            if (rate < 64) {
+                effective_period = std::min(mapped, effective_period);
+            } else {
+                effective_period = std::max(mapped, effective_period);
+            }
+        }
+        voice.lfo_phase_inc =
+            sgp2_lfo_phase_increment(effective_period, sample_rate_);
+    }
+    double fade = 1.0;
+    if (voice.lfo_delay_state == 0) {
+        if (voice.lfo_delay_counter < voice.lfo_delay_target) {
+            voice.lfo_delay_counter += 64;
+            if (voice.lfo_delay_counter > voice.lfo_delay_target) {
+                voice.lfo_delay_counter = voice.lfo_delay_target;
+            }
+        }
+        if (voice.lfo_delay_counter >= voice.lfo_delay_target &&
+            !voice.filter_gate) {
+            voice.lfo_delay_state = voice.lfo_fade_target > 0 ? 1 : 2;
+            voice.lfo_delay_counter = 0;
+        }
+        fade = 0.0;
+    } else if (voice.lfo_delay_state == 1) {
+        if (voice.lfo_delay_counter < voice.lfo_delay_target) {
+            voice.lfo_delay_counter += 64;
+            if (voice.lfo_delay_counter > voice.lfo_delay_target) {
+                voice.lfo_delay_counter = voice.lfo_delay_target;
+            }
+        }
+        if (voice.lfo_delay_counter >= voice.lfo_delay_target &&
+            !voice.filter_gate) {
+            voice.lfo_delay_state = 2;
+            fade = 1.0;
+        } else if (voice.lfo_fade_target > 0) {
+            fade = static_cast<double>(voice.lfo_delay_counter) /
+                   static_cast<double>(voice.lfo_fade_target);
+            fade = clamp01(fade);
+        } else {
+            fade = 1.0;
+        }
+    }
+    const int leaf0 = voice.lfo_leaf0;
+    const int sensitivity = leaf0 >= 64 ? 96 : (leaf0 * 96 + 35) / 70;
+    const int curve3 =
+        clamp_int((p.mod_curve3 * sensitivity) / 127, 0, 1280);
+    const int offset0 = static_cast<int>(
+        (static_cast<int64_t>(curve3) * 4096) / 75);
+    const int curve5 = clamp_int((p.mod_curve5 * 64) / 127, 0, 64);
+    const int offset1 = curve5 << 12;
+    const int curve4 = clamp_int((p.mod_curve4 * 4800) / 127, 0, 4800);
+    const int offset2 = static_cast<int>(
+        (static_cast<int64_t>(curve4) * 4096) / 75);
+    int vibrato_depth_word = 0;
+    if (p.vibrato_depth > 64) {
+        vibrato_depth_word =
+            ((p.vibrato_depth - 64) * 400 + 31) / 63;
+    }
+    const int depth_a_fixed = static_cast<int>(
+        (static_cast<int64_t>(vibrato_depth_word) * 4096) / 75);
+
+    const double depth_a =
+        voice.lfo_depth_fade[0] ? fade * depth_a_fixed : depth_a_fixed;
+    const double depth_b = voice.lfo_depth_fade[1]
+        ? fade * voice.lfo_depth_fixed[1]
+        : voice.lfo_depth_fixed[1];
+    const double depth_c = voice.lfo_depth_fade[2]
+        ? fade * voice.lfo_depth_fixed[2]
+        : voice.lfo_depth_fixed[2];
+    int v13 = static_cast<int>(depth_a) + offset0;
+    int v5 = static_cast<int>(depth_b) + offset1;
+    int v14 = static_cast<int>(depth_c) + offset2;
+    v13 = clamp_int(v13, 0, voice.lfo_max_fixed[0]);
+    v5 = clamp_int(v5, 0, voice.lfo_max_fixed[1]);
+    v14 = clamp_int(v14, 0, voice.lfo_max_fixed[2]);
+
+    const double w0 = wave(0);
+    const double w1 = wave(1);
+    const double w2 = wave(2);
+    voice.lfo_pitch_output = static_cast<int>(v13 * w0);
+    voice.lfo_amp_output = static_cast<int>(v5 * w1);
+    voice.lfo_filter_sub = static_cast<int>(v14 * w2);
+    voice.lfo_filter_add = voice.lfo_output3_enabled
+        ? static_cast<int>(v14 * 0.5)
+        : 0;
+    voice.lfo_phase =
+        (voice.lfo_phase + voice.lfo_phase_inc) & 0xFFFFFu;
+}
+
+void Sgp2Engine::update_pitch_eg_tick(Voice& voice) {
+    if (!voice.pitch_eg_available) {
+        return;
+    }
+    auto transition = [&]() {
+        switch (voice.pitch_eg_state) {
+            case 0:
+            case 2:
+                if (voice.pitch_eg_level != voice.pitch_eg_target[0]) {
+                    voice.pitch_eg_state = 1;
+                } else if (voice.pitch_eg_level != voice.pitch_eg_target[1]) {
+                    voice.pitch_eg_state = 3;
+                } else if (voice.pitch_eg_level != voice.pitch_eg_target[2]) {
+                    voice.pitch_eg_state = 5;
+                } else {
+                    voice.pitch_eg_state = 7;
+                }
+                break;
+            case 1:
+                if (voice.pitch_eg_level != voice.pitch_eg_target[1]) {
+                    voice.pitch_eg_state = 3;
+                } else if (voice.pitch_eg_level != voice.pitch_eg_target[2]) {
+                    voice.pitch_eg_state = 5;
+                } else {
+                    voice.pitch_eg_state = 7;
+                }
+                break;
+            case 3:
+            case 4:
+                if (voice.pitch_eg_level != voice.pitch_eg_target[2]) {
+                    voice.pitch_eg_state = 5;
+                } else {
+                    voice.pitch_eg_state = 7;
+                }
+                break;
+            case 5:
+            case 6:
+                voice.pitch_eg_state = 7;
+                break;
+            default:
+                break;
+        }
+    };
+    auto advance = [&](int target, int step) -> bool {
+        if (voice.pitch_eg_level == target) {
+            return true;
+        }
+        if (step <= 0) {
+            return false;
+        }
+        if (voice.pitch_eg_level < target) {
+            const int64_t next =
+                static_cast<int64_t>(voice.pitch_eg_level) + step;
+            voice.pitch_eg_level = static_cast<int>(
+                next >= target ? target : next);
+        } else {
+            const int64_t next =
+                static_cast<int64_t>(voice.pitch_eg_level) - step;
+            voice.pitch_eg_level = static_cast<int>(
+                next <= target ? target : next);
+        }
+        return voice.pitch_eg_level == target;
+    };
+
+    switch (voice.pitch_eg_state) {
+        case 0:
+            if (voice.pitch_eg_delay_counter <
+                voice.pitch_eg_delay_target) {
+                voice.pitch_eg_delay_counter += 64;
+                if (voice.pitch_eg_delay_counter >
+                    voice.pitch_eg_delay_target) {
+                    voice.pitch_eg_delay_counter =
+                        voice.pitch_eg_delay_target;
+                }
+            }
+            if (voice.pitch_eg_delay_counter >=
+                    voice.pitch_eg_delay_target &&
+                !voice.filter_gate) {
+                transition();
+            }
+            break;
+        case 1:
+        case 2:
+            if (advance(voice.pitch_eg_target[0],
+                        voice.pitch_eg_step[0]) &&
+                !voice.filter_gate) {
+                transition();
+            }
+            break;
+        case 3:
+        case 4:
+            if (advance(voice.pitch_eg_target[1],
+                        voice.pitch_eg_step[1]) &&
+                !voice.filter_gate) {
+                transition();
+            }
+            break;
+        case 5:
+        case 6:
+            if (advance(voice.pitch_eg_target[2],
+                        voice.pitch_eg_step[2]) &&
+                !voice.filter_gate) {
+                transition();
+            }
+            break;
+        case 7:
+            // Reference sub_100349b0 case 7 calls the interpolator with a
+            // zero step; the held pitch level stays at target 2.
+            break;
+        case 8:
+        case 9:
+            advance(voice.pitch_eg_target[3], voice.pitch_eg_step[3]);
+            break;
+        default:
+            break;
+    }
+}
+
+void Sgp2Engine::update_filter_tick(Voice& voice) {
+    if (!voice.filter_active) {
+        return;
+    }
+
+    auto transition = [&]() {
+        // sub_10032D60 fallthrough state machine.
+        switch (voice.filter_eg_state) {
+            case 0:
+                if (voice.filter_eg_level != voice.filter_eg_target[0]) {
+                    voice.filter_eg_state = 1;
+                    break;
+                }
+                [[fallthrough]];
+            case 1:
+                if (voice.filter_eg_level != voice.filter_eg_target[1]) {
+                    voice.filter_eg_state = 3;
+                    break;
+                }
+                [[fallthrough]];
+            case 3:
+                if (voice.filter_eg_level != voice.filter_eg_target[2]) {
+                    voice.filter_eg_state = 5;
+                    break;
+                }
+                [[fallthrough]];
+            case 5:
+                voice.filter_eg_state = 7;
+                break;
+            default:
+                break;
+        }
+    };
+
+    auto delay_step = [&](int rate) {
+        int target = rate > 0 ? (0x4000000 / rate) : 0x4000000;
+        if (voice.filter_delay_counter < target) {
+            voice.filter_delay_counter += 64;
+            if (voice.filter_delay_counter > target) {
+                voice.filter_delay_counter = target;
+            }
+        }
+        return voice.filter_delay_counter >= target;
+    };
+
+    switch (voice.filter_eg_state) {
+        case 0: {
+            bool done = true;
+            if (voice.filter_delay_counter < voice.filter_delay_target) {
+                voice.filter_delay_counter += 64;
+                if (voice.filter_delay_counter > voice.filter_delay_target) {
+                    voice.filter_delay_counter = voice.filter_delay_target;
+                }
+                done = voice.filter_delay_counter >= voice.filter_delay_target;
+            }
+            if (done && !voice.filter_gate) {
+                transition();
+            }
+            break;
+        }
+        case 1: {
+            const bool done = ramp_level(
+                voice.filter_eg_level, voice.filter_eg_target[0],
+                voice.filter_eg_rate[0]);
+            if (done && !voice.filter_gate) {
+                transition();
+            }
+            break;
+        }
+        case 2: {
+            if (voice.filter_eg_level != voice.filter_eg_target[0]) {
+                voice.filter_eg_state = 1;
+            } else {
+                const bool done = delay_step(voice.filter_eg_rate[0]);
+                if (done && !voice.filter_gate) {
+                    transition();
+                }
+            }
+            break;
+        }
+        case 3: {
+            const bool done = ramp_level(
+                voice.filter_eg_level, voice.filter_eg_target[1],
+                voice.filter_eg_rate[1]);
+            if (done && !voice.filter_gate) {
+                transition();
+            }
+            break;
+        }
+        case 4: {
+            if (voice.filter_eg_level != voice.filter_eg_target[1]) {
+                voice.filter_eg_state = 3;
+            } else {
+                const bool done = delay_step(voice.filter_eg_rate[1]);
+                if (done && !voice.filter_gate) {
+                    transition();
+                }
+            }
+            break;
+        }
+        case 5: {
+            const bool done = ramp_level(
+                voice.filter_eg_level, voice.filter_eg_target[2],
+                voice.filter_eg_rate[2]);
+            if (done && !voice.filter_gate) {
+                transition();
+            }
+            break;
+        }
+        case 6: {
+            if (voice.filter_eg_level != voice.filter_eg_target[2]) {
+                voice.filter_eg_state = 5;
+            } else {
+                const bool done = delay_step(voice.filter_eg_rate[2]);
+                if (done && !voice.filter_gate) {
+                    transition();
+                }
+            }
+            break;
+        }
+        case 7:
+            // sub_10032A80 case 7: voice+520 is constant 12288 in the
+            // reference voice object.
+            ramp_level(voice.filter_eg_level, voice.filter_eg_target[2],
+                       12288);
+            break;
+        case 8:
+        case 9: {
+            if (voice.filter_eg_state == 9 &&
+                voice.filter_eg_level != voice.filter_eg_target[3]) {
+                voice.filter_eg_state = 8;
+            }
+            if (voice.filter_eg_state == 8) {
+                ramp_level(voice.filter_eg_level, voice.filter_eg_target[3],
+                           voice.filter_eg_rate[3]);
+            } else {
+                delay_step(voice.filter_eg_rate[3]);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+
+    // sub_100331a0: ramp the filter+36 cutoff toward filter+44, then compute
+    // the next 64-sample interpolated coefficient target.
+    ramp_level(voice.filter_current_cutoff, voice.filter_target_cutoff,
+               voice.filter_smooth_rate);
+    recompute_filter_coefficient(voice);
 }
 
 void Sgp2Engine::release_voice(Voice& voice) {
@@ -318,10 +831,22 @@ void Sgp2Engine::release_voice(Voice& voice) {
         voice.sustained = false;
         voice.release_level = voice.env;
         if (voice.eg_available) {
-            // SGP2 switches directly to the final release state and ramps the
-            // attenuation level to silence using the release rate table.
+            // sub_100308e0: when releasing from attack, resynchronize the Q12
+            // level to the previous linear gain; release indexes >= 96 use
+            // state 9 with the gain-slope correction.
+            if (voice.eg_state == 1) {
+                voice.eg_level = gain_to_level(voice.eg_gain_prev);
+            }
             voice.eg_releasing = true;
-            voice.eg_state = 8;
+            voice.eg_state = voice.eg_release_high ? 9 : 8;
+        }
+        if (voice.filter_active) {
+            // sub_10032A50: load release rate/target and enter state 8.
+            voice.filter_eg_state = 8;
+        }
+        if (voice.pitch_eg_available) {
+            // sub_10034980: pitch EG release uses element+280/+290.
+            voice.pitch_eg_state = 8;
         }
     }
 }
@@ -423,8 +948,6 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     }
     voice->position = start_frame;
     voice->env = 0.0;
-    voice->filter_state = 0.0;
-    voice->lfo_phase = 0.0;
 
     // Exact SGP2 pitch model (sub_10014D20/sub_10014F80/sub_10034310):
     // element+268 is a cents offset combining the played key, sample root
@@ -451,6 +974,124 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     voice->base_ratio = std::pow(2.0, cents / 1200.0);
     voice->pitch_ratio = voice->base_ratio;
     voice->ignore_note_off = drum_part;
+
+    // Pitch EG setup (sub_10015290 / sub_100161c0): parameters live in the
+    // parameter-tree base block. Targets are in cents with a key/velocity
+    // scaled level factor; rates index the shared release-rate table and
+    // interpolate in fixed pitch units (cents = fixed * 75 / 4096).
+    voice->pitch_eg_available = false;
+    voice->pitch_eg_state = 0;
+    voice->pitch_eg_level = 0;
+    voice->pitch_eg_delay_counter = 0;
+    voice->pitch_eg_delay_target = 0;
+    for (int i = 0; i < 4; ++i) {
+        voice->pitch_eg_target[i] = 0;
+        voice->pitch_eg_step[i] = 0;
+    }
+    const uint32_t base_off = metadata_.param_base_block(param_index);
+    if (base_off != 0 && base_off + 25 <= metadata_.bytes.size()) {
+        const uint8_t* base = metadata_.bytes.data() + base_off;
+        const int base_word[4] = {
+            static_cast<int>(base[8] | (base[9] << 8)),
+            static_cast<int>(base[10] | (base[11] << 8)),
+            static_cast<int>(base[12] | (base[13] << 8)),
+            static_cast<int>(base[14] | (base[15] << 8))};
+        if (base_word[0] != 0 || base_word[1] != 0 ||
+            base_word[2] != 0 || base_word[3] != 0) {
+            const int vel = clamp_int(velocity, 0, 127);
+            const int center_key = base[0] & 0x7F;
+            const int key_curve = base[23] & 0x3F;
+            const int vel_curve = base[24] & 0x3F;
+            int key_scale = 0;
+            if (key_curve != 0 && key_curve < 64) {
+                key_scale =
+                    (sgp2::kSgp2PitchCurveOffset[key_curve] *
+                     (static_cast<int>(key) - center_key) * 128) / 2032;
+            }
+            int vel_scale = 0;
+            if (vel_curve != 0 && vel_curve < 64) {
+                const int offs = sgp2::kSgp2PitchCurveOffset[vel_curve];
+                if (offs < 1) {
+                    vel_scale = (-offs * (129 - vel)) / 16;
+                } else {
+                    vel_scale = (offs * vel) / 16;
+                }
+            }
+            const uint16_t w18 =
+                static_cast<uint16_t>(base[18] | (base[19] << 8));
+            int level_scale = 128;
+            if (w18 != 0xFFFFu) {
+                const int pos = clamp_int(vel - 1, 0, 127);
+                const uint8_t cv = metadata_.curve_byte(w18,
+                    static_cast<uint8_t>(pos));
+                const int lvl = sgp2::kSgp2PitchLevelCurve[cv & 0x7F];
+                const int mult = (base[22] & 0x0F) + 1;
+                level_scale = (lvl * mult) / 16;
+            }
+            const int half = base[1];
+            auto to_fixed = [&](int word) -> int {
+                if (word == 0 || half == 0 || level_scale == 0) {
+                    return 0;
+                }
+                int cents = 0;
+                if (half == 64) {
+                    cents = (2 * level_scale * word) / 256;
+                } else {
+                    cents = (level_scale * word * half) / 8192;
+                }
+                cents = clamp_int(cents, -2400, 2400);
+                return (cents * 4096) / 75;
+            };
+            auto step_for = [&](int rate_index) -> int {
+                const int idx = clamp_int(rate_index, 0, 127);
+                const double scale =
+                    sample_rate_ > 1.0 ? 44100.0 / sample_rate_ : 1.0;
+                return static_cast<int>(
+                    sgp2::kSgp2FilterRate[idx] * scale);
+            };
+            voice->pitch_eg_available = true;
+            voice->pitch_eg_level =
+                to_fixed(static_cast<int16_t>(base_word[0]));
+            voice->pitch_eg_target[0] =
+                to_fixed(static_cast<int16_t>(base_word[1]));
+            voice->pitch_eg_target[1] =
+                to_fixed(static_cast<int16_t>(base_word[2]));
+            voice->pitch_eg_target[2] =
+                to_fixed(static_cast<int16_t>(base_word[3]));
+            voice->pitch_eg_target[3] = 0;
+            voice->pitch_eg_step[0] =
+                step_for(key_scale + vel_scale + base[4]);
+            voice->pitch_eg_step[1] =
+                step_for(key_scale + vel_scale + base[5]);
+            voice->pitch_eg_step[2] =
+                step_for(key_scale + vel_scale + base[6]);
+            // Standard pitch EG setup leaves element+280 (release rate)
+            // at zero; release interpolation therefore holds the pitch.
+            voice->pitch_eg_step[3] = 0;
+            const int delay_units = clamp_int(
+                static_cast<int>((base[2] | (base[3] << 8)) & 0x7FF),
+                0, 1000);
+            voice->pitch_eg_delay_target =
+                static_cast<int>(delay_units * sample_rate_ * 0.01);
+            voice->pitch_eg_delay_counter = 0;
+            // sub_10034590: when element+272 is zero, transition out of
+            // state 0 immediately (the note-start gate only gates later
+            // segment transitions).
+            if (delay_units == 0) {
+                if (voice->pitch_eg_level != voice->pitch_eg_target[0]) {
+                    voice->pitch_eg_state = 1;
+                } else if (voice->pitch_eg_level !=
+                           voice->pitch_eg_target[1]) {
+                    voice->pitch_eg_state = 3;
+                } else if (voice->pitch_eg_level !=
+                           voice->pitch_eg_target[2]) {
+                    voice->pitch_eg_state = 5;
+                } else {
+                    voice->pitch_eg_state = 7;
+                }
+            }
+        }
+    }
 
     // Extract the amplitude envelope from the parameter-tree sub block. The
     // reference engine builds element+468..484 from these bytes in
@@ -492,6 +1133,13 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
         voice->eg_special_state = sub[4] == 0 ? 7 : 6;
         voice->eg_decay1_index = decay1_index;
         voice->eg_decay2_index = decay2_index;
+        // sub_10030600/sub_10030740 flags: attack-rate setup always arms the
+        // linear gain slope correction; release indexes >= 96 use state 9.
+        voice->eg_attack_slope_flag = true;
+        voice->eg_release_high = release_index >= 96;
+        voice->eg_release_slope_flag = release_index >= 96;
+        voice->eg_attack_slope = 0.0;
+        voice->eg_attack_intercept = 1.0;
         voice->eg_gain_prev = level_to_gain(voice->eg_level);
         voice->eg_gain_curr = voice->eg_gain_prev;
     }
@@ -509,6 +1157,106 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                            static_cast<int>(entry_meta.byte4) +
                            static_cast<int>(param_raw[0]);
     int level_add = 0;
+    // Reference LFO descriptor lives in the parameter leaf block
+    // (setup+68 -> sub_1002B650). The first 40 bytes become element+380.
+    const uint32_t leaf_off = metadata_.param_leaf_block(param_index);
+    if (leaf_off != 0 && leaf_off + 40 <= metadata_.bytes.size()) {
+        const uint8_t* lf = metadata_.bytes.data() + leaf_off;
+        int wave = sgp2::kSgp2LfoWaveMap[lf[0] & 0x0Fu];
+        if (wave < 0 || wave > 12) {
+            wave = 6;
+        }
+        voice->lfo_available = true;
+        voice->lfo_wave_type = (wave == 5 || wave == 8) ? wave : 6;
+        voice->lfo_leaf0 = static_cast<int>(lf[0]);
+        const int period_index = clamp_int(lf[1], 0, 95);
+        const int period = sgp2::kSgp2LfoPeriod[period_index];
+        voice->lfo_base_period = period;
+        voice->lfo_phase_inc = sgp2_lfo_phase_increment(period, sample_rate_);
+        uint32_t phase0 = 0;
+        if ((lf[0] & 0x40u) != 0) {
+            const int angle = sgp2::kSgp2LfoPhaseTable[lf[2] & 0x0Fu];
+            phase0 = static_cast<uint32_t>(
+                (static_cast<int64_t>(angle) << 20) / 360) & 0xFFFFFu;
+        }
+        voice->lfo_phase = phase0;
+        const bool sign[3] = {
+            (lf[15] & 0x80u) != 0,
+            (lf[15] & 0x40u) != 0,
+            (lf[15] & 0x20u) != 0};
+        if (voice->lfo_wave_type == 5) {
+            voice->lfo_phase_off[0] = 0x80000u;
+            voice->lfo_phase_off[1] = 0;
+            voice->lfo_phase_off[2] = 0;
+            const double slope = 9.5367431640625e-7;
+            for (int i = 0; i < 3; ++i) {
+                voice->lfo_slope[i] = sign[i] ? -slope : slope;
+            }
+            voice->lfo_bias[0] = 0.0;
+            voice->lfo_bias[1] = 0.5;
+            voice->lfo_bias[2] = 0.5;
+        } else {
+            voice->lfo_phase_off[0] = 0x40000u;
+            voice->lfo_phase_off[1] = 0;
+            voice->lfo_phase_off[2] = 0;
+            const double slope = 1.9073486328125e-6;
+            for (int i = 0; i < 3; ++i) {
+                voice->lfo_slope[i] = sign[i] ? -slope : slope;
+            }
+            voice->lfo_bias[0] = 0.0;
+            voice->lfo_bias[1] = 0.5;
+            voice->lfo_bias[2] = 0.5;
+        }
+        voice->lfo_depth_fixed[0] = 0;
+        voice->lfo_depth_fixed[1] =
+            clamp_int(static_cast<int>(lf[3]), 0, 128) << 12;
+        const int leaf6 = static_cast<int>(static_cast<int16_t>(
+            static_cast<uint16_t>(lf[6]) |
+            (static_cast<uint16_t>(lf[7]) << 8)));
+        voice->lfo_depth_fixed[2] = static_cast<int>(
+            (static_cast<int64_t>(clamp_int(leaf6, 0, 4800)) * 4096) / 75);
+        voice->lfo_max_fixed[0] = (400 * 4096) / 75;
+        voice->lfo_max_fixed[1] = 128 << 12;
+        voice->lfo_max_fixed[2] = (4800 * 4096) / 75;
+        const int word8 =
+            static_cast<int>(lf[8]) | (static_cast<int>(lf[9]) << 8);
+        voice->lfo_depth_fade[0] = (word8 & 0x8000) != 0;
+        voice->lfo_depth_fade[1] = (word8 & 0x4000) != 0;
+        voice->lfo_depth_fade[2] = (word8 & 0x2000) != 0;
+        voice->lfo_output3_enabled = (wave != 5 && wave != 6 &&
+                                      wave != 7 && wave != 8 &&
+                                      wave != 12);
+        // Element+376 delay (10 ms units) and element+378 fade target.
+        // sub_10013910: CC78 > 64 selects the mapped delay length; values
+        // below 64 clamp it toward the descriptor delay.
+        const uint32_t word10 = static_cast<uint32_t>(
+            lf[10]) | (static_cast<uint32_t>(lf[11]) << 8);
+        const int leaf_delay = static_cast<int>(word8 & 0x7FFu);
+        const int fade_units =
+            clamp_int(static_cast<int>(word10 & 0x7FFu), 0, 500);
+        int delay_units = leaf_delay;
+        const Part& lfo_part =
+            parts_[static_cast<size_t>(voice->channel)];
+        const int delay_cc = clamp_int(lfo_part.vibrato_delay, 0, 127);
+        if (delay_cc > 64) {
+            delay_units = std::max(
+                delay_units, sgp2::kSgp2VibratoDelay[delay_cc]);
+        } else if (delay_cc < 64) {
+            delay_units = std::min(
+                delay_units, sgp2::kSgp2VibratoDelay[delay_cc]);
+        }
+        delay_units = clamp_int(delay_units, 0, 500);
+        voice->lfo_delay_target =
+            static_cast<int>(delay_units * sample_rate_ * 0.01);
+        voice->lfo_fade_target =
+            static_cast<int>(fade_units * sample_rate_ * 0.01);
+        voice->lfo_delay_counter = 0;
+        voice->lfo_delay_state = voice->lfo_delay_target > 0
+            ? 0
+            : (voice->lfo_fade_target > 0 ? 1 : 2);
+        // sub_10035910 calls the LFO update once during voice init.
+        update_lfo_tick(*voice);
+    }
     if (setup_sub != nullptr) {
         const uint16_t curve_key =
             static_cast<uint16_t>(setup_sub[12] | (setup_sub[13] << 8));
@@ -563,13 +1311,17 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     voice->setup_gain_l = level_to_gain((level + 8 + pan_left) << 12);
     voice->setup_gain_r = level_to_gain((level + 8 + pan_right) << 12);
 
-    // Filter setup (sub_10011530, normal module): deep block +44 holds one
-    // 20-byte descriptor per stage. All shipped descriptors use filter type 0
-    // (low-pass); cutoff is descriptor bytes2/3 (clamped 9600..19200) plus
-    // key/velocity curve contributions (section 5), clamped 4800..19200.
+    // Filter setup (sub_10011530 + sub_1000CF20/sub_100328E0:
+    //   deep block +44..+63 = 20-byte filter stage descriptor
+    //   deep block +0..+43  = filter EG common header
+    // All shipped descriptors use filter type 0 (low-pass). The cutoff stage
+    // sets element+316/+318/+320/+328/+329; the common header supplies the
+    // filter EG targets and rates and the descriptor byte 1 selects the
+    // reference damping/resonance value.
     const uint32_t deep_off = metadata_.param_deep_block(param_index);
     if (deep_off > 0 && deep_off + 64 <= metadata_.bytes.size()) {
-        const uint8_t* fd = metadata_.bytes.data() + deep_off + 44;
+        const uint8_t* deep = metadata_.bytes.data() + deep_off;
+        const uint8_t* fd = deep + 44;
         if ((fd[0] & 0xC0u) == 0xC0u) {
             int base_cut = static_cast<int>(fd[2] | (fd[3] << 8));
             if (base_cut <= 0x4B00) {
@@ -599,9 +1351,170 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                     filter_mod += (75 * n * signed8_curve(v)) / 16;
                 }
             }
-            voice->filter_cutoff_hz = static_cast<double>(
-                std::clamp(base_cut + filter_mod, 4800, 19200));
+            // Part CC74 adds a linear +-4800 cutoff offset centered at 64;
+            // value 127 maps to the full +4800 endpoint.
+            const Part& filter_part =
+                parts_[static_cast<size_t>(voice->channel)];
+            const int cc74 = clamp_int(filter_part.filter_cutoff, 0, 127);
+            const int cc74_eff = cc74 == 127 ? 128 : cc74;
+            const int cutoff_offset =
+                clamp_int((cc74_eff - 64) * 75, -4800, 4800);
+            const int cutoff_hz =
+                std::clamp(base_cut + filter_mod + cutoff_offset, 4800, 19200);
+            voice->filter_cutoff_hz = static_cast<double>(cutoff_hz);
             voice->filter_active = (fd[0] & 0x0Fu) == 0;
+            if (voice->filter_active) {
+                // element+320: descriptor byte 1 -> resonance/damping.
+                // sub_10011BD0 clamps the byte to 16..140, sub_100120A0
+                // adds the velocity curve (bytes 16/17), and loc_10012180
+                // applies an optional part curve. Shipped melodic/drum
+                // presets have no part override; the descriptor curve is
+                // handled here for completeness.
+                int res = std::clamp(static_cast<int>(fd[1]), 16, 140);
+                const uint16_t rc =
+                    static_cast<uint16_t>(fd[16] | (fd[17] << 8));
+                if (rc != 0xFFFFu) {
+                    const uint8_t v = metadata_.curve_byte(
+                        rc, static_cast<uint8_t>(voice->velocity));
+                    if (v != 0) {
+                        const int n = (static_cast<int>(fd[19]) & 0xF) + 1;
+                        res += (124 * n * signed8_curve(v)) / 2048;
+                    }
+                }
+                res = std::clamp(res, 16, 140);
+                // Part CC71 (part byte 27) applies sub_10012180: negative
+                // curve offsets subtract from the resonance value; positive
+                // offsets impose a floor of 16 + offset rather than adding.
+                const int cc71 = clamp_int(filter_part.filter_resonance, 0, 127);
+                if (cc71 != 64) {
+                    const int curve = cc71 == 127 ? 64 : (cc71 - 64);
+                    int delta = curve * 124;
+                    if (delta < 0) {
+                        delta += 63;
+                    }
+                    delta = floor_div_pow2(delta, 6);
+                    if (delta < 0) {
+                        res += delta;
+                    } else {
+                        res = std::max(res, 16 + delta);
+                    }
+                }
+                const int v16 = (res <= 140)
+                    ? ((res >= 16) ? (res == 32 ? 0 : 32 - res) : 16)
+                    : -108;
+                double q = 0.0;
+                if (v16 > -223) {
+                    const int x = 32 - v16;
+                    const int shift = (x >> 5) + 5;
+                    q = static_cast<double>(64 - (x & 0x1F)) /
+                        static_cast<double>(1 << shift);
+                }
+                voice->filter_q = q;
+                voice->filter_key_follow = (fd[0] & 0x40u) != 0;
+                voice->filter_vel_follow = (fd[0] & 0x80u) != 0;
+                const int cap_index = clamp_int(32 - v16, 0, 159);
+                voice->filter_cap =
+                    sgp2::kSgp2FilterCapLow[cap_index] << 8;
+
+                // Filter EG common header (sub_1000CF20 / sub_100163D0).
+                // deep+24 is a velocity curve selecting the scale factor;
+                // deep+10,+12,+14,+16 are the four level targets.
+                int eg_scale = 128;
+                const uint16_t eg_curve =
+                    static_cast<uint16_t>(deep[24] | (deep[25] << 8));
+                if (eg_curve != 0xFFFFu) {
+                    const uint8_t cv = metadata_.curve_byte(
+                        eg_curve, static_cast<uint8_t>(voice->velocity));
+                    const int n = (static_cast<int>(deep[33]) >> 4) + 1;
+                    eg_scale = (static_cast<int>(cv) * n) / 16;
+                }
+                const int eg_type = static_cast<int>(deep[1]);
+                auto eg_target = [&](int off) -> int {
+                    int value = static_cast<int>(static_cast<int16_t>(
+                        static_cast<uint16_t>(deep[off]) |
+                        (static_cast<uint16_t>(deep[off + 1]) << 8)));
+                    if (value == 0 || eg_type == 0 || eg_scale == 0) {
+                        return 0;
+                    }
+                    if (eg_type == 64) {
+                        return static_cast<int>(
+                            (2LL * eg_scale * value) / 256);
+                    }
+                    return static_cast<int>(
+                        (static_cast<int64_t>(eg_type) * value * eg_scale) /
+                        8192);
+                };
+                // element+364 is the initial level; element+366/+368/+370
+                // are the three hold targets; element+372 is the release
+                // target (deep+18 for the normal part mode).
+                const int initial_level = eg_target(10);
+                const int eg_levels[4] = {
+                    eg_target(12), eg_target(14), eg_target(16), 0};
+                const int eg_rate_idx[4] = {
+                    clamp_int(static_cast<int>(deep[4]), 0, 127),
+                    clamp_int(static_cast<int>(deep[5]), 0, 127),
+                    clamp_int(static_cast<int>(deep[6]), 0, 127),
+                    0};
+                for (int i = 0; i < 4; ++i) {
+                    voice->filter_eg_target[i] = static_cast<int>(
+                        (static_cast<int64_t>(eg_levels[i]) * 4096) / 75);
+                    voice->filter_eg_rate[i] =
+                        sgp2::kSgp2FilterRate[eg_rate_idx[i]];
+                }
+                // Standard setup leaves element+362/+372 zero; release uses
+                // rate-table entry 0 and a zero fixed cutoff target.
+                voice->filter_eg_state = (deep[10] | (deep[11] << 8) ||
+                                          deep[12] | (deep[13] << 8) ||
+                                          deep[14] | (deep[15] << 8) ||
+                                          deep[16] | (deep[17] << 8))
+                    ? 0
+                    : 7;
+                voice->filter_eg_level = static_cast<int>(
+                    (static_cast<int64_t>(initial_level) * 4096) / 75);
+                const int base_fixed =
+                    static_cast<int>((static_cast<int64_t>(cutoff_hz) * 4096) /
+                                     75);
+                voice->filter_current_cutoff = base_fixed;
+                voice->filter_target_cutoff = base_fixed;
+                voice->filter_smooth_rate = sgp2::kSgp2FilterRate[68];
+                voice->filter_start_counter = 0;
+                voice->filter_start_target =
+                    static_cast<int>(sample_rate_ * 0.03);
+                voice->filter_gate = true;
+                voice->filter_delay_counter = 0;
+                voice->filter_delay_target = 0;
+                // loc_10032D60 initial transition (element+354 == 0).
+                auto initial_transition = [&]() {
+                    if (voice->filter_eg_level != voice->filter_eg_target[0]) {
+                        voice->filter_eg_state = 1;
+                    } else if (voice->filter_eg_level !=
+                               voice->filter_eg_target[1]) {
+                        voice->filter_eg_state = 3;
+                    } else if (voice->filter_eg_level !=
+                               voice->filter_eg_target[2]) {
+                        voice->filter_eg_state = 5;
+                    } else {
+                        voice->filter_eg_state = 7;
+                    }
+                };
+                initial_transition();
+                // Initial filter coefficient (sub_10033040): clamp base plus
+                // the filter EG value and apply the reference cap/conversion.
+                int fixed = voice->filter_current_cutoff;
+                if (voice->filter_key_follow) {
+                    fixed += voice->filter_eg_level;
+                }
+                fixed = clamp_int(fixed, 0x80000, 0x100000);
+                if (fixed > voice->filter_cap) {
+                    fixed = voice->filter_cap;
+                }
+                voice->svf_f_target = sgp2_filter_coefficient(fixed);
+                voice->svf_f_start = voice->svf_f_target;
+                voice->svf_f_cur = voice->svf_f_target;
+                voice->svf_damping = q;
+                voice->svf_state1 = 0.0;
+                voice->svf_state2 = 0.0;
+            }
         }
     }
     apply_part_gains(voice->channel);
@@ -782,6 +1695,9 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
             break;
         case 1:
             p.modulation = v;
+            // Default XG MW receive switch maps CC1 to part modulation
+            // curve 3 (pitch LFO depth).
+            p.mod_curve3 = v;
             break;
         case 6:
             p.data_entry_msb = v;
@@ -833,11 +1749,19 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
             }
             break;
         case 71:
-            p.filter_resonance = v;  // reserved for the full SGP2 filter port
+            p.filter_resonance = v;
+            break;
+        case 76:
+            p.vibrato_rate = v;
+            break;
+        case 77:
+            p.vibrato_depth = v;
+            break;
+        case 78:
+            p.vibrato_delay = v;
             break;
         case 74:
             p.filter_cutoff = v;
-            apply_part_gains(ch);
             break;
         case 91:
             p.reverb_send = v;
@@ -998,36 +1922,74 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
 
     const double attack_step = 1.0 / std::max(1.0, 0.003 * sample_rate_);
     const double release_step = 1.0 / std::max(1.0, 0.060 * sample_rate_);
-    const double lfo_step = 2.0 * kPi * 5.5 / static_cast<double>(sample_rate_);
 
     auto transition_eg = [](Voice& v) {
-        auto special_state = [&]() { return v.eg_special_state; };
+        // sub_100310A0 state transitions.
         if (v.eg_state == 0 || v.eg_state == 1) {
-            if (v.eg_attack_target == v.eg_decay_target) {
-                if (v.eg_decay1_index == 127) {
-                    if (v.eg_decay_target == v.eg_sustain_target) {
-                        v.eg_state = v.eg_decay2_index == 127
-                            ? special_state() : 4;
-                    } else {
-                        v.eg_state = 5;
-                    }
-                } else {
-                    v.eg_state = 2;
-                }
-            } else {
+            if (v.eg_attack_target != v.eg_decay_target) {
                 v.eg_state = 3;
+                return;
             }
-        } else if (v.eg_state == 2 || v.eg_state == 3) {
-            if (v.eg_decay_target == v.eg_sustain_target) {
-                v.eg_state = v.eg_decay2_index == 127
-                    ? special_state() : 4;
-            } else {
+            if (v.eg_decay1_index != 127) {
+                v.eg_state = 2;
+                return;
+            }
+        }
+        if (v.eg_state == 0 || v.eg_state == 1 ||
+            v.eg_state == 2 || v.eg_state == 3) {
+            if (v.eg_decay_target != v.eg_sustain_target) {
                 v.eg_state = 5;
+                return;
             }
-        } else if (v.eg_state == 4 || v.eg_state == 5) {
-            v.eg_state = special_state();
-        } else if (v.eg_state == 6 || v.eg_state == 7) {
-            v.eg_state = 8;
+            if (v.eg_decay2_index != 127) {
+                v.eg_state = 4;
+                return;
+            }
+        }
+        if (v.eg_state <= 5 || v.eg_state == 7) {
+            v.eg_state = v.eg_special_state;
+        }
+    };
+
+    auto transition_attack_mode = [](Voice& v) {
+        // sub_10031160 transitions used by states 10..12.
+        switch (v.eg_state) {
+            case 0:
+            case 2:
+            case 3:
+            case 11:
+                break;
+            case 1:
+            case 10: {
+                int reached = v.eg_state == 1
+                    ? gain_to_level(static_cast<float>(
+                          v.eg_attack_intercept -
+                          static_cast<double>(v.eg_level) *
+                              v.eg_attack_slope))
+                    : v.eg_level;
+                if (reached < v.eg_attack_target) {
+                    v.eg_state = 10;
+                    return;
+                }
+                break;
+            }
+            case 4:
+            case 5:
+            case 12:
+                v.eg_state =
+                    4 * (v.eg_level < v.eg_sustain_target) + 8;
+                return;
+            case 6:
+            case 7:
+                v.eg_state = 8;
+                return;
+            default:
+                return;
+        }
+        if (v.eg_level >= v.eg_decay_target) {
+            v.eg_state = 4 * (v.eg_level < v.eg_sustain_target) + 8;
+        } else {
+            v.eg_state = 11;
         }
     };
 
@@ -1036,76 +1998,227 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
             return;
         }
         v.eg_gain_prev = v.eg_gain_curr;
+        const double target_full = level_to_gain(0x100000);
+        const double attack_scale =
+            (1.0 - target_full) * 0.0000009536743;
         switch (v.eg_state) {
-            case 0:
+            case 0: {
+                if (v.eg_attack_slope_flag) {
+                    const double delay_scale =
+                        (1.0 - level_to_gain(0x80000)) * 0.0000019073486;
+                    if (delay_scale != 0.0) {
+                        v.eg_attack_rate = static_cast<int>(
+                            attack_scale / delay_scale *
+                            static_cast<double>(v.eg_attack_rate));
+                    }
+                    v.eg_attack_slope_flag = false;
+                }
                 if (ramp_level(v.eg_delay, 0, v.eg_attack_rate)) {
                     transition_eg(v);
+                    v.eg_delay = 0x80000;
                 }
+                v.eg_gain_curr = level_to_gain(v.eg_level);
                 break;
-            case 1:
-                if (ramp_level(v.eg_level, v.eg_attack_target,
-                               v.eg_attack_rate)) {
+            }
+            case 1: {
+                if (v.eg_attack_slope_flag) {
+                    const double target_gain =
+                        level_to_gain(v.eg_attack_target);
+                    const double previous_gain = v.eg_gain_prev;
+                    const int exact_level = gain_to_level(previous_gain);
+                    v.eg_level = exact_level;
+                    const int denominator =
+                        exact_level - v.eg_attack_target;
+                    if (denominator != 0) {
+                        const double slope =
+                            (target_gain - previous_gain) /
+                            static_cast<double>(denominator);
+                        if (slope != 0.0) {
+                            v.eg_attack_slope = slope;
+                            v.eg_attack_intercept =
+                                static_cast<double>(exact_level) * slope +
+                                previous_gain;
+                            v.eg_attack_rate = static_cast<int>(
+                                attack_scale *
+                                (static_cast<double>(v.eg_attack_rate) /
+                                 slope));
+                        } else {
+                            v.eg_attack_slope = 0.0;
+                            v.eg_attack_intercept = target_gain;
+                        }
+                    } else {
+                        v.eg_attack_slope = 0.0;
+                        v.eg_attack_intercept = target_gain;
+                    }
+                    v.eg_attack_slope_flag = false;
+                }
+                const bool done = ramp_level(
+                    v.eg_level, v.eg_attack_target, v.eg_attack_rate);
+                v.eg_gain_curr =
+                    v.eg_attack_intercept -
+                    static_cast<double>(v.eg_level) * v.eg_attack_slope;
+                v.eg_gain_curr = clamp01(v.eg_gain_curr);
+                if (done) {
                     transition_eg(v);
+                    v.eg_delay = 0x80000;
                 }
                 break;
-            case 2:
-                if (ramp_level(v.eg_delay, 0, v.eg_decay1_rate)) {
+            }
+            case 2: {
+                const bool done = v.eg_decay1_index == 127 ||
+                    ramp_level(v.eg_delay, 0, v.eg_decay1_rate);
+                if (done) {
                     transition_eg(v);
+                    v.eg_delay = 0x80000;
                 }
+                v.eg_gain_curr = level_to_gain(v.eg_level);
                 break;
-            case 3:
-                if (ramp_level(v.eg_level, v.eg_decay_target,
-                               v.eg_decay1_rate)) {
+            }
+            case 3: {
+                const bool done = ramp_level(
+                    v.eg_level, v.eg_decay_target, v.eg_decay1_rate);
+                v.eg_gain_curr = level_to_gain(v.eg_level);
+                if (done) {
                     transition_eg(v);
+                    v.eg_delay = 0x80000;
                 }
                 break;
-            case 4:
-                if (ramp_level(v.eg_delay, 0, v.eg_decay2_rate)) {
+            }
+            case 4: {
+                const bool done = v.eg_decay2_index == 127 ||
+                    ramp_level(v.eg_delay, 0, v.eg_decay2_rate);
+                if (done) {
                     transition_eg(v);
+                    v.eg_delay = 0x80000;
                 }
+                v.eg_gain_curr = level_to_gain(v.eg_level);
                 break;
-            case 5:
-                if (ramp_level(v.eg_level, v.eg_sustain_target,
-                               v.eg_decay2_rate)) {
+            }
+            case 5: {
+                const bool done = ramp_level(
+                    v.eg_level, v.eg_sustain_target, v.eg_decay2_rate);
+                v.eg_gain_curr = level_to_gain(v.eg_level);
+                if (done) {
                     transition_eg(v);
+                    v.eg_delay = 0x80000;
                 }
                 break;
+            }
             case 6:
                 ramp_level(v.eg_level, 0x100000, v.eg_release2_rate);
+                v.eg_gain_curr = level_to_gain(v.eg_level);
                 break;
             case 7:
                 ramp_level(v.eg_level, v.eg_sustain_target,
                            v.eg_special_rate);
+                v.eg_gain_curr = level_to_gain(v.eg_level);
                 break;
             case 8:
-            case 9:
-                if (ramp_level(v.eg_level, 0x100000,
-                               v.eg_release_rate)) {
-                    v.eg_level = 0x100000;
+            case 9: {
+                if (v.eg_state == 8 && v.eg_release_high) {
+                    v.eg_state = 9;
+                }
+                if (v.eg_state == 9) {
+                    if (v.eg_release_slope_flag) {
+                        const double previous_gain = v.eg_gain_prev;
+                        const int exact_level =
+                            gain_to_level(previous_gain);
+                        v.eg_level = exact_level;
+                        const int denominator =
+                            exact_level - 0x100000;
+                        if (denominator != 0) {
+                            const double slope =
+                                (target_full - previous_gain) /
+                                static_cast<double>(denominator);
+                            if (slope != 0.0) {
+                                v.eg_attack_slope = slope;
+                                v.eg_attack_intercept =
+                                    static_cast<double>(exact_level) *
+                                        slope +
+                                    previous_gain;
+                                v.eg_release_rate = static_cast<int>(
+                                    attack_scale *
+                                    (static_cast<double>(
+                                         v.eg_release_rate) /
+                                     slope));
+                            }
+                        }
+                        v.eg_release_slope_flag = false;
+                    }
+                    ramp_level(v.eg_level, 0x100000,
+                               v.eg_release_rate);
+                    v.eg_gain_curr = clamp01(
+                        v.eg_attack_intercept -
+                        static_cast<double>(v.eg_level) *
+                            v.eg_attack_slope);
+                } else {
+                    ramp_level(v.eg_level, 0x100000,
+                               v.eg_release_rate);
+                    v.eg_gain_curr = level_to_gain(v.eg_level);
                 }
                 break;
+            }
             case 10:
-                if (ramp_level(v.eg_level, v.eg_attack_target,
-                               v.eg_attack_rate)) {
-                    transition_eg(v);
-                }
-                break;
             case 11:
-                if (ramp_level(v.eg_level, v.eg_decay_target,
-                               v.eg_decay1_rate)) {
-                    transition_eg(v);
+            case 12: {
+                if (v.eg_state == 10 &&
+                    v.eg_attack_slope_flag) {
+                    const double target_gain =
+                        level_to_gain(v.eg_attack_target);
+                    const double previous_gain = v.eg_gain_prev;
+                    const int exact_level =
+                        gain_to_level(previous_gain);
+                    v.eg_level = exact_level;
+                    const int denominator =
+                        exact_level - v.eg_attack_target;
+                    if (denominator != 0) {
+                        const double slope =
+                            (target_gain - previous_gain) /
+                            static_cast<double>(denominator);
+                        if (slope != 0.0) {
+                            v.eg_attack_slope = slope;
+                            v.eg_attack_intercept =
+                                static_cast<double>(exact_level) *
+                                    slope +
+                                previous_gain;
+                            v.eg_attack_rate = static_cast<int>(
+                                attack_scale *
+                                (static_cast<double>(
+                                     v.eg_attack_rate) /
+                                 slope));
+                        }
+                    }
+                    v.eg_attack_slope_flag = false;
+                }
+                bool done = false;
+                if (v.eg_state == 10) {
+                    done = ramp_level(
+                        v.eg_level, v.eg_attack_target,
+                        v.eg_attack_rate);
+                    v.eg_gain_curr = clamp01(
+                        v.eg_attack_intercept -
+                        static_cast<double>(v.eg_level) *
+                            v.eg_attack_slope);
+                } else if (v.eg_state == 11) {
+                    done = ramp_level(
+                        v.eg_level, v.eg_decay_target,
+                        v.eg_decay1_rate);
+                    v.eg_gain_curr = level_to_gain(v.eg_level);
+                } else {
+                    done = ramp_level(
+                        v.eg_level, v.eg_sustain_target,
+                        v.eg_decay2_rate);
+                    v.eg_gain_curr = level_to_gain(v.eg_level);
+                }
+                if (done) {
+                    transition_attack_mode(v);
                 }
                 break;
-            case 12:
-                if (ramp_level(v.eg_level, v.eg_sustain_target,
-                               v.eg_decay2_rate)) {
-                    transition_eg(v);
-                }
-                break;
+            }
             default:
+                v.eg_gain_curr = level_to_gain(v.eg_level);
                 break;
         }
-        v.eg_gain_curr = level_to_gain(v.eg_level);
     };
 
     for (int f = 0; f < frames; ++f) {
@@ -1113,8 +2226,47 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
         double reverb_in_r = 0.0;
         if (tick_phase_ == 0) {
             for (auto& voice : voices_) {
-                if (voice.active && voice.eg_available) {
+                if (!voice.active) {
+                    continue;
+                }
+                if (voice.filter_start_counter <
+                    voice.filter_start_target) {
+                    voice.filter_start_counter += 64;
+                    if (voice.filter_start_counter >
+                        voice.filter_start_target) {
+                        voice.filter_start_counter =
+                            voice.filter_start_target;
+                    }
+                }
+                voice.filter_gate =
+                    voice.filter_start_counter <
+                    voice.filter_start_target;
+                update_lfo_tick(voice);
+                update_pitch_eg_tick(voice);
+                const Part& vp =
+                    parts_[static_cast<size_t>(voice.channel)];
+                const double bend_semitones =
+                    (static_cast<double>(vp.bend) - 8192.0) / 8192.0 *
+                    (static_cast<double>(vp.bend_range_cents) / 100.0);
+                update_voice_pitch(voice, bend_semitones);
+                if (voice.filter_active) {
+                    update_filter_tick(voice);
+                    const double start_f = voice.svf_f_start;
+                    const double bound = std::min(
+                        3.0 - 2.0 * start_f, 2.0 - start_f);
+                    voice.svf_damping = std::min(voice.filter_q, bound);
+                    voice.svf_f_cur = start_f;
+                    voice.svf_f_step =
+                        (voice.svf_f_target - start_f) / 64.0;
+                }
+                if (voice.eg_available) {
                     update_eg_tick(voice);
+                    if (voice.lfo_amp_output != 0) {
+                        const int mod_level = clamp_int(
+                            voice.eg_level + voice.lfo_amp_output,
+                            0, 0xFFFFF);
+                        voice.eg_gain_curr = level_to_gain(mod_level);
+                    }
                 }
             }
         }
@@ -1152,15 +2304,18 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
             }
             double sample = sample_at(voice.position);
             if (voice.filter_active) {
+                // Reference Chamberlin SVF (sub_10033200/sub_10037cc0):
+                // output is the old state2, then update state1/state2 with
+                // the interpolated coefficient. Damping is clamped once per
+                // 64-sample block using the start coefficient.
                 const double x = sample;
-                const double y = voice.bq_b0 * x + voice.bq_b1 * voice.bq_x1 +
-                                 voice.bq_b2 * voice.bq_x2 -
-                                 voice.bq_a1 * voice.bq_y1 -
-                                 voice.bq_a2 * voice.bq_y2;
-                voice.bq_x2 = voice.bq_x1;
-                voice.bq_x1 = x;
-                voice.bq_y2 = voice.bq_y1;
-                voice.bq_y1 = y;
+                const double y = voice.svf_state2;
+                const double v =
+                    x - voice.svf_damping * voice.svf_state1 -
+                    voice.svf_state2;
+                voice.svf_state1 += v * voice.svf_f_cur;
+                voice.svf_state2 += voice.svf_state1 * voice.svf_f_cur;
+                voice.svf_f_cur += voice.svf_f_step;
                 sample = y;
             }
             double amp = 1.0;
@@ -1182,9 +2337,6 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
                 }
                 amp = voice.env;
             }
-            if (voice.lfo_phase >= 2.0 * kPi) {
-                voice.lfo_phase -= 2.0 * kPi;
-            }
             const double contribution = sample * amp * voice.gain;
             const Part& vp = parts_[static_cast<size_t>(voice.channel)];
             const double send =
@@ -1198,7 +2350,6 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
             reverb_in_l += ll * send;
             reverb_in_r += rr * send;
             voice.position += voice.pitch_ratio;
-            voice.lfo_phase += lfo_step;
         }
         double wet_l = 0.0;
         double wet_r = 0.0;
