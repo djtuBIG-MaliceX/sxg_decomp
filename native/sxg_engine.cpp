@@ -1157,6 +1157,89 @@ bool in_section(const Metadata& meta, size_t section, size_t offset,
            meta.section_offsets[section] + offset + need <= meta.bytes.size();
 }
 
+// XG bank-row maps from metadata sections 8 (MSB map), 9 (LSB map) and
+// 10 (GM2 MSB 121 LSB map). Mirrors find_prevoice()'s mode-1 selection.
+bool xg_bank_row(const Metadata& meta, uint8_t bank_msb, uint8_t bank_lsb,
+                 uint8_t* row) {
+    if (bank_msb == 121) {
+        if (!in_section(meta, 10, bank_lsb, 1)) {
+            return false;
+        }
+        *row = meta.bytes[meta.section_offsets[10] + bank_lsb];
+        return true;
+    }
+    if (!in_section(meta, 8, bank_msb, 1)) {
+        return false;
+    }
+    const uint8_t mapped = meta.bytes[meta.section_offsets[8] + bank_msb];
+    if (mapped == 1) {
+        if (!in_section(meta, 9, bank_lsb, 1)) {
+            return false;
+        }
+        *row = meta.bytes[meta.section_offsets[9] + bank_lsb];
+        return true;
+    }
+    *row = mapped;
+    return true;
+}
+
+// Classic S-YXG50 metadata sections 0..3 hold the 128-entry drum
+// program-to-kit-block maps (GS, XG bank 127, SFX bank 126, GM2/GS bank 120).
+bool drum_map_block(const Metadata& meta, uint8_t voice_mode,
+                    uint8_t bank_msb, uint8_t bank_lsb, int program,
+                    size_t* block) {
+    if (program < 0 || program >= 128) {
+        return false;
+    }
+    if (meta.big_layout) {
+        size_t row = (voice_mode == 0) ? 0 : 1;
+        if (voice_mode != 0) {
+            if (bank_msb == 126) row = 2;
+            else if (bank_msb == 120) row = 3;
+        }
+        if (!in_section(meta, row, static_cast<size_t>(program), 1)) {
+            return false;
+        }
+        *block =
+            meta.bytes[meta.section_offsets[row] + static_cast<size_t>(program)];
+        return true;
+    }
+    size_t section = 1;
+    if (voice_mode == 0) {
+        section = 0;
+    } else if (bank_msb == 126) {
+        if (bank_lsb != 0) {
+            *block = 20;  // sub_3AF5F '~' with nonzero LSB
+            return true;
+        }
+        section = 2;
+    } else if (bank_msb == 120) {
+        section = 3;
+    }
+    if (!in_section(meta, section, static_cast<size_t>(program), 1)) {
+        return false;
+    }
+    *block =
+        meta.bytes[meta.section_offsets[section] + static_cast<size_t>(program)];
+    return true;
+}
+
+bool drum_program_valid(const Metadata& meta, uint8_t voice_mode,
+                        uint8_t bank_msb, uint8_t bank_lsb, int program) {
+    size_t block = 0;
+    if (!drum_map_block(meta, voice_mode, bank_msb, bank_lsb, program, &block)) {
+        return false;
+    }
+    if (program == 0) {
+        return true;
+    }
+    size_t base_block = 0;
+    if (!drum_map_block(meta, voice_mode, bank_msb, bank_lsb, 0, &base_block)) {
+        return false;
+    }
+    return block != base_block;
+}
+
 // Dynamic drum note lookup (sub_39EDF/sub_3A916/sub_3BBE6).
 // Section 4 contains 256-byte kit blocks; each word selects a descriptor in
 // section 5. Descriptor bytes 19..27 hold the sample bounds/flags, while
@@ -1172,26 +1255,20 @@ int drum_delayed_decay_level(const uint8_t* desc) {
 bool drum_lookup(const Metadata& meta, int program, int note,
                  SampleRecord& rec, int& pitch_cents, int& release_base,
                  const uint8_t** descriptor_out = nullptr,
-                 uint8_t voice_mode = 1, uint8_t bank_msb = 0x7F) {
+                 uint8_t voice_mode = 1, uint8_t bank_msb = 0x7F,
+                 uint8_t bank_lsb = 0) {
     if (program < 0 || program >= 128 || note < 13 || note > 91) {
         return false;
     }
-    size_t block_index = kDrumKitBlock[program];
-    if (meta.big_layout) {
-        // SXG-Create-NF big tables keep all drum kit rows in the table:
-        // 0 GS, 1 XG (MSB 127), 2 SFX (MSB 126), 3 GM2 (MSB 120).
-        size_t row = (voice_mode == 0) ? 0 : 1;
-        if (voice_mode != 0) {
-            if (bank_msb == 126) row = 2;
-            else if (bank_msb == 120) row = 3;
+    size_t block_index = 0;
+    if (!drum_map_block(meta, voice_mode, bank_msb, bank_lsb, program,
+                        &block_index)) {
+        if (!meta.big_layout) {
+            return false;
         }
-        if (in_section(meta, row, static_cast<size_t>(program), 1)) {
-            block_index =
-                meta.bytes[meta.section_offsets[row] + static_cast<size_t>(program)];
-        }
-    } else if (voice_mode == 0 && in_section(meta, 0, static_cast<size_t>(program), 1)) {
-        // GS/TG300B mode: section 0 maps the program number to a drum set.
-        block_index = meta.bytes[meta.section_offsets[0] + static_cast<size_t>(program)];
+        // Preserve the legacy fallback for patched big tables whose drum
+        // program map row is absent.
+        block_index = kDrumKitBlock[program];
     }
     const size_t block_offset = block_index * 256;
     if (!in_section(meta, 4, block_offset, 256)) {
@@ -2328,6 +2405,7 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
     if (hi == 0x08) {
         const size_t channel = static_cast<size_t>(mid & 0x0F);
         PartState& p = parts_[channel];
+        bool program_changed = false;
         size_t pos = 0;
         while (pos < len) {
             const int low = static_cast<int>(lo) + static_cast<int>(pos);
@@ -2342,6 +2420,7 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
                 case 0x03:
                     p.program = static_cast<uint8_t>(value & 0x7F);
                     p.sysex_program_locked = true;
+                    program_changed = true;
                     break;
                 case 0x04: p.rcv_channel = value; break;
                 case 0x05: p.mono_poly = value; break;
@@ -2399,6 +2478,9 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
                 default: break;
             }
             ++pos;
+        }
+        if (program_changed) {
+            resolve_active_patch(static_cast<int>(channel));
         }
         // Apply live changes to active voices where the parameter is continuous.
         if (lo >= 0x0B && lo <= 0x14) {
@@ -2549,8 +2631,15 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
         PartState& p = parts_[static_cast<size_t>(channel)];
         const uint8_t value = data[0] & 0x7F;
         switch (lo) {
-            case 0x00: p.program = value; p.sysex_program_locked = true; break; // TONE NUMBER
-            case 0x01: p.program = value; break; // P.C. VALUE
+            case 0x00:
+                p.program = value;
+                p.sysex_program_locked = true;
+                resolve_active_patch(static_cast<int>(channel));
+                break; // TONE NUMBER
+            case 0x01:
+                p.program = value;
+                resolve_active_patch(static_cast<int>(channel));
+                break; // P.C. VALUE
             case 0x02: p.rcv_channel = value; break; // Rx CHANNEL (0..15; 16=off)
             case 0x03: case 0x04: case 0x05: case 0x06: case 0x07:
             case 0x08: case 0x09: case 0x0A: case 0x0B: case 0x0C:
@@ -3222,6 +3311,9 @@ void NativeEngine::reset_all_parts() {
         parts_[9].bank_msb = 0x7F;
         parts_[9].element_reserve = 0;
     }
+    for (int ch = 0; ch < 16; ++ch) {
+        resolve_active_patch(ch);
+    }
     drum_setup_.fill(DrumSetupOverride{});
     for (auto& map : gs_drum_setup_) {
         map.fill(DrumSetupOverride{});
@@ -3846,6 +3938,132 @@ void NativeEngine::program_change(int midi_channel, int program) {
     for (int ch : resolve_parts(midi_channel)) program_change_part(ch, program);
 }
 
+void NativeEngine::resolve_active_patch(int channel) {
+    if (channel < 0 || channel >= 16) {
+        return;
+    }
+    PartState& p = parts_[static_cast<size_t>(channel)];
+    const uint8_t pending_msb = p.bank_msb & 0x7F;
+    const uint8_t pending_lsb = p.bank_lsb & 0x7F;
+    const uint8_t pending_program = p.program & 0x7F;
+    auto set_active = [&](uint8_t msb, uint8_t lsb, uint8_t program,
+                          bool valid = true) {
+        p.active_bank_msb = msb;
+        p.active_bank_lsb = lsb;
+        p.active_program = program;
+        p.active_patch_valid = valid;
+    };
+    if (metadata_ == nullptr) {
+        set_active(pending_msb, pending_lsb, pending_program, true);
+        return;
+    }
+    if (voice_mode_ != 1) {
+        // GS/TG300B keeps the part-mode-based drum selection; its fallback
+        // rules are handled by the GS bank tables rather than XG capital
+        // tone slots.
+        set_active(pending_msb, pending_lsb, pending_program, true);
+        return;
+    }
+
+    uint8_t msb = pending_msb;
+    uint8_t lsb = pending_lsb;
+    if (gm_mode_ && channel == 9) {
+        msb = 0x7F;
+        lsb = 0;
+    } else if (p.xg_raw[0x40] == 0) {
+        msb = (p.part_mode != 0) ? 0x7F : 0;
+        lsb = 0;
+    } else if (channel == 9 && p.part_mode != 0 &&
+               !xg_channel10_melodic_bank_select_ && msb != 0x7F) {
+        // Preserve the default XG channel-10 drum policy used by
+        // note_on_part (channel10_melodic_bank_select opts out).
+        msb = 0x7F;
+        lsb = 0;
+    }
+
+    // XG bank 127 and GM2/GS bank 120: invalid or missing kit programs keep
+    // the last valid kit selected in that same drum bank. The initial slot
+    // is program 0 (well-tempered default kit).
+    if (msb == 127 || msb == 120) {
+        uint8_t& saved =
+            (msb == 127) ? p.saved_drum_program_127 : p.saved_drum_program_120;
+        uint8_t chosen = pending_program;
+        if (!drum_program_valid(*metadata_, voice_mode_, msb, 0, chosen)) {
+            chosen = saved;
+            if (!drum_program_valid(*metadata_, voice_mode_, msb, 0,
+                                    chosen)) {
+                chosen = 0;
+            }
+        }
+        saved = chosen;
+        set_active(msb, lsb, chosen, true);
+        return;
+    }
+
+    // Bank 126 is the SFX drum bank: program 2..127 map to the empty kit
+    // block 0 in metadata section 2, which naturally silences the part.
+    if (msb == 126) {
+        set_active(126, lsb, pending_program, true);
+        return;
+    }
+
+    // MSB 0 variation banks: an unassigned LSB row falls back to the last
+    // resolved LSB in this bank; a missing program in an assigned row falls
+    // back to bank 0 / LSB 0 (metadata rows normally alias that capital
+    // tone, with the explicit fallback covering sparse patched tables).
+    if (msb == 0) {
+        uint8_t row = 0xFF;
+        uint8_t base_row = 0xFF;
+        const bool have_row = xg_bank_row(*metadata_, 0, lsb, &row);
+        const bool have_base = xg_bank_row(*metadata_, 0, 0, &base_row);
+        const bool assigned = have_row && have_base && row != base_row;
+        uint8_t active_lsb = assigned ? lsb : p.saved_bank0_lsb;
+        PreVoiceInfo info{};
+        const uint8_t* pre = find_prevoice(*metadata_, voice_mode_, 0,
+                                           active_lsb, pending_program, &info);
+        if (pre == nullptr) {
+            active_lsb = 0;
+            pre = find_prevoice(*metadata_, voice_mode_, 0, 0,
+                                pending_program, &info);
+        }
+        if (assigned) {
+            p.saved_bank0_lsb = lsb;
+        }
+        set_active(0, active_lsb, pending_program, pre != nullptr);
+        return;
+    }
+
+    // MSB 121 (GM2 capital/variation tones): an unassigned LSB row falls
+    // back to the last resolved LSB in this bank; missing programs in an
+    // assigned row already alias the bank's LSB 0 capital tone.
+    if (msb == 121) {
+        uint8_t row = 0;
+        const bool have_row = xg_bank_row(*metadata_, 121, lsb, &row);
+        const bool assigned = have_row && row != 0;
+        uint8_t active_lsb = assigned ? lsb : p.saved_bank121_lsb;
+        PreVoiceInfo info{};
+        const uint8_t* pre = find_prevoice(*metadata_, voice_mode_, 121,
+                                           active_lsb, pending_program, &info);
+        if (pre == nullptr) {
+            active_lsb = 0;
+            pre = find_prevoice(*metadata_, voice_mode_, 121, 0,
+                                pending_program, &info);
+        }
+        if (assigned) {
+            p.saved_bank121_lsb = lsb;
+        }
+        set_active(121, active_lsb, pending_program, pre != nullptr);
+        return;
+    }
+
+    // Other banks resolve exactly; missing banks/programs must not borrow
+    // the GM bank 0/0 tone (the legacy note_on fallback did that by mistake).
+    PreVoiceInfo info{};
+    const uint8_t* pre = find_prevoice(*metadata_, voice_mode_, msb, lsb,
+                                       pending_program, &info);
+    set_active(msb, lsb, pending_program, pre != nullptr);
+}
+
 void NativeEngine::program_change_part(int channel, int program) {
     if (channel < 0 || channel >= 16) {
         return;
@@ -3858,6 +4076,7 @@ void NativeEngine::program_change_part(int channel, int program) {
     }
     p.apply_program(
         static_cast<uint8_t>(program < 0 ? 0 : (program > 127 ? 127 : program)));
+    resolve_active_patch(channel);
     if (p.part_mode != 0 && voice_mode_ != 0) {
         drum_setup_.fill(DrumSetupOverride{});
     }
@@ -3983,6 +4202,12 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         part.bank_lsb = static_cast<uint8_t>(bank_lsb & 0x7F);
         part.program = static_cast<uint8_t>(program & 0x7F);
     }
+    if (!part.active_patch_valid) {
+        return false;  // committed patch has no voice (capital fallback silent)
+    }
+    const uint8_t active_msb = part.active_bank_msb;
+    const uint8_t active_lsb = part.active_bank_lsb;
+    const uint8_t active_program = part.active_program;
     if (note < static_cast<int>(part.note_limit_low) ||
         note > static_cast<int>(part.note_limit_high) ||
         velocity < static_cast<int>(part.velocity_limit_low) ||
@@ -4000,18 +4225,13 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             velocity = adjusted;
         }
     }
-    // GM reserves channel 10 for drums. XG uses bank MSB 127 on any channel,
-    // while the default drum part stays on drums unless
-    // channel10_melodic_bank_select is enabled or XG part mode was explicitly
-    // changed to melodic. GS keeps the part-mode drum-channel selection.
-    const bool xg_channel10_drum =
-        channel == 9 && part.part_mode != 0 &&
-        !xg_channel10_melodic_bank_select_;
-    const bool is_drum = (gm_mode_ && channel == 9)
-        ? true
-        : voice_mode_ == 1
-            ? (part.bank_msb == 0x7F || xg_channel10_drum)
-            : (part.part_mode != 0);
+    // XG bank MSB 127 selects the XG drum table; banks 120 and 126 select
+    // the GM2/GS and SFX drum tables respectively (sub_3AF5F cases 'x'/'~').
+    // GS keeps the part-mode drum-channel selection.
+    const bool is_drum = voice_mode_ == 1
+        ? (active_msb == 0x7F || active_msb == 0x78 ||
+           active_msb == 0x7E)
+        : (part.part_mode != 0);
     SampleRecord drum_record{};
     int drum_pitch_cents = 0;
     int drum_release_base = 0;
@@ -4031,14 +4251,15 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                 return false;
             }
         }
-        if (!drum_lookup(*metadata_, part.program, note, drum_record,
+        if (!drum_lookup(*metadata_, active_program, note, drum_record,
                          drum_pitch_cents, drum_release_base, &drum_descriptor,
-                         voice_mode_, part.bank_msb)) {
+                         voice_mode_, active_msb, active_lsb)) {
             return false;
         }
-        // Big SXG-Create-NF tables resolve drum keys whose descriptor points
-        // to an external voice (32-bit ext-offset table in section 6).
-        if (metadata_->big_layout) {
+        // Classic and big SXG-Create-NF tables resolve drum keys whose
+        // descriptor points to an external voice (section 6 offsets are
+        // 16-bit in classic tables and 32-bit in big tables).
+        {
             size_t ext_available = 0;
             const uint8_t* ext_voice =
                 find_drum_ext_voice(*metadata_, drum_descriptor, &ext_available);
@@ -4079,11 +4300,11 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         }
     } else {
         const uint8_t* pre = find_prevoice(*metadata_, voice_mode_,
-                                           part.bank_msb, part.bank_lsb,
-                                           part.program, &pre_info);
-        if (pre == nullptr) {
-            pre = find_prevoice(*metadata_, voice_mode_, 0, 0,
-                                part.program, &pre_info);
+                                           active_msb, active_lsb,
+                                           active_program, &pre_info);
+        if (pre == nullptr && (active_msb == 0 || active_msb == 121)) {
+            pre = find_prevoice(*metadata_, voice_mode_, active_msb, 0,
+                                active_program, &pre_info);
         }
         if (pre == nullptr) {
             return false;

@@ -76,6 +76,14 @@ private:
         int active_bank_lsb = 0;
         uint16_t active_voice = 0;
         bool active_voice_valid = false;
+        // Reference capital-tone fallback slots. Bank-0/119 variation rows
+        // keep the last resolved LSB, and drum banks remember their last
+        // valid program independently (127, 120, 118).
+        int saved_bank0_lsb = 0;
+        int saved_bank119_lsb = 0;
+        int saved_drum_127 = 0;
+        int saved_drum_120 = 0;
+        int saved_drum_118 = 0;
         int volume = 100;
         int expression = 127;
         int pan = 64;
@@ -228,6 +236,8 @@ private:
     Part make_default_part(int channel) const;
     bool try_resolve_voice(int bank_msb, int bank_lsb, int program,
                            uint16_t* voice_index) const;
+    void resolve_part_patch(Part& part, int bank_msb, int bank_lsb,
+                            int program);
     void commit_part_patch(Part& part, int bank_msb, int bank_lsb,
                            int program);
     void apply_part_gains(int channel);

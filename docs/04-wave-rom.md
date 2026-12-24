@@ -100,6 +100,16 @@ copied to a stack buffer by `sub_31AD9`; the 17 pointers are stored by
 | 15 | `0x1ec` | `sub_3F56F` | 246 `uint16` offsets into section 16 (`>>4` = record index) |
 | 16 | `0x44a0`/`0x4410` | `sub_3F56F` | 1,098 / 1,089 16-byte sample records |
 
+Capital-tone fallback in the S-YXG50 path mirrors the original driver/VST:
+sections 0..3 are drum program-to-block maps for GS (`0`), XG bank 127 (`1`),
+SFX bank 126 (`2`) and GM2/GS bank 120 (`3`). `NativeEngine` keeps per-bank
+saved drum programs (127 and 120, initially 0), a bank-0 LSB slot and a
+bank-121 LSB slot; missing variation rows/voices use those slots or the
+bank LSB-0 capital tone, while unknown/64/126 banks commit silent instead of
+borrowing bank 0/0. Classic drum blocks may reference external voices through
+section 6 (16-bit offsets into section 13); this path is now enabled for
+classic tables as well as big tables.
+
 `sub_3F56F` scans the 16-byte records in section 16 from an index derived from
 section 15 until the record's high byte covers the requested key/velocity.
 Each record's bytes 14 and 15 contain the low/high range (`byte15 & 0x7F`,
@@ -532,8 +542,18 @@ probed at D2/E2 and F#2/G#2/A#2: element+268 equals only the sample pitch
 offset (-352/-498/-352 cents), so the played key is not transposed against
 the sample root; this fixed the low-pitched drumkit bug. Bank select is
 pending until a program change commits the patch (bank select alone keeps the
-previous voice); an invalid program in a drum bank retains a valid current
-kit or falls back to program 0 in that bank (bank 127/0 PC26 plays kit 0).
+previous voice). Capital-tone fallback follows SGP2.OLD VST probes:
+- Drum banks 118/120/127 ignore the bank LSB and keep per-bank saved program
+  slots (initial program 0). An invalid kit program falls back to the last
+  valid program in that same bank: 1-based PC27 (MIDI 26) after PC26 (MIDI 25)
+  retains the PC26 kit, and switching to another drum bank uses that bank's
+  own saved kit rather than the previous bank's program.
+- Bank 0 and 119 variation rows fall back to the bank's last resolved LSB
+  when the pending LSB row is unassigned, and then to LSB 0 (capital tone)
+  when the program is missing in that row. Bank 121 (GM2) falls back directly
+  to LSB 0. Bank 64/126/unknown MSB without a matching voice commits a silent
+  patch rather than retaining the previous voice.
+- Startup/reset defaults have saved program 0 and saved LSB 0.
 
 Reverse-engineered setup state (from `.work` probe dumps and
 `docs/decompiled/`): active voice element state is a 5680-byte object with

@@ -304,6 +304,7 @@ private:
                       int bank_msb, int bank_lsb, int program);
     void note_off_part(int channel, int note);
     void control_change_part(int channel, int cc, int value);
+    void resolve_active_patch(int channel);
     void program_change_part(int channel, int program);
     void pitch_bend_part(int channel, int lsb, int msb);
     void channel_pressure_part(int channel, int value);

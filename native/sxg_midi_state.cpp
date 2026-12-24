@@ -14,6 +14,14 @@ void PartState::reset_midi() {
     bank_lsb = 0;
     program = 0;
     sysex_program_locked = false;
+    active_bank_msb = 0;
+    active_bank_lsb = 0;
+    active_program = 0;
+    active_patch_valid = true;
+    saved_bank0_lsb = 0;
+    saved_bank121_lsb = 0;
+    saved_drum_program_127 = 0;
+    saved_drum_program_120 = 0;
     element_reserve = 2;
     rcv_channel = 0;
     mono_poly = 1;

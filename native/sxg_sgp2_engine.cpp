@@ -256,22 +256,114 @@ bool Sgp2Engine::try_resolve_voice(int bank_msb, int bank_lsb, int program,
         static_cast<uint8_t>(program & 0x7F), voice_index);
 }
 
+void Sgp2Engine::resolve_part_patch(Part& part, int bank_msb, int bank_lsb,
+                                    int program) {
+    const int msb = bank_msb & 0x7F;
+    const int lsb = bank_lsb & 0x7F;
+    const int prog = program & 0x7F;
+    uint16_t voice_index = 0;
+    auto set_silent = [&]() {
+        part.active_bank_msb = msb;
+        part.active_bank_lsb = lsb;
+        part.active_voice = 0;
+        part.active_voice_valid = false;
+        part.program = prog;
+    };
+    auto set_active = [&](int active_msb, int active_lsb, int active_prog,
+                          uint16_t vi) {
+        part.active_bank_msb = active_msb;
+        part.active_bank_lsb = active_lsb;
+        part.active_voice = vi;
+        part.active_voice_valid = true;
+        part.program = active_prog;
+    };
+
+    // Drum banks ignore the bank LSB and retain their own last valid
+    // program when the requested kit does not exist (SGP2.OLD XG/GS
+    // capital-tone fallback). Bank 126 is an SFX bank with a normal
+    // program map: unmapped programs silence the part instead.
+    int* saved_drum = nullptr;
+    if (msb == 127) {
+        saved_drum = &part.saved_drum_127;
+    } else if (msb == 120) {
+        saved_drum = &part.saved_drum_120;
+    } else if (msb == 118) {
+        saved_drum = &part.saved_drum_118;
+    }
+    if (saved_drum != nullptr) {
+        int chosen = prog;
+        if (!try_resolve_voice(msb, 0, chosen, &voice_index)) {
+            chosen = *saved_drum;
+            if (!try_resolve_voice(msb, 0, chosen, &voice_index)) {
+                chosen = 0;
+                if (!try_resolve_voice(msb, 0, 0, &voice_index)) {
+                    set_silent();
+                    return;
+                }
+            }
+        }
+        *saved_drum = chosen;
+        set_active(msb, 0, chosen, voice_index);
+        return;
+    }
+
+    // Bank 0 and 119 variation rows: an unassigned LSB row falls back to
+    // the last resolved LSB for that bank; a missing program in a valid
+    // variation row falls back to the bank's capital tone (LSB 0).
+    if (msb == 0 || msb == 119) {
+        int& saved_lsb =
+            (msb == 0) ? part.saved_bank0_lsb : part.saved_bank119_lsb;
+        const bool row_assigned = metadata_.has_bank_row(
+            static_cast<uint8_t>(msb), static_cast<uint8_t>(lsb));
+        const int lookup_lsb = row_assigned ? lsb : saved_lsb;
+        if (try_resolve_voice(msb, lookup_lsb, prog, &voice_index)) {
+            if (row_assigned) {
+                saved_lsb = lsb;
+            }
+            set_active(msb, lookup_lsb, prog, voice_index);
+            return;
+        }
+        if (try_resolve_voice(msb, 0, prog, &voice_index)) {
+            if (row_assigned) {
+                saved_lsb = lsb;
+            }
+            set_active(msb, 0, prog, voice_index);
+            return;
+        }
+        set_silent();
+        return;
+    }
+
+    // GM2 bank 121 has no motion in its fallback LSB: any missing
+    // variation row/program resolves to the bank's capital LSB 0 tone.
+    if (msb == 121) {
+        if (try_resolve_voice(121, lsb, prog, &voice_index)) {
+            set_active(121, lsb, prog, voice_index);
+            return;
+        }
+        if (try_resolve_voice(121, 0, prog, &voice_index)) {
+            set_active(121, 0, prog, voice_index);
+            return;
+        }
+        set_silent();
+        return;
+    }
+
+    // Other banks (SFX bank 64, bank 126, unknown MSBs) resolve exactly;
+    // a missing bank/program silences the part rather than retaining a
+    // previous voice.
+    if (try_resolve_voice(msb, lsb, prog, &voice_index)) {
+        set_active(msb, lsb, prog, voice_index);
+        return;
+    }
+    set_silent();
+}
+
 void Sgp2Engine::commit_part_patch(Part& part, int bank_msb, int bank_lsb,
                                    int program) {
     part.bank_msb = bank_msb & 0x7F;
     part.bank_lsb = bank_lsb & 0x7F;
-    part.program = program & 0x7F;
-    part.active_bank_msb = part.bank_msb;
-    part.active_bank_lsb = part.bank_lsb;
-    uint16_t voice_index = 0;
-    if (try_resolve_voice(part.active_bank_msb, part.active_bank_lsb,
-                          part.program, &voice_index)) {
-        part.active_voice = voice_index;
-        part.active_voice_valid = true;
-    } else {
-        part.active_voice = 0;
-        part.active_voice_valid = false;
-    }
+    resolve_part_patch(part, part.bank_msb, part.bank_lsb, program & 0x7F);
 }
 
 void Sgp2Engine::reset_all_parts() {
@@ -1952,17 +2044,12 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
         p.bank_lsb = bank_lsb & 0x7F;
     }
     (void)program;
-    uint16_t voice_index = 0;
-    if (p.active_voice_valid) {
-        voice_index = p.active_voice;
-    } else if (!try_resolve_voice(p.active_bank_msb, p.active_bank_lsb,
-                                  p.program, &voice_index)) {
-        if (!try_resolve_voice(p.bank_msb, p.bank_lsb, p.program,
-                               &voice_index) &&
-            !try_resolve_voice(0, 0, p.program, &voice_index)) {
-            return false;
-        }
+    // A silent patch committed by program_change stays silent; bank select
+    // by itself never re-resolves the sounding voice.
+    if (!p.active_voice_valid) {
+        return false;
     }
+    const uint16_t voice_index = p.active_voice;
     auto matches = metadata_.find_entries(voice_index, static_cast<uint8_t>(n),
                                           static_cast<uint8_t>(std::clamp(velocity, 1, 127)),
                                           0);
@@ -2067,28 +2154,10 @@ void Sgp2Engine::program_change(int channel, int program) {
     }
     const int ch = clamp_channel(channel);
     Part& p = parts_[static_cast<size_t>(ch)];
-    const int candidate = program & 0x7F;
-    uint16_t voice_index = 0;
-    int chosen = -1;
-    // Reference resolves bank+program on program change. An invalid program
-    // retains the previously resolved voice when the pending bank still
-    // maps the current program, otherwise falls back to program 0 in the
-    // pending bank (notably bank 127/120 drum kit 0).
-    if (try_resolve_voice(p.bank_msb, p.bank_lsb, candidate, &voice_index)) {
-        chosen = candidate;
-    } else if (try_resolve_voice(p.bank_msb, p.bank_lsb, p.program,
-                                 &voice_index)) {
-        chosen = p.program;
-    } else if (try_resolve_voice(p.bank_msb, p.bank_lsb, 0, &voice_index)) {
-        chosen = 0;
-    }
-    if (chosen >= 0) {
-        p.program = chosen & 0x7F;
-        p.active_bank_msb = p.bank_msb;
-        p.active_bank_lsb = p.bank_lsb;
-        p.active_voice = voice_index;
-        p.active_voice_valid = true;
-    }
+    // Bank select is pending until the program change commits the active
+    // patch. Invalid drum/configuration combinations use the reference
+    // capital-tone fallback slots (see resolve_part_patch).
+    resolve_part_patch(p, p.bank_msb, p.bank_lsb, program & 0x7F);
 }
 
 void Sgp2Engine::apply_registered_parameter(int channel) {

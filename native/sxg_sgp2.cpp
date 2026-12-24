@@ -320,6 +320,15 @@ const SampleRecord* Metadata::sample(uint16_t index) const {
     return index < samples.size() ? &samples[index] : nullptr;
 }
 
+bool Metadata::has_bank_row(uint8_t bank_msb, uint8_t bank_lsb) const {
+    const uint8_t* map = section_data(0);
+    if (map == nullptr || section_size(0) < 128u * 128u || program_rows == 0) {
+        return false;
+    }
+    return map[static_cast<size_t>(bank_msb) * 128u + bank_lsb] <
+           program_rows;
+}
+
 bool Metadata::lookup_voice(uint8_t bank_msb, uint8_t bank_lsb,
                             uint8_t program, uint16_t* voice_index) const {
     const uint8_t* map = section_data(0);

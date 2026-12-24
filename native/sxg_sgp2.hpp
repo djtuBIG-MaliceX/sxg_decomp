@@ -158,6 +158,10 @@ struct Metadata {
 
     const SampleRecord* sample(uint16_t index) const;
 
+    // True when section 0 maps (bank MSB, bank LSB) to an allocated program
+    // row. The row itself may still contain no valid program entries.
+    bool has_bank_row(uint8_t bank_msb, uint8_t bank_lsb) const;
+
     // Resolve (bank MSB, bank LSB, program) through sections 0 and 1.
     bool lookup_voice(uint8_t bank_msb, uint8_t bank_lsb, uint8_t program,
                       uint16_t* voice_index) const;

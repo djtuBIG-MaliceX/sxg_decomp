@@ -109,6 +109,96 @@ std::vector<uint8_t> make_metadata(bool with_drum_voice = false) {
     return data;
 }
 
+// Metadata with several program rows and one note-only voice per row so a
+// note_on probe identifies exactly which resolved voice is active.
+std::vector<uint8_t> make_fallback_metadata() {
+    const uint32_t sec0 = 0x40;
+    const uint32_t sec1 = sec0 + 0x4000;
+    const uint32_t sec2 = sec1 + 0x5700;
+    const uint32_t table2 = sec2;
+    constexpr uint32_t voice_count = 14;
+    const uint32_t voice0_off = table2 + voice_count * 4;
+    const uint32_t sec3 = voice0_off + voice_count * 44;
+    const uint32_t table3 = sec3;
+    const uint32_t param_off = table3 + 4;
+    const uint32_t sec4 = param_off + 20;
+    const uint32_t sec5 = sec4 + 4 * 128;
+    const uint32_t sec6 = sec5 + 128;
+    const uint32_t sec8 = sec6 + 20;
+    const uint32_t total = sec8 + 24 * 2;
+    std::vector<uint8_t> data(total, 0);
+    std::memcpy(data.data(), "UTG VPRM 06 07 28 15 28", 23);
+    const uint32_t offsets[10] = {
+        sec0, sec1, sec2, sec3, sec4, sec5, sec6, 0xFFFFFFFFu, sec8, 0xFFFFFFFFu};
+    for (size_t i = 0; i < 10; ++i) put_le32(data, 0x18 + i * 4, offsets[i]);
+    std::fill(data.begin() + sec0, data.begin() + sec0 + 0x4000, 0xFF);
+    for (size_t i = 0; i < 87u * 128u; ++i) {
+        put_le16(data, sec1 + i * 2, 0xFFFF);
+    }
+    // Rows 0..7: bank 0/0 and 0/1, GM2 121/0 and 121/1, drum banks
+    // 127/0 and 120/0, SFX bank 64/0, and bank 126/0.
+    data[sec0 + 0 * 128 + 0] = 0;
+    data[sec0 + 0 * 128 + 1] = 1;
+    data[sec0 + 121 * 128 + 0] = 2;
+    data[sec0 + 121 * 128 + 1] = 3;
+    data[sec0 + 127 * 128 + 0] = 4;
+    data[sec0 + 120 * 128 + 0] = 5;
+    data[sec0 + 64 * 128 + 0] = 6;
+    data[sec0 + 126 * 128 + 0] = 7;
+    auto set_program = [&](uint32_t row, uint32_t program, uint32_t voice) {
+        put_le16(data, sec1 + (row * 128u + program) * 2u,
+                 static_cast<uint16_t>(voice));
+    };
+    set_program(0, 0, 0);
+    set_program(0, 5, 1);
+    set_program(0, 6, 2);
+    set_program(0, 8, 3);
+    set_program(1, 5, 4);
+    set_program(1, 6, 5);
+    set_program(2, 5, 6);
+    set_program(3, 5, 7);
+    set_program(4, 0, 8);
+    set_program(4, 25, 9);
+    set_program(5, 0, 10);
+    set_program(5, 25, 11);
+    set_program(6, 0, 12);
+    set_program(7, 0, 13);
+
+    for (uint32_t i = 0; i < voice_count; ++i) {
+        put_le32(data, table2 + i * 4, voice0_off + i * 44);
+    }
+    for (uint32_t i = 0; i < voice_count; ++i) {
+        const uint32_t voice_off = voice0_off + i * 44;
+        data[voice_off + 1] = (i >= 8 && i != 12) ? 1 : 0;
+        data[voice_off + 2] = 1;
+        data[voice_off + 16 + 1] = 1;
+        data[voice_off + 16 + 3] = 60;
+        const uint32_t zone = voice_off + 16 + 12;
+        const uint8_t key = static_cast<uint8_t>(50 + i);
+        data[zone + 0] = key;
+        data[zone + 1] = key;
+        data[zone + 2] = 127;
+        data[zone + 3] = 1;
+        put_le32(data, zone + 8, 0xFFFFFFFFu);
+        put_le32(data, zone + 12, 0);
+    }
+
+    put_le32(data, table3, param_off);
+    put_le16(data, param_off + 4, 0xFFFF);
+    put_le16(data, param_off + 6, 0);
+    put_le16(data, param_off + 8, 0xFFFF);
+    data[param_off + 12] = 0;
+
+    const uint32_t sample = sec6;
+    data[sample + 0] = 60;
+    data[sample + 5] = 3;
+    data[sample + 6] = 0x80;
+    put_le32(data, sample + 8, 2);
+    put_le32(data, sample + 12, 2);
+    put_le32(data, sample + 16, 4);
+    return data;
+}
+
 }  // namespace
 
 TEST_CASE("SGP2 metadata parses voices, zones, samples and drum setup") {
@@ -371,4 +461,106 @@ TEST_CASE("SGP2 RPN pitch bend sensitivity changes the bend range") {
     coarse_default.render_block(64, d1.data());
     coarse_extended.render_block(64, d2.data());
     REQUIRE(d1 != d2);
+}
+
+TEST_CASE("SGP2 capital-tone fallback follows reference rules") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_fallback_metadata());
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(12000 + 500 * f);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 32);
+    auto can_play = [&](int channel, int key) {
+        engine.all_sound_off();
+        const bool started = engine.note_on(channel, key, 100);
+        engine.all_sound_off();
+        return started;
+    };
+    auto set_patch = [&](int channel, int msb, int lsb, int program) {
+        engine.control_change(channel, 0, msb);
+        engine.control_change(channel, 32, lsb);
+        engine.program_change(channel, program);
+    };
+    auto expect_silent = [&](int channel) {
+        for (int key = 50; key <= 63; ++key) {
+            REQUIRE_FALSE(can_play(channel, key));
+        }
+    };
+
+    // Default bank 0/0 program 0.
+    REQUIRE(can_play(0, 50));
+
+    // Bank 0/1 program 6 is a variation tone. An unassigned LSB row uses the
+    // last resolved LSB for bank 0, while a missing program in an assigned
+    // row falls back to bank 0/0 program 8.
+    set_patch(0, 0, 1, 6);
+    REQUIRE(can_play(0, 55));
+    set_patch(0, 0, 2, 6);
+    REQUIRE(can_play(0, 55));
+    set_patch(0, 0, 1, 8);
+    REQUIRE(can_play(0, 53));
+    set_patch(0, 0, 2, 6);
+    REQUIRE(can_play(0, 55));
+    set_patch(0, 0, 2, 8);
+    REQUIRE(can_play(0, 53));
+
+    // GM2 bank 121 missing variation rows/programs resolve to LSB 0.
+    set_patch(0, 121, 1, 5);
+    REQUIRE(can_play(0, 57));
+    set_patch(0, 121, 9, 5);
+    REQUIRE(can_play(0, 56));
+
+    // Bank select alone stays pending until a program change commits it.
+    set_patch(0, 0, 1, 6);
+    REQUIRE(can_play(0, 55));
+    engine.control_change(0, 0, 8);
+    engine.control_change(0, 32, 0);
+    REQUIRE(can_play(0, 55));
+
+    // Unsupported banks and missing SFX programs silence the part instead of
+    // retaining the previous voice.
+    set_patch(0, 8, 0, 5);
+    expect_silent(0);
+    set_patch(0, 64, 0, 0);
+    REQUIRE(can_play(0, 62));
+    set_patch(0, 64, 0, 2);
+    expect_silent(0);
+    set_patch(0, 126, 0, 0);
+    REQUIRE(can_play(0, 63));
+    set_patch(0, 126, 0, 5);
+    expect_silent(0);
+
+    // Drum banks ignore LSB and retain their own previous valid program:
+    // PC26 (MIDI 25) -> PC27 (MIDI 26) stays on the PC26 kit, while switching
+    // into another drum bank uses that bank's own saved kit.
+    set_patch(0, 127, 0, 0);
+    REQUIRE(can_play(0, 58));
+    set_patch(0, 127, 0, 25);
+    REQUIRE(can_play(0, 59));
+    set_patch(0, 127, 0, 26);
+    REQUIRE(can_play(0, 59));
+    set_patch(0, 127, 1, 25);
+    REQUIRE(can_play(0, 59));
+    set_patch(0, 120, 0, 26);
+    REQUIRE(can_play(0, 60));
+    set_patch(0, 120, 0, 25);
+    REQUIRE(can_play(0, 61));
+    set_patch(0, 120, 0, 26);
+    REQUIRE(can_play(0, 61));
+    set_patch(0, 127, 0, 26);
+    REQUIRE(can_play(0, 59));
+
+    // Default channel 10 drum bank uses the same capital fallback rules.
+    sxg::Sgp2Engine channel10;
+    channel10.configure(meta, wave, 44100, 32);
+    REQUIRE(channel10.note_on(9, 58, 100));
+    channel10.all_sound_off();
+    channel10.program_change(9, 25);
+    REQUIRE(channel10.note_on(9, 59, 100));
+    channel10.all_sound_off();
+    channel10.program_change(9, 26);
+    REQUIRE(channel10.note_on(9, 59, 100));
 }

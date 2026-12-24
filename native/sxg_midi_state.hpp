@@ -10,10 +10,21 @@
 namespace sxg {
 
 struct PartState {
+    // Pending bank/program state from MIDI CC/PC messages.
     uint8_t bank_msb = 0;
     uint8_t bank_lsb = 0;
     uint8_t program = 0;
     bool sysex_program_locked = false;
+    // Resolved patch committed by program change/reset (original driver
+    // pending-vs-active split and capital-tone fallback state).
+    uint8_t active_bank_msb = 0;
+    uint8_t active_bank_lsb = 0;
+    uint8_t active_program = 0;
+    bool active_patch_valid = true;
+    uint8_t saved_bank0_lsb = 0;
+    uint8_t saved_bank121_lsb = 0;
+    uint8_t saved_drum_program_127 = 0;
+    uint8_t saved_drum_program_120 = 0;
     uint8_t element_reserve = 2;
     uint8_t rcv_channel = 0;
     uint8_t mono_poly = 1;

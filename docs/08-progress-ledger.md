@@ -261,6 +261,36 @@ parity.
       channel` regression coverage.
     - `sxg_sgp2_tests` 188 assertions/8 cases and `sxg_tests` 11 assertions/
       1 case pass after the change.
+  - **Capital-tone fallback parity (DONE, 2026-12-25):**
+    - SGP2.OLD VST + S-YXG50 VST/original differential probes fixed the
+      fallback model in both engines:
+      - Drum banks 118/120/127 ignore LSB and retain the last valid program
+        per drum bank (initial 0). 1-based PC27 (MIDI 26) after PC26 (MIDI 25)
+        keeps the PC26 kit; a fresh invalid kit keeps program 0. Switching
+        drum banks uses the destination bank's saved program, not the previous
+        bank's kit.
+      - Bank 0/119 unassigned LSB rows use that bank's last resolved LSB;
+        missing programs in assigned variation rows fall back to bank LSB 0.
+        SGP2 bank 121 falls back to LSB 0. S-YXG50 bank 121 unassigned LSB
+        rows keep the last resolved bank-121 LSB, matching original/VST.
+      - Unknown MSBs, bank 64 missing programs, and SGP2/drum bank 126 missing
+        programs commit silent patches instead of retaining the old voice.
+      - SGP2 note_on now uses the committed active patch instead of falling
+        back to bank 0/0 and retaining previous voices.
+      - NativeEngine drum lookup now uses classic metadata sections 0..3
+        (GS/XG/SFX/GM2 program-to-block maps) instead of the nearest-lower
+        `kDrumKitBlock`, adds bank 120/126 drum routing, and enables classic
+        external drum voices via section 6 (bank 126 SFX kit now matches the
+        reference level). Program-change resolution tracks active vs pending
+        bank/program state so bank select alone and fallback slots behave like
+        the original driver/VST.
+    - Differential probe matrix (SGP2.OLD `VST` and S-YXG50 `original`/`VST`):
+      all sequence probes selecting fallback voices match reference identity
+      by exact same-probe waveform diff (0.0) or committed silence; no
+      mismatches. Added `SGP2 capital-tone fallback follows reference rules`
+      regression coverage.
+    - `sxg_sgp2_tests` 253 assertions/9 cases and `sxg_tests` 11 assertions/
+      1 case pass.
   - Reset probing (2026-12-25): after program/controller changes, GM/GM2/GS/XG
     resets restore the reference default state on channel 0 (waveform
     correlation 1.0); channel-9 drum resets select the same GM/XG (127) or
