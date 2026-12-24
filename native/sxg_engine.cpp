@@ -699,20 +699,45 @@ MelodicFilter compute_melodic_filter(const uint8_t* elem, const PartState& p,
 
 MelodicFilter compute_drum_filter(const PartState& p, int note,
                                   const uint8_t* desc,
-                                  const ParamTables& tables) {
+                                  const ParamTables& tables,
+                                  const NativeEngine::DrumSetupOverride* d,
+                                  bool xg_mode) {
     MelodicFilter result;
-    // Drum filter base: descriptor byte 12 supplies the base filter type /
-    // resonance floor (>>1 before the resonance shift), while CC74 applies
-    // the same 16-unit-per-step cutoff offset as melodic parts.
-    const int desc12 = desc != nullptr ? static_cast<int>(desc[12]) : 16;
-    int cutoff = 4095 + 16 * (static_cast<int>(p.brightness) - 64) +
+    // XG NRPN 14/15 and SysEx drum setup replace the neutral 64 override
+    // values stored in the driver's per-note drum setup records. In GS
+    // mode (sub_35B96/sub_35BCE) the override byte itself is the index.
+    const int desc11 = desc != nullptr ? static_cast<int>(desc[11]) : 127;
+    int cutoff_index = desc11;
+    if (xg_mode) {
+        const int cutoff_override =
+            (d != nullptr && (d->mask & 1u) != 0) ? static_cast<int>(d->cutoff) : 64;
+        cutoff_index = desc11 + cutoff_override - 64;
+    } else if (d != nullptr && (d->mask & 1u) != 0) {
+        cutoff_index = static_cast<int>(d->cutoff);
+    }
+    if (cutoff_index < 0) cutoff_index = 0;
+    if (cutoff_index > 127) cutoff_index = 127;
+    int cutoff = static_cast<int>(kFilterBase[static_cast<size_t>(cutoff_index)]) +
+                 16 * (static_cast<int>(p.brightness) - 64) +
                  part_aftertouch_filter_units(p, note);
     if (cutoff <= 2048) cutoff = 1;
     if (cutoff > 4095) cutoff = 4095;
     const int word_cutoff = cutoff & 0x7FF;
 
-    int v6c = desc12 >> 1;
-    if (v6c < 0) v6c = 0;
+    const int desc12 = desc != nullptr ? static_cast<int>(desc[12]) : 16;
+    int resonance_index = desc12;
+    if (xg_mode) {
+        const int resonance_override =
+            (d != nullptr && (d->mask & 2u) != 0) ? static_cast<int>(d->resonance) : 64;
+        resonance_index = desc12 + resonance_override - 64;
+        if (resonance_index < 0) resonance_index = 0;
+        if (resonance_index > 127) resonance_index = 127;
+    } else if (d != nullptr && (d->mask & 2u) != 0) {
+        resonance_index = static_cast<int>(d->resonance);
+    }
+    if (resonance_index < 0) resonance_index = 0;
+    if (resonance_index > 127) resonance_index = 127;
+    const int v6c = resonance_index >> 1;
     int v2c = static_cast<int>(p.resonance) - 64;
     if (v2c >= 0) {
         if (v2c < v6c) v2c = v6c;
@@ -734,41 +759,6 @@ MelodicFilter compute_drum_filter(const PartState& p, int note,
         std::memcpy(&result.coefficient_bits, &value, sizeof(value));
     }
     return result;
-}
-
-void apply_drum_filter_override(VoiceParamState& voice,
-                                const NativeEngine::DrumSetupOverride* d,
-                                const ParamTables& tables) {
-    if (d == nullptr || d->mask == 0) return;
-    if ((d->mask & 1u) != 0) {
-        const int delta = (static_cast<int>(d->cutoff) - 64) * 16;
-        auto tune_cutoff = [&](int off) {
-            const uint32_t field = get_u32(voice, off);
-            int param = static_cast<int>((field >> 15) & 0x7FFu);
-            param += delta;
-            if (param < 0) param = 0;
-            if (param < 1) param = 1;
-            if (param > 2047) param = 2047;
-            put_u32(voice, off, static_cast<uint32_t>(param | 0x800) << 15);
-        };
-        tune_cutoff(72);
-    }
-    if ((d->mask & 2u) != 0) {
-        const int offset = static_cast<int>(d->resonance) - 64;
-        int filter_type = 4 + (offset >= 0 ? offset / 16 : (offset - 15) / 16);
-        if (filter_type < 0) filter_type = 0;
-        if (filter_type > 31) filter_type = 31;
-        if (static_cast<size_t>(filter_type) < tables.table47bc0.size()) {
-            const float coeff = tables.table47bc0[static_cast<size_t>(filter_type)];
-            uint32_t bits = 0;
-            std::memcpy(&bits, &coeff, sizeof(bits));
-            put_u32(voice, 124, bits);
-        }
-        uint32_t fv = get_u32(voice, 24);
-        if (filter_type == 4) fv |= 0x4000u;
-        else fv &= ~0x4000u;
-        put_u32(voice, 24, fv);
-    }
 }
 
 uint32_t part_gain_index(const PartState& p, int sound117 = 86,
@@ -3417,16 +3407,15 @@ void NativeEngine::refresh_voice_filter(int channel) {
             const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
             const int note = voice_note_[static_cast<size_t>(i)];
             if (desc == nullptr || params_.tables == nullptr || note < 0) continue;
-            const MelodicFilter filter =
-                compute_drum_filter(part, note, desc, *params_.tables);
+            const MelodicFilter filter = compute_drum_filter(
+                part, note, desc, *params_.tables,
+                drum_setup_for(channel, note), voice_mode_ != 0);
             put_u32(*voice, 72, filter.cutoff_field);
             put_u32(*voice, 124, filter.coefficient_bits);
             uint32_t vf = get_u32(*voice, 24);
             if (filter.filter_type == 4) vf |= 0x4000u;
             else vf &= ~0x4000u;
             put_u32(*voice, 24, vf);
-            apply_drum_filter_override(*voice, drum_setup_for(channel, note),
-                                       *params_.tables);
             continue;
         }
         const uint8_t* elem = voice_element_[static_cast<size_t>(i)];
@@ -3540,17 +3529,22 @@ void NativeEngine::refresh_voice_sends(int channel) {
         const DrumSetupOverride* d =
             (voice_is_drum_[static_cast<size_t>(i)] != 0 && note >= 0)
                 ? drum_setup_for(channel, note) : nullptr;
-        if (d != nullptr && d->mask != 0) {
-            if ((d->mask & (1u << 8)) != 0) rev = d->reverb_send;
-            if ((d->mask & (1u << 9)) != 0) cho = d->chorus_send;
-            if ((d->mask & (1u << 10)) != 0) var = d->variation_send;
-        } else {
-            const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
-            if (voice_is_drum_[static_cast<size_t>(i)] != 0 && desc != nullptr) {
-                rev = static_cast<uint8_t>((static_cast<int>(part.reverb_send) * desc[5]) >> 7);
-                cho = static_cast<uint8_t>((static_cast<int>(part.chorus_send) * desc[6]) >> 7);
-                var = static_cast<uint8_t>((static_cast<int>(part.variation_send) * desc[7]) >> 7);
+        const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
+        if (voice_is_drum_[static_cast<size_t>(i)] != 0 &&
+            (desc != nullptr || d != nullptr)) {
+            // Drum setup send bytes are per-note scaling factors applied to
+            // the part send, matching sub_36F41 (default: descriptor bytes).
+            int rev_scale = desc != nullptr ? desc[5] : 127;
+            int cho_scale = desc != nullptr ? desc[6] : 127;
+            int var_scale = desc != nullptr ? desc[7] : 127;
+            if (d != nullptr && d->mask != 0) {
+                if ((d->mask & (1u << 8)) != 0) rev_scale = d->reverb_send;
+                if ((d->mask & (1u << 9)) != 0) cho_scale = d->chorus_send;
+                if ((d->mask & (1u << 10)) != 0) var_scale = d->variation_send;
             }
+            rev = static_cast<uint8_t>((static_cast<int>(part.reverb_send) * rev_scale) >> 7);
+            cho = static_cast<uint8_t>((static_cast<int>(part.chorus_send) * cho_scale) >> 7);
+            var = static_cast<uint8_t>((static_cast<int>(part.variation_send) * var_scale) >> 7);
         }
         if (xg_effects_[2].connection == 0) {
             var = (xg_effects_[2].part == 127 ||
@@ -4194,7 +4188,8 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             put_u32(*voice, 280, 4u << 19);  // sub_3BD70 byte_F45C9 = 4
             put_u32(*voice, 300, scale * params_.tables->table47d40[52]);
             const MelodicFilter drum_filter = compute_drum_filter(
-                part, note, drum_descriptor, *params_.tables);
+                part, note, drum_descriptor, *params_.tables, drum_override,
+                voice_mode_ != 0);
             put_u32(*voice, 72, drum_filter.cutoff_field);
             put_u32(*voice, 124, drum_filter.coefficient_bits);
             uint32_t vf = get_u32(*voice, 24);
@@ -4278,7 +4273,6 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             }
             put_u32(*voice, 24, vf);
             if (drum_override != nullptr && drum_override->mask != 0) {
-                apply_drum_filter_override(*voice, drum_override, *params_.tables);
                 if ((drum_override->mask & 4u) != 0) {
                     const int offset = static_cast<int>(drum_override->attack) - 64;
                     const float factor = std::pow(2.0f, -static_cast<float>(offset) / 64.0f);
@@ -4405,20 +4399,26 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         put_u32(*voice, 84, right);
         put_u32(*voice, 248, left);
         put_u32(*voice, 252, right);
-        uint8_t rev_send =
-            (drum_override != nullptr && (drum_override->mask & (1u << 8)) != 0)
-                ? drum_override->reverb_send : part.reverb_send;
-        uint8_t cho_send =
-            (drum_override != nullptr && (drum_override->mask & (1u << 9)) != 0)
-                ? drum_override->chorus_send : part.chorus_send;
-        uint8_t var_send =
-            (drum_override != nullptr && (drum_override->mask & (1u << 10)) != 0)
-                ? drum_override->variation_send : part.variation_send;
-        if (is_drum && drum_descriptor != nullptr &&
-            (drum_override == nullptr || drum_override->mask == 0)) {
-            rev_send = static_cast<uint8_t>((static_cast<int>(part.reverb_send) * drum_descriptor[5]) >> 7);
-            cho_send = static_cast<uint8_t>((static_cast<int>(part.chorus_send) * drum_descriptor[6]) >> 7);
-            var_send = static_cast<uint8_t>((static_cast<int>(part.variation_send) * drum_descriptor[7]) >> 7);
+        uint8_t rev_send = part.reverb_send;
+        uint8_t cho_send = part.chorus_send;
+        uint8_t var_send = part.variation_send;
+        if (is_drum && (drum_descriptor != nullptr || drum_override != nullptr)) {
+            // Sub_36F41 scales each part send by the per-note drum setup
+            // byte; defaults come from descriptor bytes 5/6/7.
+            int rev_scale = drum_descriptor != nullptr ? drum_descriptor[5] : 127;
+            int cho_scale = drum_descriptor != nullptr ? drum_descriptor[6] : 127;
+            int var_scale = drum_descriptor != nullptr ? drum_descriptor[7] : 127;
+            if (drum_override != nullptr && drum_override->mask != 0) {
+                if ((drum_override->mask & (1u << 8)) != 0)
+                    rev_scale = drum_override->reverb_send;
+                if ((drum_override->mask & (1u << 9)) != 0)
+                    cho_scale = drum_override->chorus_send;
+                if ((drum_override->mask & (1u << 10)) != 0)
+                    var_scale = drum_override->variation_send;
+            }
+            rev_send = static_cast<uint8_t>((static_cast<int>(part.reverb_send) * rev_scale) >> 7);
+            cho_send = static_cast<uint8_t>((static_cast<int>(part.chorus_send) * cho_scale) >> 7);
+            var_send = static_cast<uint8_t>((static_cast<int>(part.variation_send) * var_scale) >> 7);
         }
         // Variation connection 0 is insertion: only the selected part is
         // routed through slice3 (and CC94 has no effect in that mode).

@@ -54,11 +54,25 @@ Known remaining model limits:
 - Original driver `sub_28320`/`sub_211F9` secondary coefficient bookkeeping is
   not yet ported; the audio paths exercised by the test corpus only need the
   main builder outputs and `CBEB8` routing/offset table, which are ported.
- - The stereo width / residual timbre deltas below remain open for specific
-   effect combinations (notably the AB Legacy variation preset).
- - **TODO:** Missing SysEx effects are evident in `F-Zero_GX_Intro.mid`,
-   particularly on channel 9. Compare its channel-9 SysEx/effect setup against
-   VST (noting any original-vs-VST difference first) and close the native gap.
+- The stereo width / residual timbre deltas below remain open for specific
+  effect combinations (notably the AB Legacy variation preset).
+
+## Drum setup NRPN fix (F-Zero channel 9, 2026-12-24)
+
+Isolated channel-9 spectral comparisons showed the F-Zero defect came from
+channel-9 drum-setup NRPNs, not the Effect1 SysEx block:
+
+- `14` cutoff and `15` resonance now use the driver's `word_50B98` index
+  formulas (`sub_35B96`/`sub_35BCE`/`sub_35C0A`), including descriptor +
+  override arithmetic in XG mode and direct override indexing in GS mode.
+- Drum send bytes 5/6/7 now scale part sends (`sub_36F41`) rather than acting as
+  direct send levels; this fixes note 54's reverb-send override in F-Zero.
+- Isolated note-40 NRPN probes match VST/original for cutoff and
+  cutoff+resonance; note-54 reverb-send probes match the relative wet-tail
+  increase. Isolated channel-9 F-Zero `1.2–3 kHz` energy in the 26–32 s and
+  54–62 s sections recovered from `0.30/0.21` to `1.07/1.10` versus VST.
+- `nrpndecay.mid` improved native/original RMS `0.956 -> 0.996` and
+  native/VST `0.919 -> 0.958`.
 
 ## Five nominated MIDI files (30 s metrics)
 

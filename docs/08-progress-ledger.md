@@ -137,7 +137,7 @@ fully wired into normal playback.
 | NRPN `01 08/09/0A` Vibrato Rate/Depth/Delay | PARTIAL | Rate/depth applied; delay stored only. |
 | NRPN `01 20/21` Filter Cutoff/Resonance | DONE | Mapped to part brightness/resonance and active filters. |
 | NRPN `01 63/64/66` EG Attack/Decay/Release | DONE | Part times updated; NRPN 01 64 also updates active drum envelopes. |
-| Drum NRPN `14..1F` (drum setup pitch/level/pan/sends/filter/EG) | DONE | `drum_setup_` overrides; active/new-note application as tested. |
+| Drum NRPN `14..1F` (drum setup pitch/level/pan/sends/filter/EG) | DONE | `drum_setup_` overrides; active/new-note application as tested. Cutoff/resonance now follow the driver `sub_35B96`/`sub_35BCE`/`sub_35C0A` indexing into `word_50B98`; send fields 5/6/7 are per-note scaling factors applied to part sends (`sub_36F41`), not direct send levels. |
 | XG NRPN `01 64` decay parity | PARTIAL | State/rate updates work and original player drain was fixed; residual spectral delta remains in `nrpndecay.mid` comparison (see verification). |
 
 ### System Exclusive
@@ -231,9 +231,34 @@ fully wired into normal playback.
 3. **Multi-part remaining live fields**: vibrato delay, receive-channel routing, assign-mode/key-assign behavior; velocity sense/detune/mono implemented.
 4. **Reverb/chorus edit parameter coverage** (remaining 16-parameter fields and pre-LPF/character mapping).
 5. **Variation coverage**: detailed parameter maps, full connection/system routing and control-depth application; driver dispatch table families are wired for ported kernels, while unported families (`23F90`, `24416`, `2442C`, `250B5`) still use the portable fallback.
- 6. **GS/TG300B completeness**: GS tone-map/bank remap, assign modes, TG300-specific parameters; QS300 bulk dump.
- 7. **Cleanup residual**: native engine ad-hoc debug hooks removed; original reference tool retains its diagnostic env switches.
- 8. **Sysex effect gaps in `F-Zero_GX_Intro.mid`:** Missing SysEx effects are evident in this file, particularly on channel 9. Audit its channel-9 SysEx/effect setup against the VST reference (recording any original-vs-VST discrepancy first), then close the corresponding native effect/SysEx gap.
+6. **GS/TG300B completeness**: GS tone-map/bank remap, assign modes, TG300-specific parameters; QS300 bulk dump.
+7. **Cleanup residual**: native engine ad-hoc debug hooks removed; original reference tool retains its diagnostic env switches.
+
+## Drum setup NRPN parity fix (2026-12-24)
+
+The channel-9 F-Zero defect was localized by spectral comparison of isolated
+channel-9 renders and confirmed with channel-9 NRPN variants:
+
+- F-Zero channel 9 carries drum-setup NRPNs (`14` cutoff, `15` resonance,
+  `18` pitch coarse, `1D` reverb send), not per-channel SysEx. The original
+  driver's XG cutoff path indexes `word_50B98` with
+  `descriptor[11] + override[11] - 64` (`sub_35B96`), the resonance path uses
+  `descriptor[12] + override[12] - 64` then `>> 1` (`sub_35BCE`) through
+  `sub_35C0A`, and drum send bytes 5/6/7 scale the part sends (`sub_36F41`).
+  Native had applied cutoff/resonance as linear parameter deltas/filter-type
+  replacements and treated send bytes as direct levels; both are now fixed,
+  with GS-mode override indexing kept separate.
+- Isolated note-40 NRPN probes now match both references for cutoff 28
+  (`1.2–3 kHz` response 0.84 native / 0.79 VST / 0.79 original) and combined
+  cutoff 28 + resonance 105 (`2.48 / 2.36 / 2.40`); note-54 reverb-send 127
+  raises the wet tail by 1.30x native, 1.34x VST, and 1.24x original.
+- Channel-9 F-Zero 26–32 s and 54–62 s `1.2–3 kHz` energy ratios recovered
+  from `0.30/0.21` (native/VST) to `1.07/1.10`; overall isolated channel-9
+  native/VST RMS moved `0.986 -> 1.021` with spectral cosine
+  `0.971 -> 0.986`.
+- Regression check: `nrpndecay.mid` native/original RMS improved
+  `0.956 -> 0.996` and native/VST `0.919 -> 0.958` with envelope correlation
+  unchanged at `0.981`.
 
 ## Latest verified update (2026-12-23)
 
