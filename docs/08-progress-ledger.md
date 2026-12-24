@@ -231,8 +231,9 @@ fully wired into normal playback.
 3. **Multi-part remaining live fields**: vibrato delay, receive-channel routing, assign-mode/key-assign behavior; velocity sense/detune/mono implemented.
 4. **Reverb/chorus edit parameter coverage** (remaining 16-parameter fields and pre-LPF/character mapping).
 5. **Variation coverage**: detailed parameter maps, full connection/system routing and control-depth application; driver dispatch table families are wired for ported kernels, while unported families (`23F90`, `24416`, `2442C`, `250B5`) still use the portable fallback.
-6. **GS/TG300B completeness**: GS tone-map/bank remap, assign modes, TG300-specific parameters; QS300 bulk dump.
-7. **Cleanup residual**: native engine ad-hoc debug hooks removed; original reference tool retains its diagnostic env switches.
+ 6. **GS/TG300B completeness**: GS tone-map/bank remap, assign modes, TG300-specific parameters; QS300 bulk dump.
+ 7. **Cleanup residual**: native engine ad-hoc debug hooks removed; original reference tool retains its diagnostic env switches.
+ 8. **Sysex effect gaps in `F-Zero_GX_Intro.mid`:** Missing SysEx effects are evident in this file, particularly on channel 9. Audit its channel-9 SysEx/effect setup against the VST reference (recording any original-vs-VST discrepancy first), then close the corresponding native effect/SysEx gap.
 
 ## Latest verified update (2026-12-23)
 

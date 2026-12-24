@@ -54,8 +54,11 @@ Known remaining model limits:
 - Original driver `sub_28320`/`sub_211F9` secondary coefficient bookkeeping is
   not yet ported; the audio paths exercised by the test corpus only need the
   main builder outputs and `CBEB8` routing/offset table, which are ported.
-- The stereo width / residual timbre deltas below remain open for specific
-  effect combinations (notably the AB Legacy variation preset).
+ - The stereo width / residual timbre deltas below remain open for specific
+   effect combinations (notably the AB Legacy variation preset).
+ - **TODO:** Missing SysEx effects are evident in `F-Zero_GX_Intro.mid`,
+   particularly on channel 9. Compare its channel-9 SysEx/effect setup against
+   VST (noting any original-vs-VST difference first) and close the native gap.
 
 ## Five nominated MIDI files (30 s metrics)
 
