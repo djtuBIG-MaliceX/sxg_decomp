@@ -44,6 +44,7 @@ struct Options {
     double tail_seconds = 2.0;
     double duration_seconds = -1.0;
     bool start_logging = false;
+    bool offline = false;
     bool fast_midi_argument = false;
     bool quiet = false;
     bool list_midi = false;
@@ -68,6 +69,7 @@ int usage() {
         << "  --midi-device N    live MIDI input device index (default: first)\n"
         << "  --fast-midi        force fine-grained SMF event dispatch for this run\n"
         << "                     (offline playback only; overrides config.ini)\n"
+        << "  --offline          render as fast as possible to WAV (no realtime audio)\n"
         << "  --config PATH      config.ini path (default: search near executable,\n"
         << "                     ancestors, then working directory; SYXG50_CONFIG\n"
         << "                     overrides the search)\n"
@@ -134,6 +136,8 @@ bool parse_args(int argc, char** argv, Options& opt) {
             std::exit(0);
         } else if (arg == "--fast-midi") {
             opt.fast_midi_argument = true;
+        } else if (arg == "--offline") {
+            opt.offline = true;
         } else if (arg == "--config") {
             const char* v = need_value("--config");
             if (!v) return false;
@@ -200,6 +204,10 @@ bool parse_args(int argc, char** argv, Options& opt) {
             std::cerr << "error: unexpected argument " << arg << "\n";
             return false;
         }
+    }
+    if (opt.offline && opt.midi_path.empty()) {
+        std::cerr << "error: --offline requires a MIDI file\n";
+        return false;
     }
     if (opt.midi_path.empty() && !opt.list_midi && !opt.list_devices && opt.midi_device < -1) {
         std::cerr << "error: invalid MIDI device index\n";
@@ -475,11 +483,14 @@ int run_playback(const Options& opt) {
         std::cerr << "error: " << audio_error << "\n";
         return 1;
     }
-    auto audio = sxg::create_audio_output(opt.backend, opt.rate, audio_error,
-                                          audio_device_index);
-    if (!audio) {
-        std::cerr << "error: " << audio_error << "\n";
-        return 1;
+    std::unique_ptr<sxg::AudioOutput> audio;
+    if (!opt.offline) {
+        audio = sxg::create_audio_output(opt.backend, opt.rate, audio_error,
+                                         audio_device_index);
+        if (!audio) {
+            std::cerr << "error: " << audio_error << "\n";
+            return 1;
+        }
     }
 
     std::unique_ptr<sxg::MidiInput> midi_input;
@@ -520,7 +531,7 @@ int run_playback(const Options& opt) {
         }
     };
 
-    if (opt.start_logging && !start_logging()) {
+    if ((opt.start_logging || opt.offline) && !start_logging()) {
         return 1;
     }
 
@@ -538,7 +549,8 @@ int run_playback(const Options& opt) {
             std::cout << "native playback: " << opt.midi_path
                       << " (" << smf.events.size() << " events, "
                       << total_frames / static_cast<double>(opt.rate)
-                      << "s, " << opt.rate << " Hz, " << audio->name() << ")\n";
+                      << "s, " << opt.rate << " Hz, "
+                      << (audio ? audio->name() : "offline") << ")\n";
         }
         std::cout << "Press W to toggle WAV logging, Q/Esc to stop.\n";
     }
@@ -589,7 +601,7 @@ int run_playback(const Options& opt) {
             }
         }
 
-        if (!audio->ready()) {
+        if (audio && !audio->ready()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
         }
@@ -649,8 +661,10 @@ int run_playback(const Options& opt) {
 
             engine.render_block(n, block.data(), 4);
         }
-        while (!audio->submit(block.data(), n)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (audio) {
+            while (!audio->submit(block.data(), n)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
         }
         if (logging) {
             logger.write(block.data(), n);
@@ -669,7 +683,9 @@ int run_playback(const Options& opt) {
             dispatch_midi_message(engine, state, bytes);
         });
     }
-    audio->drain();
+    if (audio) {
+        audio->drain();
+    }
     if (logger.is_open()) {
         logger.close();
     }

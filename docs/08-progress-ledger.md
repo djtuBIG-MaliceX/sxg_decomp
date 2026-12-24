@@ -264,7 +264,10 @@ channel-9 renders and confirmed with channel-9 NRPN variants:
 
 - **`fast_midi` (DONE, opt-in):** `sxg_config` parses `fast_midi` (default
   false); `--fast-midi` overrides it on `sxg_native_tool native-render` and
-  offline `sxg_native_play` (live MIDI remains block-rate). Both keep the exact default 512-frame
+  offline `sxg_native_play` (live MIDI remains block-rate). `sxg_native_play
+  --offline` renders a file to WAV without an audio backend or realtime pacing
+  (`--offline --fast-midi` completed a 1 s probe in ~0.11 s and matched the
+  `sxg_native_tool --fast-midi` PCM exactly). Both keep the exact default 512-frame
   event-drain path when false; when true, `NativeEngine` renders voices in
   4-internal-frame segments inside each 512-frame effects/output block and
   invokes a callback before each segment so `sxg_native_tool` dispatches queued

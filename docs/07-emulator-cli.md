@@ -269,6 +269,9 @@ Options:
   in [`10-platform-workers.md`](10-platform-workers.md).
 - `--fast-midi` forces fine-grained SMF event dispatch for offline playback
   (overrides `config.ini`; live MIDI input remains block-rate).
+- `--offline` renders a MIDI file to WAV as fast as possible without opening
+  an audio backend or realtime pacing (the WAV target is written immediately;
+  requires a MIDI file).
 - `--rate` selects 11025, 22050, or 44100 Hz (default 44100).
 - `--poly N` sets the native engine voice limit (24–512, default 512).
 - `--block FRAMES` sets the render block size (default 512).

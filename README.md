@@ -166,6 +166,10 @@ sxg_native_play --list-midi
 sxg_native_play --list-devices
 # select a listed audio output by index or name substring
 sxg_native_play --backend waveout --audio-device 1 --meta sxgbin41.tbl --wave sxgwave4.tbl song.mid
+# fast offline WAV render (no realtime pacing/audio backend)
+sxg_native_play --offline --wav out.wav song.mid
+# offline render with fine-grained MIDI dispatch
+sxg_native_play --offline --fast-midi --wav out.fast.wav song.mid
 # press W to toggle WAV logging (default: song.native.wav or
 # sxg_live.native.wav), Q/Esc to stop
 ```
