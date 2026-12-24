@@ -13,12 +13,6 @@ the goal is to bring XG MIDI multiplatform!
 
 ## Quick start
 
-32-bit Windows/Linux builds link the original/VST hosts directly. 64-bit
-Windows/Linux builds produce launchers that spawn the 32-bit worker helper
-(`sxg_original_worker` / `sxg_vst_worker`); place the workers beside the
-executable, under `worker/`, or point `SYXG50_WORKER` at them. See
-[`docs/10-platform-workers.md`](docs/10-platform-workers.md).
-
 ```bash
 ## compile
 cmake -B build-win32 -A Win32
@@ -45,17 +39,11 @@ cmake --build build-win64 --config Release
 
 ```
 
+-# Note: 32-bit Windows/Linux builds link the original/VST hosts directly. 64-bit Windows/Linux builds produce launchers that spawn the 32-bit worker helper (`sxg_original_worker` / `sxg_vst_worker`); place the workers beside the executable, under `worker/`, or point `SYXG50_WORKER` at them. See [`docs/10-platform-workers.md`](docs/10-platform-workers.md).
+
 ## CI builds
 
-[`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) builds and tests the portable native targets on Windows, Linux, and macOS:
-
-- `windows-x86` (`cmake -A Win32`, `-DSXG_BUILD_TESTS=ON`) builds `sxg_native_play.exe`, `sxg_native_tool.exe`, `syxg50_clap.clap`, standalone 32-bit `sxg_original_play.exe`/`sxg_vst_play.exe`, the 32-bit `sxg_original_worker.exe`/`sxg_vst_worker.exe` helpers, and the Catch2 tests.
-- `windows-x64` (`cmake -A x64`, `-DSXG_BUILD_TESTS=ON`) builds 64-bit native tools/plugin plus 64-bit original/VST launchers and packages the 32-bit Windows workers under `worker/`.
-- `linux-x86` cross-builds 32-bit Linux native tools/plugin, standalone 32-bit original/VST players, and native 32-bit ELF worker helpers.
-- `linux-x64` builds 64-bit native tools/plugin plus 64-bit original/VST launchers and packages the native 32-bit Linux workers under `worker/`. No Wine is used.
-- `macos-x64` builds the portable native targets with the AudioQueue/CoreAudio/CoreMIDI backends.
-- Each job runs `ctest` (where tests are built), smoke-tests `--help`, and uploads a platform archive (`syxg50-windows-x86.zip`, `syxg50-windows-x64.zip`, `syxg50-linux-x86.tar.gz`, `syxg50-linux-x64.tar.gz`, `syxg50-macos-x64.tar.gz`) containing the portable binaries/plugin, `config.ini`, and `LICENSE.md`. No original driver binaries or ROM tables are packaged.
-- Pushes to `master` (and manual `workflow_dispatch` runs) publish or update the `nightly` GitHub release with checksums. Pull requests build and test only.
+[`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) builds and tests the portable native targets on Windows, Linux, and macOS. All nightly builds made available as they're committed.
 
 ### Linux and macOS support
 
@@ -106,7 +94,7 @@ Special thanks:
 - Soundshock and NightFright2k19 [SXG-Create-NF](https://github.com/NightFright2k19/SXG-Create-NF) for improving on the idea of transplanting new sounds to the existing S-YXG50 VST.
 - OnjLouis [SYXG100-Hybrid](https://github.com/OnjLouis/syxg100-hybrid) for the VXD/DLL hook inspiration and kickstarting the concept of transplanting old softsynths outside of Win9x.
 - tarboh [S-MU2000](https://github.com/tarboh/S-MU2000) for fixing up MAME's swp30 emulation and effectively bringing the MU1000/2000 to the desktop.
-- mudlord, kode54 and Falcosoft, for (VST MIDI Driver)[https://github.com/Falcosoft/vstdriver].
+- mudlord, kode54 and Falcosoft, for [VST MIDI Driver](https://github.com/Falcosoft/vstdriver).
 
 Yamaha XG are trademarks of Yamaha Corporation, and are NOT affiliated with this project.
 
