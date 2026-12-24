@@ -230,9 +230,9 @@ private:
     bool start_zone_voice(int channel, int note, int velocity,
                           const sgp2::EntryMatch& match);
     double sample_at(double frame) const;
-    void init_reverb();
     void reset_reverb();
-    void process_reverb(double in_l, double in_r, double* out_l, double* out_r);
+    void process_reverb_chunk(double* dry_l, double* dry_r,
+                              const double* send_mono);
     void reset_chorus();
     void process_chorus_chunk(double* dry_l, double* dry_r,
                               const double* send_l, const double* send_r);
@@ -250,22 +250,24 @@ private:
     std::array<Part, kPartCount> parts_{};
     std::array<Voice, kMaxVoices> voices_{};
 
-    // Lightweight stereo feedback-delay reverb (~Freeverb topology).
-    std::array<std::vector<float>, 4> reverb_comb_l_{};
-    std::array<std::vector<float>, 4> reverb_comb_r_{};
-    std::array<size_t, 4> reverb_comb_pos_l_{};
-    std::array<size_t, 4> reverb_comb_pos_r_{};
-    std::array<float, 4> reverb_comb_lp_l_{};
-    std::array<float, 4> reverb_comb_lp_r_{};
-    std::array<std::vector<float>, 2> reverb_ap_l_{};
-    std::array<std::vector<float>, 2> reverb_ap_r_{};
-    std::array<size_t, 2> reverb_ap_pos_l_{};
-    std::array<size_t, 2> reverb_ap_pos_r_{};
+    // Reference SGP2 reverb type-1 chain (renderer vtable 0x10094CB0):
+    // pre-filter (sub_10046F40), delay network (sub_1003A560), and return
+    // smooth mix (sub_10047750).
+    std::vector<float> reverb_ring_;
+    uint32_t reverb_pos_ = 0;
+    double reverb_pf_x_ = 0.0;
+    double reverb_pf_y1_ = 0.0;
+    double reverb_pf_y2_ = 0.0;
+    double reverb_hist_[4] = {0.0, 0.0, 0.0, 0.0};
+    double reverb_return_gain_ = 0.0;
+    bool reverb_gate_latched_ = false;
+    bool reverb_mix_latched_ = false;
+    int reverb_quiet_counter_ = 0;
 
     // Reference SGP2 chorus type-1 chain (renderer vtable 0x10094CB0):
     // pre-filter (sub_100467B0), modulated delay ring (sub_100468C0), and
     // return mix (sub_100478A0).
-    std::array<float, 32768> chorus_ring_{};
+    std::vector<float> chorus_ring_;
     double chorus_pf_x_[2] = {0.0, 0.0};
     double chorus_pf_y1_[2] = {0.0, 0.0};
     double chorus_pf_y2_[2] = {0.0, 0.0};

@@ -204,14 +204,12 @@ void Sgp2Engine::configure(const sgp2::Metadata& metadata,
     polyphony_ = std::clamp(polyphony, 1, kMaxVoices);
     ready_ = wave_ != nullptr && wave_bytes_ >= 2 &&
              wave_bank_.samples.size() >= metadata_.samples.size();
-    init_reverb();
     reset();
 }
 
 void Sgp2Engine::set_sample_rate(int rate_hz) {
     if (rate_hz > 0) {
         sample_rate_ = rate_hz;
-        init_reverb();
         reset_reverb();
         reset_chorus();
     }
@@ -281,41 +279,23 @@ void Sgp2Engine::reset() {
     reset_chorus();
 }
 
-void Sgp2Engine::init_reverb() {
-    static constexpr int kCombL[4] = {1116, 1188, 1277, 1356};
-    static constexpr int kCombR[4] = {1139, 1211, 1300, 1379};
-    static constexpr int kApL[2] = {556, 441};
-    static constexpr int kApR[2] = {579, 464};
-    const double scale = static_cast<double>(sample_rate_) / 44100.0;
-    auto scaled = [&](int delay) {
-        return static_cast<size_t>(std::max(8, static_cast<int>(std::lround(delay * scale))));
-    };
-    for (size_t i = 0; i < 4; ++i) {
-        reverb_comb_l_[i].assign(scaled(kCombL[i]), 0.0f);
-        reverb_comb_r_[i].assign(scaled(kCombR[i]), 0.0f);
-    }
-    for (size_t i = 0; i < 2; ++i) {
-        reverb_ap_l_[i].assign(scaled(kApL[i]), 0.0f);
-        reverb_ap_r_[i].assign(scaled(kApR[i]), 0.0f);
-    }
-    reset_reverb();
-}
-
 void Sgp2Engine::reset_reverb() {
-    for (auto& v : reverb_comb_l_) std::fill(v.begin(), v.end(), 0.0f);
-    for (auto& v : reverb_comb_r_) std::fill(v.begin(), v.end(), 0.0f);
-    for (auto& v : reverb_ap_l_) std::fill(v.begin(), v.end(), 0.0f);
-    for (auto& v : reverb_ap_r_) std::fill(v.begin(), v.end(), 0.0f);
-    reverb_comb_pos_l_.fill(0);
-    reverb_comb_pos_r_.fill(0);
-    reverb_comb_lp_l_.fill(0.0f);
-    reverb_comb_lp_r_.fill(0.0f);
-    reverb_ap_pos_l_.fill(0);
-    reverb_ap_pos_r_.fill(0);
+    reverb_ring_.assign(131072, 0.0f);
+    reverb_pos_ = 0;
+    reverb_pf_x_ = 0.0;
+    reverb_pf_y1_ = 0.0;
+    reverb_pf_y2_ = 0.0;
+    for (double& h : reverb_hist_) {
+        h = 0.0;
+    }
+    reverb_return_gain_ = 0.0;
+    reverb_gate_latched_ = false;
+    reverb_mix_latched_ = false;
+    reverb_quiet_counter_ = 0;
 }
 
 void Sgp2Engine::reset_chorus() {
-    chorus_ring_.fill(0.0f);
+    chorus_ring_.assign(32768, 0.0f);
     for (int ch = 0; ch < 2; ++ch) {
         chorus_pf_x_[ch] = 0.0;
         chorus_pf_y1_[ch] = 0.0;
@@ -330,43 +310,254 @@ void Sgp2Engine::reset_chorus() {
     effect_sample_pos_ = 0;
 }
 
-void Sgp2Engine::process_reverb(double in_l, double in_r,
-                                double* out_l, double* out_r) {
-    const float input = static_cast<float>((in_l + in_r) * 0.5);
-    const float feedback = 0.90f;
-    const float damping = 0.85f;
-    auto process_channel = [&](std::array<std::vector<float>, 4>& combs,
-                               std::array<size_t, 4>& cpos,
-                               std::array<float, 4>& lp,
-                               std::array<std::vector<float>, 2>& aps,
-                               std::array<size_t, 2>& apos) -> double {
-        float sum = 0.0f;
-        for (size_t i = 0; i < 4; ++i) {
-            auto& buf = combs[i];
-            if (buf.empty()) continue;
-            const size_t pos = cpos[i];
-            const float delayed = buf[pos];
-            lp[i] += damping * (delayed - lp[i]);
-            buf[pos] = input + lp[i] * feedback;
-            cpos[i] = (pos + 1) % buf.size();
-            sum += delayed;
+void Sgp2Engine::process_reverb_chunk(double* dry_l, double* dry_r,
+                                      const double* send_mono) {
+    // SGP2.OLD reverb type 1, SIMD renderer (vtable 0x10094CB0).
+    // Send trim ramps linearly every 512 frames from 0 to p58 0x110 (-2.0).
+    const int block_index = static_cast<int>(effect_sample_pos_ / 512u);
+    double send_coeff = 0.0;
+    if (block_index >= 26) {
+        send_coeff = -2.0;
+    } else if (block_index > 0) {
+        send_coeff = -(5.0 / 64.0) * static_cast<double>(block_index);
+    }
+    double sl[64];
+    for (int i = 0; i < 64; ++i) {
+        sl[i] = send_mono[i] * send_coeff;
+    }
+
+    constexpr double kHotThreshold = 1.0 / 8192.0;
+    auto hot = [](const double* a, const double* b, double threshold) {
+        for (int i = 0; i < 64; ++i) {
+            if (std::fabs(a[i]) >= threshold ||
+                (b != nullptr && std::fabs(b[i]) >= threshold)) {
+                return true;
+            }
         }
-        for (size_t i = 0; i < 2; ++i) {
-            auto& buf = aps[i];
-            if (buf.empty()) continue;
-            const size_t pos = apos[i];
-            const float delayed = buf[pos];
-            const float out = -input + delayed; // Freeverb-style allpass input mixed
-            buf[pos] = input + delayed * 0.5f;
-            apos[i] = (pos + 1) % buf.size();
-            sum += out * 0.5f;
-        }
-        return static_cast<double>(sum);
+        return false;
     };
-    *out_l = process_channel(reverb_comb_l_, reverb_comb_pos_l_,
-                             reverb_comb_lp_l_, reverb_ap_l_, reverb_ap_pos_l_);
-    *out_r = process_channel(reverb_comb_r_, reverb_comb_pos_r_,
-                             reverb_comb_lp_r_, reverb_ap_r_, reverb_ap_pos_r_);
+    if (!reverb_mix_latched_ && hot(sl, nullptr, kHotThreshold)) {
+        reverb_gate_latched_ = true;
+        reverb_quiet_counter_ = 0;
+    }
+    if (!reverb_gate_latched_) {
+        return;
+    }
+
+    // sub_10046F40 / scalar 1003A560 pre-filter on the mono send block.
+    constexpr double kPfA = 0.986328125;  // p58 0x2f0
+    constexpr double kPfB = 1.25;         // p58 0x2e0
+    constexpr double kPfC = -1.25;        // p58 0x2d0
+    constexpr double kPfD = 0.296875;     // p58 0x310
+    constexpr double kPfE = 0.40625;      // p58 0x320
+    constexpr double kPfF = 0.296875;     // p58 0x300
+    for (int i = 0; i < 64; ++i) {
+        const double x = sl[i];
+        const double v5 = kPfA * reverb_pf_y1_ + kPfB * x;
+        const double v6 = kPfC * reverb_pf_x_;
+        reverb_pf_x_ = x;
+        const double v7 = v5 + v6;
+        const double y2 =
+            v7 * kPfD + kPfE * reverb_pf_y2_ + kPfF * reverb_pf_y1_;
+        reverb_pf_y2_ = y2;
+        reverb_pf_y1_ = v7;
+        sl[i] = y2;
+    }
+
+    // SIMD renderer 10046F40 processes four time samples per vector lane
+    // and rounds every ring delay to a four-sample boundary. This is the
+    // same math expressed with portable 4-lane arrays (no intrinsics).
+    const double rate_scale =
+        static_cast<double>(sample_rate_) / 44100.0;
+    auto field_delay = [](uint32_t field) -> uint32_t {
+        switch (field) {
+            case 100: return 7387;
+            case 104: return 11744;
+            case 108: return 14605;
+            case 112: return 17080;
+            case 116: return 7744;
+            case 120: return 11303;
+            case 124: return 14722;
+            case 128: return 16920;
+            case 132: return 18991;
+            case 144: return 1255;
+            case 148: return 8314;
+            case 152: return 2232;
+            case 164: return 0;
+            case 168: return 18427;
+            case 172: return 2913;
+            case 184: return 1256;
+            case 192: return 3608;
+            case 196: return 2233;
+            case 212: return 12235;
+            case 216: return 2914;
+            case 220: return 15531;
+            case 224: return 3744;
+            case 228: return 18426;
+            case 232: return 8315;
+            case 236: return 12236;
+            case 240: return 15532;
+            case 352: return 18987;
+            default: return 0;
+        }
+    };
+    auto delay_bytes = [&](uint32_t field) -> uint32_t {
+        uint32_t d = field_delay(field);
+        if (sample_rate_ != 44100) {
+            d = static_cast<uint32_t>(std::max(
+                0, static_cast<int>(std::lround(
+                    static_cast<double>(d) * rate_scale))));
+        }
+        return 4u * (d & ~3u);
+    };
+    constexpr double kC656 = 0.658203125;
+    constexpr double kC672 = 0.341796875;
+    constexpr double kC688 = 1.6640625;
+    constexpr double kC704 = -0.6640625;
+    constexpr double kC896 = 0.69921875;
+    constexpr double kC912 = 0.30078125;
+    constexpr double kC928 = 1.703125;
+    constexpr double kC944 = -0.703125;
+    constexpr double kC1424 = 0.3359375;
+    constexpr double kC1440 = 0.3359375;
+    constexpr double kC1456 = 0.150390625;
+    constexpr double kC1472 = 0.357421875;
+    constexpr double kC1488 = 0.357421875;
+    constexpr double kC1504 = 0.142578125;
+    constexpr double kC1568 = 0.375;
+    constexpr double kC1584 = 0.375;
+    constexpr double kC1600 = 0.134765625;
+    constexpr double kC1616 = 0.388671875;
+    constexpr double kC1632 = 0.388671875;
+    constexpr double kC1648 = 0.12890625;
+    constexpr double kC432 = 0.296875;
+    constexpr double kC448 = 0.65625;
+    constexpr double kC1104 = 0.708984375;
+    constexpr double kC1120 = 0.291015625;
+    constexpr double kC1136 = 1.2109375;
+    constexpr double kC1152 = -0.5;
+    constexpr double kC512 = 0.296875;
+    constexpr double kC528 = 0.65625;
+    constexpr double kC1296 = 0.703125;
+    constexpr double kC1312 = 0.296875;
+    constexpr double kC1328 = 1.2109375;
+    constexpr double kC1344 = -0.5;
+
+    using Lane = std::array<double, 4>;
+    double out_l[64];
+    double out_r[64];
+    uint32_t pos = reverb_pos_;
+    const uint32_t mask = 0x7fffc;
+    for (int g = 0; g < 16; ++g) {
+        auto ring_addr = [&](uint32_t base) -> uint32_t {
+            return ((pos + delay_bytes(base)) & mask) >> 2;
+        };
+        auto load = [&](uint32_t base) -> Lane {
+            const uint32_t i = ring_addr(base);
+            return {static_cast<double>(reverb_ring_[i]),
+                    static_cast<double>(reverb_ring_[i + 1]),
+                    static_cast<double>(reverb_ring_[i + 2]),
+                    static_cast<double>(reverb_ring_[i + 3])};
+        };
+        auto store = [&](uint32_t base, const Lane& v) {
+            const uint32_t i = ring_addr(base);
+            for (int k = 0; k < 4; ++k) {
+                reverb_ring_[i + static_cast<uint32_t>(k)] =
+                    static_cast<float>(v[static_cast<size_t>(k)]);
+            }
+        };
+        auto mul = [](const Lane& a, double c) -> Lane {
+            return {a[0] * c, a[1] * c, a[2] * c, a[3] * c};
+        };
+        auto add = [](const Lane& a, const Lane& b) -> Lane {
+            return {a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]};
+        };
+        auto add4 = [](const Lane& a, const Lane& b, const Lane& c,
+                       const Lane& d) -> Lane {
+            return {a[0] + b[0] + c[0] + d[0],
+                    a[1] + b[1] + c[1] + d[1],
+                    a[2] + b[2] + c[2] + d[2],
+                    a[3] + b[3] + c[3] + d[3]};
+        };
+        auto prev_lane = [](const Lane& cur, double* hist) -> Lane {
+            const Lane r{*hist, cur[0], cur[1], cur[2]};
+            *hist = cur[3];
+            return r;
+        };
+
+        Lane in;
+        for (int k = 0; k < 4; ++k) {
+            in[static_cast<size_t>(k)] = sl[g * 4 + k];
+        }
+        const Lane r352 = load(352);
+        const Lane r132 = load(132);
+        const Lane v30 = add(mul(r352, kC432),
+            mul(add4(load(100), load(104), load(108), load(112)), kC448));
+        const Lane v33 = add(mul(r352, kC512),
+            mul(add4(load(116), load(120), load(124), load(128)), kC528));
+        const Lane r144 = load(144);
+        const Lane r152 = load(152);
+        const Lane r172 = load(172);
+        const Lane r192 = load(192);
+        const Lane v40 = add(mul(r132, kC704), mul(r144, kC688));
+        const Lane v41 = add(mul(v40, kC944), mul(r152, kC928));
+        const Lane out_l_vec = add(mul(v30, kC1152), mul(r172, kC1136));
+        const Lane out_r_vec = add(mul(v33, kC1344), mul(r192, kC1328));
+        const Lane r148 = load(148);
+        const Lane r212 = load(212);
+        const Lane r220 = load(220);
+        const Lane r228 = load(228);
+        const Lane p148 = prev_lane(r148, &reverb_hist_[0]);
+        const Lane p212 = prev_lane(r212, &reverb_hist_[1]);
+        const Lane p220 = prev_lane(r220, &reverb_hist_[2]);
+        const Lane p228 = prev_lane(r228, &reverb_hist_[3]);
+        store(224, add(add(mul(v41, kC1456), mul(r148, kC1440)),
+                       mul(p148, kC1424)));
+        store(232, add(add(mul(v41, kC1504), mul(r212, kC1488)),
+                       mul(p212, kC1472)));
+        store(236, add(add(mul(v41, kC1600), mul(r220, kC1584)),
+                       mul(p220, kC1568)));
+        store(240, add(add(mul(v41, kC1648), mul(r228, kC1632)),
+                       mul(p228, kC1616)));
+        store(164, add(mul(r144, kC656), mul(r132, kC672)));
+        store(184, add(mul(r152, kC896), mul(v40, kC912)));
+        store(196, add(mul(r172, kC1104), mul(v30, kC1120)));
+        store(216, add(mul(r192, kC1296), mul(v33, kC1312)));
+        store(168, in);
+        for (int k = 0; k < 4; ++k) {
+            out_l[g * 4 + k] = out_l_vec[static_cast<size_t>(k)];
+            out_r[g * 4 + k] = out_r_vec[static_cast<size_t>(k)];
+        }
+        pos = (pos - 16u) & mask;
+    }
+    reverb_pos_ = pos;
+
+    const bool output_hot = hot(out_l, out_r, kHotThreshold);
+    bool do_mix = false;
+    if (output_hot) {
+        reverb_mix_latched_ = true;
+        reverb_quiet_counter_ = 0;
+        do_mix = true;
+    } else if (reverb_quiet_counter_ >= 2048) {
+        reverb_mix_latched_ = false;
+    } else {
+        reverb_mix_latched_ = true;
+        ++reverb_quiet_counter_;
+        do_mix = true;
+    }
+
+    if (do_mix) {
+        const double old_gain = reverb_return_gain_;
+        const double next_gain = std::min(
+            1.0, 0.3649865388870239 * old_gain + 0.6350134611129761);
+        reverb_return_gain_ = next_gain;
+        const double step = (next_gain - old_gain) * 0.015625;
+        for (int i = 0; i < 64; ++i) {
+            const double gain = old_gain + step * static_cast<double>(i);
+            dry_l[i] += gain * out_l[i];
+            dry_r[i] += gain * out_r[i];
+        }
+    }
 }
 
 void Sgp2Engine::process_chorus_chunk(double* dry_l, double* dry_r,
@@ -2409,9 +2600,8 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
         double chunk_dry_r[64] = {};
         double chorus_in_l[64] = {};
         double chorus_in_r[64] = {};
+        double reverb_in[64] = {};
         for (int f = 0; f < chunk_len; ++f) {
-        double reverb_in_l = 0.0;
-        double reverb_in_r = 0.0;
         if (tick_phase_ == 0) {
             for (auto& voice : voices_) {
                 if (!voice.active) {
@@ -2527,16 +2717,28 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
             }
             const double contribution = sample * amp * voice.gain;
             const Part& vp = parts_[static_cast<size_t>(voice.channel)];
-            const double send =
-                static_cast<double>(std::clamp(vp.reverb_send, 0, 127)) / 127.0;
             const double ll = contribution * voice.pan_l;
             const double rr = contribution * voice.pan_r;
             left += ll;
             right += rr;
-            // SGP2 default reverb send is 40; keep wet gain subtle so dry
-            // level stays close to the reference while releasing tails exist.
-            reverb_in_l += ll * send;
-            reverb_in_r += rr * send;
+            // Reference CC91 mono reverb send (bus 1 average of the stereo
+            // bus gains): replace the dry bus offset 8 with the send
+            // attenuation table value.
+            const int reverb_atten = sgp2::kSgp2SendAttenuation[
+                static_cast<size_t>(std::clamp(vp.reverb_send, 0, 127))];
+            const double reverb_l =
+                voice.setup_gain_l > 0.0
+                    ? ll * (level_to_gain(
+                                (voice.dry_level_l - 8 + reverb_atten) << 12) /
+                            voice.setup_gain_l)
+                    : 0.0;
+            const double reverb_r =
+                voice.setup_gain_r > 0.0
+                    ? rr * (level_to_gain(
+                                (voice.dry_level_r - 8 + reverb_atten) << 12) /
+                            voice.setup_gain_r)
+                    : 0.0;
+            reverb_in[f] += 0.5 * (reverb_l + reverb_r);
             // Reference CC93 send: the part attenuation table replaces the
             // dry bus offset (element+532 = 8) with the send attenuation.
             const int send_atten = sgp2::kSgp2SendAttenuation[
@@ -2557,17 +2759,13 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
             }
             voice.position += voice.pitch_ratio;
         }
-        double wet_l = 0.0;
-        double wet_r = 0.0;
-        process_reverb(reverb_in_l, reverb_in_r, &wet_l, &wet_r);
-        left += wet_l * 0.10;
-        right += wet_r * 0.10;
         chunk_dry_l[f] = left;
         chunk_dry_r[f] = right;
         tick_phase_ = (tick_phase_ + 1) & 63;
         }
         process_chorus_chunk(chunk_dry_l, chunk_dry_r,
                              chorus_in_l, chorus_in_r);
+        process_reverb_chunk(chunk_dry_l, chunk_dry_r, reverb_in);
         for (int f = 0; f < chunk_len; ++f) {
             const double left = std::clamp(chunk_dry_l[f], -1.0, 1.0);
             const double right = std::clamp(chunk_dry_r[f], -1.0, 1.0);

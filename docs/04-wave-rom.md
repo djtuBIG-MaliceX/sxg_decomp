@@ -504,8 +504,8 @@ block and the reference attack/decay/release rate tables in
 `native/sxg_sgp2_eg_tables.hpp`), exact setup level/pan curves, cubic sample
 interpolation, stored-region looping, byte-6 one-shot selection, sustain,
   pitch bend, RPN 0/0 pitch-bend sensitivity (CC6/CC38), CC7/10/11/74, the
-  reference chorus type-1 chain, a compact reverb approximation, and
-  GM/GS/XG reset SysEx; CC94 is ignored because SGP2 has no variation effect.
+  reference chorus and reverb type-1 chains, and GM/GS/XG reset SysEx; CC94
+  is ignored because SGP2 has no variation effect.
   SGP2 reset semantics were verified against the
 reference: GM/XG resets select channel-10 drum bank MSB 127, while GM2/GS
 resets select bank MSB 120 (bank 120/0 program 0 is the GM2/GS drum bank).
@@ -573,8 +573,16 @@ Setup level/pan is now ported for the normal module (`sub_1000C110` /
   Reference raw-buffer validation reproduces program 0 and program 84 post
   blocks with max float error < 4e-4; CC93=127 wet-difference RMS for program
   0 is 506.9 vs 508.6 reference (-0.3%) and side RMS 374.6 vs 378.4 (-1.1%).
-  The compact reverb path remains approximate; exact reference reverb/effect
-  routing is the next effect gap.
+- The reference reverb type 1 is also ported (`sub_10046F40` /
+  `sub_1003A560` kernel and `sub_10047750` return mix): CC91 uses the same
+  send attenuation table with a mono average of the stereo bus gains, a
+  ramped send trim (0 -> -2.0 over 26 blocks of 512 frames), the mono
+  pre-filter, the ported 131072-sample delay network with the SIMD renderer's
+  four-sample-aligned delay lengths and four-lane state recurrences, and the
+  smoothed return mix (`sub_10047750`). Reference raw-buffer validation of the
+  kernel matches program 0 CC91=127 post blocks within < 1e-4 float error;
+  native WAV wet RMS at CC91=127 is within ~3-11% per channel of the
+  reference (remaining differences track the pre-existing dry timbre/phase).
 - Canonical wave-bank form: `native/sxg_wave_bank.hpp/.cpp` loads either
   S-YXG50/SXG-Create-NF or SGP2 wave inputs into plain signed PCM plus
   format-independent `SampleRegion` descriptors (root, coarse/fine, loop,

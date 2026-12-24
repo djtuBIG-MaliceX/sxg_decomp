@@ -215,11 +215,27 @@ parity.
       amplitude-envelope release approximation.
     - `sxg_sgp2_tests` 181 assertions/7 cases and `sxg_tests` 11 assertions/
       1 case pass after the change.
+  - **Reverb effect parity (DONE, 2026-12-25):**
+    - Replaced the compact Freeverb-style approximation with the reference
+      SGP2.OLD type-1 reverb (`sub_10046F40` SIMD / `sub_1003A560` scalar
+      network and `sub_10047750` return mix): CC91 mono send via the send
+      attenuation table, pre-filter, 131072-sample delay network with the
+      SIMD renderer's four-sample-aligned delay lengths and four-lane state
+      recurrences, send trim ramp 0 -> -2.0 every 512 frames, activity gate
+      (2048-block quiet limit), and smoothed return mix. Implementation uses
+      portable 4-lane arrays, no x86 intrinsics.
+    - Reference raw-buffer validation of the lane-exact model matches program
+      0 CC91=127 post blocks within <1e-4 float error. Native 1.5 s CC91=0/40/
+      127 renders track the reference; CC91=127 wet RMS is 238/476 vs 270/490
+      reference per channel (pre-existing dry amplitude/timbre differences
+      account for the residual).
+    - `sxg_sgp2_tests` 181 assertions/7 cases and `sxg_tests` 11 assertions/
+      1 case pass.
   - Remaining gaps: exact `sub_10019CB0` part curve at extreme keys, LFO
-    waveform type 8 and alternate pitch EG setup, exact reference reverb
-    algorithm/routing (current reverb is approximate), reset mode details
-    beyond channel-10 drum bank (`10018970` tables), and reference part
-    volume/pan/send attenuation-domain smoothing for non-default controllers.
+    waveform type 8 and alternate pitch EG setup, reset mode details beyond
+    channel-10 drum bank (`10018970` tables), reference part volume/pan/send
+    attenuation-domain smoothing for non-default controllers, and SGP2 effect
+    parameter/type changes beyond the default type-1 chorus/reverb presets.
     Detailed parity checks should use `sxg_vst_play --vst ...` as oracle.
 
 ## Platform, worker, and device-selection update (2026-12-24)
