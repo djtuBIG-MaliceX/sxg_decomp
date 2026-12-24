@@ -54,20 +54,22 @@ The root `CMakeLists.txt` adds `original/` on Windows and Linux. 32-bit Windows/
 <strong>NO COPYRIGHTED WAVEROMS OR SYSTEM FILES ARE TO BE COMMITED IN THIS REPO</strong>
 
 The original binaries and wavetable sources are **not** committed to this
-repository. Supply them locally in the repository root to run the emulator
-harness. The files used for the analysis and their SHA-1 hashes are:
+repository. Supply them locally in the repository root or otherwise in the same location as
+the binary exe/plugin files to run the synth builds.
 
-| File | SHA-1 |
-|---|---|
-| `sxgxgwdm.sys` | `363baa974141570d1199cb8c3d9d6c784d6c0ec8` |
-| `sxgapi32.dll` | `33cb8524e7eb492cdabedfe934e119301bd0bcdc` |
-| `sxgmacpl.cpl` | `68e9d96f89f230a44e2dbb45f80cc7087bc68035` |
-| `sxgtkbar.exe` | `db2d57affa6ba53a6516259f74a0772fa883876e` |
-| `sxgbin21.tbl` | `4b59d9a11a4caa2a9425b3c025541bbe3e6dd4b9` |
-| `sxgbin41.tbl` | `fe6e1b39c808704fd1a59a6238807bc819d20a11` |
-| `sxgwave2.tbl` | `08d2f3801b0305a3dad3910f635a2ca816b8be90` |
-| `sxgwave4.tbl` | `22b0a62d13e013ef7f459b1255ffd079d7b3aac7` |
-| `sxgmasys.tbl` | `4f1a80094fb96029c449b7f8255040de0c38a4ae` |
+The files used for the analysis and their SHA-1 hashes are:
+
+| File | SHA-1 | Description |
+|---|---|---|
+| `sxgxgwdm.sys` | `363baa974141570d1199cb8c3d9d6c784d6c0ec8` | WinXP Driver entrypoint |
+| `sxgapi32.dll` | `33cb8524e7eb492cdabedfe934e119301bd0bcdc` | WinXP API helper, don't believe we use this |
+| `sxgmacpl.cpl` | `68e9d96f89f230a44e2dbb45f80cc7087bc68035` | Control Panel, we don't use this |
+| `sxgtkbar.exe` | `db2d57affa6ba53a6516259f74a0772fa883876e` | System Tray Toolbar, we don't use this |
+| `sxgbin21.tbl` | `4b59d9a11a4caa2a9425b3c025541bbe3e6dd4b9` | 2MB Bank metadata |
+| `sxgbin41.tbl` | `fe6e1b39c808704fd1a59a6238807bc819d20a11` | 4MB Bank metadata |
+| `sxgwave2.tbl` | `08d2f3801b0305a3dad3910f635a2ca816b8be90` | 2MB Bank WaveROM |
+| `sxgwave4.tbl` | `22b0a62d13e013ef7f459b1255ffd079d7b3aac7` | 4MB Bank WaveROM |
+| `sxgmasys.tbl` | `4f1a80094fb96029c449b7f8255040de0c38a4ae` | System file, don't believe we use this |
 | `S-YXG50.dll`  | `b0d4b5d45900e860e7911630268e7bb65140277f` |
 
 This list is subject to expand based on ongoing research inputs.
