@@ -300,11 +300,19 @@ bool parse_args(int argc, char** argv, Options& opt) {
 
 #if defined(SXG_DIRECT_VST)
 vintptr __cdecl host_callback(AEffect*, vint32 opcode, vint32, vintptr,
-                              void*, float) {
+                              void* ptr, float) {
     if (opcode == 1) {       // audioMasterVersion
         return 2400;
     }
     if (opcode == 6) {       // audioMasterWantMidi
+        return 1;
+    }
+    // SGP2.DLL / S-YXG2006LE.DLL queries the host vendor string with opcode
+    // 32 and refuses to start unless it is "YAMAHA". The shipped patched DLL
+    // has this host lock removed; supplying the string also lets the original
+    // unpatched SGP2.OLD load in the reference player.
+    if (opcode == 32 && ptr != nullptr) {
+        std::strcpy(static_cast<char*>(ptr), "YAMAHA");
         return 1;
     }
     return 0;

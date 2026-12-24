@@ -10,6 +10,7 @@
 #include "sxg_engine.hpp"
 #include "sxg_midi_in.hpp"
 #include "sxg_rom.hpp"
+#include "sxg_sgp2_engine.hpp"
 #include "sxg_smf.hpp"
 #include "sxg_sysex.hpp"
 #include "sxg_tables.hpp"
@@ -24,6 +25,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -346,7 +348,61 @@ void reset_state(PlaybackState& st) {
     st.bank_msb[9] = 0x7F;
 }
 
-void dispatch_midi_message(sxg::NativeEngine& engine, PlaybackState& st,
+class PlaybackEngine {
+public:
+    bool is_sgp2 = false;
+    sxg::NativeEngine native;
+    sxg::Sgp2Engine sgp2;
+
+    void active_sensing() {
+        if (is_sgp2) sgp2.active_sensing(); else native.active_sensing();
+    }
+    void sysex(const std::vector<uint8_t>& bytes) {
+        if (is_sgp2) sgp2.sysex(bytes); else native.sysex(bytes);
+    }
+    bool note_on(int ch, int note, int vel, int msb, int lsb, int program) {
+        return is_sgp2 ? sgp2.note_on(ch, note, vel, msb, lsb, program)
+                       : native.note_on(ch, note, vel, msb, lsb, program);
+    }
+    void note_off(int ch, int note) {
+        if (is_sgp2) sgp2.note_off(ch, note); else native.note_off(ch, note);
+    }
+    void program_change(int ch, int program) {
+        if (is_sgp2) sgp2.program_change(ch, program);
+        else native.program_change(ch, program);
+    }
+    void control_change(int ch, int cc, int value) {
+        if (is_sgp2) sgp2.control_change(ch, cc, value);
+        else native.control_change(ch, cc, value);
+    }
+    void pitch_bend(int ch, int lsb, int msb) {
+        if (is_sgp2) sgp2.pitch_bend(ch, lsb, msb);
+        else native.pitch_bend(ch, lsb, msb);
+    }
+    void poly_aftertouch(int ch, int note, int value) {
+        if (is_sgp2) sgp2.poly_aftertouch(ch, note, value);
+        else native.poly_aftertouch(ch, note, value);
+    }
+    void channel_pressure(int ch, int value) {
+        if (is_sgp2) sgp2.channel_pressure(ch, value);
+        else native.channel_pressure(ch, value);
+    }
+    bool render_block(int frames, int16_t* pcm, int ratio) {
+        return is_sgp2 ? sgp2.render_block(frames, pcm, ratio)
+                       : native.render_block(frames, pcm, ratio);
+    }
+    bool render_block(int frames, int16_t* pcm, int ratio,
+                      int master_l, int master_r,
+                      sxg::RenderEventCallback callback, void* context) {
+        if (is_sgp2) {
+            return sgp2.render_block(frames, pcm, ratio);
+        }
+        return native.render_block(frames, pcm, ratio, master_l, master_r,
+                                   callback, context);
+    }
+};
+
+void dispatch_midi_message(PlaybackEngine& engine, PlaybackState& st,
                            const std::vector<uint8_t>& data) {
     if (data.empty()) {
         return;
@@ -363,6 +419,13 @@ void dispatch_midi_message(sxg::NativeEngine& engine, PlaybackState& st,
             info.kind == sxg::SysExKind::Gm2Reset ||
             info.kind == sxg::SysExKind::GsReset) {
             reset_state(st);
+            // SGP2 selects bank MSB 120 (GM2/GS drum bank) after GM2/GS
+            // resets; its GM/XG reset keeps bank MSB 127.
+            if (engine.is_sgp2 &&
+                (info.kind == sxg::SysExKind::Gm2Reset ||
+                 info.kind == sxg::SysExKind::GsReset)) {
+                st.bank_msb[9] = 120;
+            }
         }
         return;
     }
@@ -396,7 +459,7 @@ void dispatch_midi_message(sxg::NativeEngine& engine, PlaybackState& st,
     }
 }
 
-void dispatch_event(sxg::NativeEngine& engine, PlaybackState& st,
+void dispatch_event(PlaybackEngine& engine, PlaybackState& st,
                     const sxg::SmfEvent& ev) {
     if (ev.kind == sxg::SmfEventKind::Midi ||
         ev.kind == sxg::SmfEventKind::SysEx) {
@@ -422,23 +485,47 @@ int run_playback(const Options& opt) {
             ? (live ? std::string("sxg_live.native.wav") : default_wav_path(opt.midi_path))
             : opt.wav_path;
 
-    const auto meta = sxg::Metadata::parse(sxg::read_file(meta_path));
-    const auto wave = load_stage1_wave(meta, sxg::read_file(wave_path));
-    const auto param_tables = sxg::parse_param_tables(
-        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
-    const auto static_tables = sxg::parse_static_tables(
-        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    const auto meta_bytes = sxg::read_file(meta_path);
+    const auto wave_bytes = sxg::read_file(wave_path);
 
-    sxg::NativeEngine engine;
-    engine.configure(param_tables, static_tables, wave, &meta);
-    engine.set_sample_rate(opt.rate);
-    engine.set_polyphony(opt.polyphony);
-    engine.set_xg_channel10_melodic_bank_select(
-        opt.native_config.channel10_melodic_bank_select);
-    engine.set_allow_extended_pitch_bend(
-        opt.native_config.allow_extended_pitch_bend);
-    const bool fast_midi_offline = !live && opt.native_config.fast_midi;
-    engine.set_fast_midi(fast_midi_offline);
+    PlaybackEngine engine;
+    engine.is_sgp2 = sxg::sgp2::is_metadata(meta_bytes);
+    bool fast_midi_offline = false;
+    // Both backends keep non-owning pointers/references into their loaded
+    // metadata/tables/wave storage; keep those buffers alive for playback.
+    std::vector<uint8_t> sgp2_wave_plain;
+    std::unique_ptr<sxg::Metadata> native_meta;
+    std::vector<uint8_t> native_wave;
+    std::unique_ptr<sxg::ParamTables> param_tables;
+    std::unique_ptr<sxg::StaticTables> static_tables;
+    if (engine.is_sgp2) {
+        const auto sgp2_meta = sxg::sgp2::Metadata::parse(meta_bytes);
+        sgp2_wave_plain = sxg::sgp2::decode_wave_auto(sgp2_meta, wave_bytes);
+        const int poly = opt.polyphony_set
+            ? std::max(1, std::min(opt.polyphony, 64))
+            : 32;
+        engine.sgp2.configure(sgp2_meta, sgp2_wave_plain, opt.rate, poly);
+    } else {
+        native_meta = std::make_unique<sxg::Metadata>(
+            sxg::Metadata::parse(meta_bytes));
+        native_wave = load_stage1_wave(*native_meta, wave_bytes);
+        param_tables = std::make_unique<sxg::ParamTables>(
+            sxg::parse_param_tables(sxg::embedded::param_tables,
+                                    sxg::embedded::param_tables_size));
+        static_tables = std::make_unique<sxg::StaticTables>(
+            sxg::parse_static_tables(sxg::embedded::static_tables,
+                                     sxg::embedded::static_tables_size));
+        engine.native.configure(*param_tables, *static_tables, native_wave,
+                                native_meta.get());
+        engine.native.set_sample_rate(opt.rate);
+        engine.native.set_polyphony(opt.polyphony);
+        engine.native.set_xg_channel10_melodic_bank_select(
+            opt.native_config.channel10_melodic_bank_select);
+        engine.native.set_allow_extended_pitch_bend(
+            opt.native_config.allow_extended_pitch_bend);
+        fast_midi_offline = !live && opt.native_config.fast_midi;
+        engine.native.set_fast_midi(fast_midi_offline);
+    }
 
     sxg::SmfFile smf;
     std::vector<int64_t> event_frames;

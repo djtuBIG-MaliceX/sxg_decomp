@@ -1,0 +1,211 @@
+#include "sxg_sgp2.hpp"
+#include "sxg_sgp2_engine.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cstring>
+#include <vector>
+
+namespace {
+
+void put_le16(std::vector<uint8_t>& data, size_t off, uint16_t v) {
+    data[off] = static_cast<uint8_t>(v & 0xFF);
+    data[off + 1] = static_cast<uint8_t>(v >> 8);
+}
+
+void put_le32(std::vector<uint8_t>& data, size_t off, uint32_t v) {
+    data[off] = static_cast<uint8_t>(v & 0xFF);
+    data[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    data[off + 2] = static_cast<uint8_t>((v >> 16) & 0xFF);
+    data[off + 3] = static_cast<uint8_t>((v >> 24) & 0xFF);
+}
+
+std::vector<uint8_t> make_metadata() {
+    const uint32_t sec0 = 0x40;
+    const uint32_t sec1 = sec0 + 0x4000;
+    const uint32_t sec2 = sec1 + 0x5700;
+    const uint32_t table2 = sec2;
+    const uint32_t voice_off = table2 + 4;
+    // One voice: 16-byte header + 12-byte group + 16-byte zone = 44 bytes.
+    const uint32_t sec3 = voice_off + 44;
+    const uint32_t table3 = sec3;
+    const uint32_t param_off = table3 + 4;
+    const uint32_t sec4 = param_off + 20;
+    const uint32_t sec5 = sec4 + 4 * 128;
+    const uint32_t sec6 = sec5 + 128;
+    const uint32_t sec8 = sec6 + 20;
+    const uint32_t total = sec8 + 24 * 2;
+    std::vector<uint8_t> data(total, 0);
+    std::memcpy(data.data(), "UTG VPRM 06 07 28 15 28", 23);
+    const uint32_t offsets[10] = {
+        sec0, sec1, sec2, sec3, sec4, sec5, sec6, 0xFFFFFFFFu, sec8, 0xFFFFFFFFu};
+    for (size_t i = 0; i < 10; ++i) put_le32(data, 0x18 + i * 4, offsets[i]);
+
+    // Empty mappings use 0xFF; configure bank 0/0 -> row 0 and program 0.
+    std::fill(data.begin() + sec0, data.begin() + sec0 + 0x4000, 0xFF);
+    for (size_t i = 0; i < 87u * 128u; ++i) {
+        put_le16(data, sec1 + i * 2, 0xFFFF);
+    }
+    data[sec0 + 0] = 0;
+    put_le16(data, sec1 + 0, 0);
+
+    put_le32(data, table2, voice_off);
+    // Voice header.
+    data[voice_off + 0] = 0;
+    data[voice_off + 2] = 1;  // one group
+    // Group: one entry, transpose 0, center 60, mode 0.
+    data[voice_off + 16] = 0;
+    data[voice_off + 16 + 1] = 1;
+    data[voice_off + 16 + 2] = 0;
+    data[voice_off + 16 + 3] = 60;
+    data[voice_off + 16 + 4] = 0;
+    // Zone: key 0..127, vel 1..127, layer mask 0, param 0.
+    const uint32_t zone = voice_off + 16 + 12;
+    data[zone + 0] = 127;
+    data[zone + 1] = 0;
+    data[zone + 2] = 127;
+    data[zone + 3] = 1;
+    data[zone + 6] = 0;
+    put_le32(data, zone + 8, 0xFFFFFFFFu);
+    put_le32(data, zone + 12, 0);
+
+    // Parameter record: sample 0 at +6, chain selector positive at +12.
+    put_le32(data, table3, param_off);
+    put_le16(data, param_off + 4, 0xFFFF);
+    put_le16(data, param_off + 6, 0);
+    put_le16(data, param_off + 8, 0xFFFF);
+    data[param_off + 12] = 0;
+
+    // Sample 0: anchor=8 bytes, attack=2 frames (4 bytes), loop=4 frames.
+    const uint32_t sample = sec6;
+    data[sample + 0] = 60;  // root key
+    data[sample + 3] = 0;
+    data[sample + 5] = 3;
+    data[sample + 6] = 0;
+    put_le32(data, sample + 8, 2);
+    put_le32(data, sample + 12, 2);
+    put_le32(data, sample + 16, 4);
+    return data;
+}
+
+}  // namespace
+
+TEST_CASE("SGP2 metadata parses voices, zones, samples and drum setup") {
+    const auto bytes = make_metadata();
+    REQUIRE(sxg::sgp2::is_metadata(bytes));
+    const auto meta = sxg::sgp2::Metadata::parse(bytes);
+    REQUIRE(meta.voices.size() == 1);
+    REQUIRE(meta.params.size() == 1);
+    REQUIRE(meta.samples.size() == 1);
+    REQUIRE(meta.drum_setup.size() == 2);
+    REQUIRE(meta.voices[0].groups.size() == 1);
+    REQUIRE(meta.voices[0].groups[0].entries.size() == 1);
+
+    uint16_t voice = 0;
+    REQUIRE(meta.lookup_voice(0, 0, 0, &voice));
+    REQUIRE(voice == 0);
+    REQUIRE_FALSE(meta.lookup_voice(1, 0, 0, &voice));
+
+    const auto matches = meta.find_entries(0, 60, 100, 0);
+    REQUIRE(matches.size() == 1);
+    REQUIRE(matches[0].key == 60);
+
+    const auto& rec = meta.samples[0];
+    REQUIRE(rec.anchor_byte() == 8);
+    REQUIRE(rec.start_byte() == 4);
+    REQUIRE(rec.end_byte() == 16);
+    REQUIRE(rec.frame_count() == 6);
+    REQUIRE(rec.sample_mode() == 3);
+    REQUIRE(meta.param_record_offset(0) == meta.params[0].offset);
+
+    std::vector<uint8_t> wave(32);
+    for (size_t i = 0; i < wave.size(); ++i) wave[i] = static_cast<uint8_t>(i);
+    const auto pcm = sxg::sgp2::sample_pcm_bytes(rec, wave);
+    REQUIRE(pcm.size() == 12);
+    REQUIRE(pcm[0] == 4);
+    REQUIRE(pcm.back() == 15);
+}
+
+TEST_CASE("SGP2 wave ROM encryption and decryption round-trip") {
+    std::vector<uint8_t> plain(512);
+    for (size_t i = 0; i < plain.size(); ++i) {
+        plain[i] = static_cast<uint8_t>((i * 37u + 11u) & 0xFFu);
+    }
+    const auto encrypted = sxg::sgp2::encrypt_wave_plain(plain);
+    REQUIRE(sxg::sgp2::decrypt_wave_plain(encrypted) == plain);
+    auto runtime = sxg::sgp2::decrypt_wave_runtime(encrypted);
+    for (uint8_t& b : runtime) b ^= 0x5A;
+    REQUIRE(runtime == plain);
+}
+
+TEST_CASE("SGP2 rejects non-UTG metadata") {
+    std::vector<uint8_t> data(0x40, 0);
+    REQUIRE_FALSE(sxg::sgp2::is_metadata(data));
+    REQUIRE_THROWS_AS(sxg::sgp2::Metadata::parse(data), std::runtime_error);
+}
+
+TEST_CASE("SGP2 native engine renders selected sample and stops at end") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_metadata());
+    std::vector<uint8_t> wave(64, 0);
+    // Sample 0 spans frames 2..7; put a simple alternating signal there.
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(4000 + 600 * f);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    REQUIRE(sxg::sgp2::decode_wave_auto(meta, wave) == wave);
+    REQUIRE(sxg::sgp2::decode_wave_auto(
+                meta, sxg::sgp2::encrypt_wave_plain(wave)) == wave);
+
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 32);
+    engine.set_polyphony(4);
+    REQUIRE(engine.ready());
+    REQUIRE(engine.polyphony() == 4);
+    engine.control_change(0, 91, 0);  // dry: disable reverb send
+    REQUIRE(engine.note_on(0, 60, 100));
+    std::vector<int16_t> pcm(128 * 2, 0);
+    REQUIRE(engine.render_block(128, pcm.data()));
+    bool nonzero = false;
+    for (int16_t v : pcm) {
+        if (v != 0) {
+            nonzero = true;
+            break;
+        }
+    }
+    REQUIRE(nonzero);
+    // One-shot sample is only six frames long; later frames must be silent.
+    for (size_t i = 64 * 2; i < pcm.size(); ++i) {
+        REQUIRE(pcm[i] == 0);
+    }
+}
+
+TEST_CASE("SGP2 native engine handles sustain pedal and pitch bend") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_metadata());
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = 16000;
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 32);
+    engine.control_change(0, 64, 127);
+    REQUIRE(engine.note_on(0, 60, 100));
+    engine.note_off(0, 60);
+    std::vector<int16_t> pcm(64 * 2, 0);
+    engine.render_block(64, pcm.data());
+    bool nonzero = false;
+    for (int16_t v : pcm) {
+        if (v != 0) nonzero = true;
+    }
+    REQUIRE(nonzero);
+    engine.pitch_bend(0, 0, 0x7F);
+    engine.control_change(0, 64, 0);
+    engine.all_sound_off();
+    std::fill(pcm.begin(), pcm.end(), 1);
+    engine.render_block(64, pcm.data());
+    REQUIRE(std::all_of(pcm.begin(), pcm.end(),
+                        [](int16_t v) { return v == 0; }));
+}

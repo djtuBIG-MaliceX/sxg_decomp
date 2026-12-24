@@ -7,6 +7,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(SXG_CORE_SOURCES
     sxg_rom.cpp
+    sxg_sgp2.cpp
+    sxg_sgp2_engine.cpp
     sxg_config.cpp
     sxg_smf.cpp
     sxg_sysex.cpp
@@ -30,6 +32,14 @@ set(SXG_CORE_SOURCES
 add_library(sxg_native_core STATIC ${SXG_CORE_SOURCES})
 set_target_properties(sxg_native_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(sxg_native_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_library(sxg_plugin_core STATIC sxg_plugin_core.cpp)
+set_target_properties(sxg_plugin_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(sxg_plugin_core PUBLIC sxg_native_core)
+target_compile_options(sxg_plugin_core PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/W3>
+    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -O2>
+)
 
 add_executable(sxg_native_tool sxg_native_tool.cpp)
 target_link_libraries(sxg_native_tool PRIVATE sxg_native_core)
@@ -73,7 +83,7 @@ if(SXG_BUILD_CLAP AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../extern/clap/include
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/../extern/clap/include
     )
-    target_link_libraries(syxg50_clap PRIVATE sxg_native_core)
+    target_link_libraries(syxg50_clap PRIVATE sxg_plugin_core)
     if(APPLE)
         set_target_properties(syxg50_clap PROPERTIES
             BUNDLE TRUE
@@ -91,6 +101,34 @@ if(SXG_BUILD_CLAP AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../extern/clap/include
         )
     endif()
     target_compile_options(syxg50_clap PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/W3>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -O2>
+    )
+endif()
+
+option(SXG_BUILD_VST2 "Build the VST2 instrument plugin on Windows" ON)
+if(SXG_BUILD_VST2 AND WIN32)
+    # VST2.4: independently declared ABI header; no Steinberg SDK.
+    add_library(syxg50_vst2 MODULE vst2/sxg_vst2_plugin.cpp)
+    target_include_directories(syxg50_vst2 PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/vst2
+    )
+    target_link_libraries(syxg50_vst2 PRIVATE sxg_plugin_core)
+    set_target_properties(syxg50_vst2 PROPERTIES
+        PREFIX ""
+        SUFFIX ".dll"
+    )
+    target_compile_options(syxg50_vst2 PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/W3>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -O2>
+    )
+
+    add_executable(sxg_vst2_probe vst2/sxg_vst2_probe.cpp)
+    target_include_directories(sxg_vst2_probe PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/vst2
+    )
+    target_compile_options(sxg_vst2_probe PRIVATE
         $<$<CXX_COMPILER_ID:MSVC>:/W3>
         $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -O2>
     )

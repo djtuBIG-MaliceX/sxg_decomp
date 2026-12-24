@@ -12,6 +12,107 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## S-YXG2006LE / SGP2 support update (2026-12-24)
+
+- **SGP2 metadata parser (DONE):** `native/sxg_sgp2.*` parses `UTG VPRM`
+  metadata: 10-entry offset table, 128x128 bank map, 87x128 program map,
+  754 voice records (groups/zones), 6048 parameter records, 4x128 key curves,
+  1064x128 velocity curves, 1989 sample records, and 1422 drum setup entries.
+  Group/zone lookup implements the DLL's signed-7-bit transpose and
+  key-scaling rules (`sub_1002BFA0`/`sub_1002C950`).
+- **SGP2 wave decoder (DONE):** two-stage decode (`sub_1004C900` flip/rotate
+  then pair swap) produces signed 16-bit LE PCM byte-identical to
+  `sxgdat6l.dec`; the DLL's extra in-memory `0x5A` XOR and playback-time
+  cancellation are modeled. `sxg_native_tool rom-info/rom-decode` and
+  `tools/sxg_rom.py info/decrypt` auto-detect `UTG VPRM`.
+- **Sample geometry (DONE):** runtime sample pointer is
+  `wave_base + 4*record[8]`; sample region is
+  `[anchor - 2*attack, anchor + 2*loop)` with all 1989 records in bounds and
+  covering the wave ROM.
+- **Reference playback (DONE):** `sxg_vst_play` host callback now returns the
+  `YAMAHA` vendor string for SGP2 opcode 32, allowing the unpatched
+  `SGP2.OLD` host lock to pass; `SGP2.OLD` and patched `S-YXG2006LE.dll` render
+  identical 44.1 kHz output on `Grounseed_Ending_XG.mid` (2 s:
+  peak 17043, RMS 2848.9, 88,200 frames).
+- **Anti-debug handling:** SGP2 DLL checks (`IsDebuggerPresent`, SoftICE
+  registry probes) are documented and not reproduced in native code; the host
+  callback only supplies the VST host vendor/product information.
+- **Native SGP2 playback backend (DONE for playback/unique features; parity gaps documented below, 2026-12-24):**
+  - Added `native/sxg_sgp2_engine.hpp/.cpp` (`sxg::Sgp2Engine`), a dedicated
+    portable SGP2 backend independent of `NativeEngine`.
+  - Implemented: bank/program lookup, zone entry selection (including
+    fallback layer resolution), sample PCM framing, PCM-autocorrelation pitch
+    calibration (natural fundamental from sample PCM; rate is concert pitch for
+    the played key, no global 24 kHz factor or root-byte-only pitch),
+    integer-cycle loop trimming from the anchor to sample end for melodic
+    parts, one-shot drum handling (channel 9 default bank MSB 127), configurable
+    polyphony defaulting to 32, voice stealing, sustain pedal, pitch bend,
+    bank/program changes, CC7/CC10/CC11/CC74, all-notes/sound-off, and
+    GM/GM2/GS/XG reset SysEx; CC94 is ignored (no variation effect).
+  - Wired into `sxg_native_tool` via `sgp2-render` and `native-render`
+    auto-detection, into `PluginInstance` (CLAP/VST2 shared core, with an owned
+    decoded-wave buffer because `Sgp2Engine` keeps a non-owning pointer), and
+    into `sxg_native_play` (SGP2 metadata/wave pair selected via `--meta` and
+    `--wave`, default SGP2 polyphony 32, native fast-MIDI disabled for SGP2);
+    `decode_wave_auto` detects plain, encrypted, or runtime-XOR SGP2 waves.
+  - RE findings recorded: sample mode 3 is 16-bit mono reader `sub_10034ED0`
+    (2 bytes/frame, reader XOR 0x5A); element state (5680 bytes) has sample
+    descriptor +232, pitch offset +268, filter cutoff/resonance +316/+318,
+    envelope state fields +464..+484; corrected parameter-tree navigation
+    (`sub_1002C320/380/3F0`) maps sub[1..4] to +468..+474 (0x80 -> 126) and
+    sub[7..10] to +478..+484, deep[4..6] to +356..+360.
+  - Verified: `sxg_sgp2_tests` 163 assertions/5 test cases pass after latest
+    engine edits; SGP2 `sxg_native_tool sgp2-render` and `sxg_native_play
+    --offline --meta ... --wave ...` both render real SGP2 SMFs to non-zero
+    stereo WAV; `sxg_vst_play` restored from probe and rebuilt. Native vs
+    reference pitch peaks: program 0 C4/A4/C5 ~261/442/523 Hz vs
+    261/440/522 Hz; bank 121 LSB 1 program 84 ~262/522/784 vs
+    262/522/784 Hz.
+  - **Amplitude EG + velocity + resampling (DONE, 2026-12-24):**
+    - Corrected `param_sub_block`/`param_deep_block` to match
+      `sub_1002C380/3F0`; the previous implementation returned the shared base
+      sub block for every parameter.
+    - Ported the SGP2 amplitude EG state machine (`sub_100307F0`/
+      `10030980`/`100310A0`/`10031160`): initial/attack/decay/sustain levels
+      and attack/decay/release rates come from sub block bytes
+      `[1..5],[7..10]`; rate tables `kSgp2AttackRate`/`DecayRate`/
+      `ReleaseRate` were extracted from the reference runtime
+      (`native/sxg_sgp2_eg_tables.hpp`). Release switches to state 8 and ramps
+      Q12 attenuation to `0x100000`; 64-sample ticks match the reference
+      cadence. Verified against reference RMS envelopes: piano held-note decay
+      ratio is constant (~0.66 before level tuning) across 0.1-0.5s, and voice
+      415/84 sustained levels match reference decay shapes.
+    - Replaced `velocity^1.5` with a linear-dB response (~0.20 dB/step), which
+      keeps reference/native RMS ratios stable across velocity 64/100/127
+      (piano 1.51/1.51/1.40; voice 415 2.05/1.92 — remaining offset is the
+      unported setup-context gain).
+    - Fixed short-loop handling: loops >=16 frames with <1 fundamental period
+      now loop the raw post-anchor region instead of becoming one-shot, and
+      added 4-point Catmull-Rom interpolation for closer HF retention.
+    - Added a lightweight stereo feedback-delay reverb (default send 40) so
+      release tails exist; after 0.6s the piano/84/415 wet tails track the
+      reference tail range (native ~77/53/39 vs reference ~80/75/82 RMS at
+      0.6-0.7s).
+  - Verified after these edits: `sxg_sgp2_tests` 163 assertions/5 cases pass;
+    SGP2 `sxg_native_tool sgp2-render` and `sxg_native_play --offline` render
+    non-zero WAVs; reference `sxg_vst_play` restored clean.
+  - **Reset semantics + frontend ownership (DONE, 2026-12-24):** verified
+    reference GM/XG reset => channel-10 drum bank MSB 127 (peak 12633), while
+    GM2/GS reset => bank MSB 120 (peak 9601; matches explicit bank 120/0/0).
+    `Sgp2Engine::sysex`, `sxg_native_tool`, `sxg_native_play`, and
+    `PluginInstance` now propagate the 120/127 channel-10 bank accordingly.
+    Also fixed a lifetime regression in `sxg_native_play` introduced by the
+    backend facade: native `Metadata`, decoded wave, `ParamTables`, and
+    `StaticTables` were local to the branch and destroyed before playback,
+    causing silence on S-YXG50 and SXG-Create-NF; they are now kept alive for
+    playback. Verified S-YXG50 default (peak 4320/RMS 1162.9) and
+    SXGMU1KX.TBL+UPCM (peak 5358/RMS 1631.3) renders are non-silent.
+  - Remaining gaps: SGP2 filter stages (cutoff/resonance/filter EG), exact
+    key/velocity level+pan curves (`sub_10037130`/`sub_10019CB0`), LFO/PM
+    modules, and exact chorus/effect algorithms are not yet ported. Reset
+    mode details beyond the channel-10 drum bank (`10018970` tables) remain
+    open. Detailed parity checks should use `sxg_vst_play --vst ...` as oracle.
+
 ## Platform, worker, and device-selection update (2026-12-24)
 
 - **32-bit worker helpers (DONE):** Added `original/sxg_worker_protocol.hpp`
@@ -584,6 +685,16 @@ This section supersedes older status cells below where they conflict.
 - **CLAP host check (verified)**: SAVIHostCLAP x64 loads `syxg50_clap.clap`
   with a responding main window (`S-YXG50 XG Synth Program 0:`) on the current
   build.
+- **Windows VST2 instrument**: added `native/vst2/` with an independently
+  declared VST 2.4 ABI header (no Steinberg SDK) and a Windows-only
+  `syxg50_vst2.dll` MODULE target (unique ID `GXYS`, stereo instrument, MIDI
+  and SysEx input, no editor). Engine loading/MIDI/render logic moved to
+  `native/sxg_plugin_core.{hpp,cpp}` and is shared with the CLAP plugin.
+  `sxg_vst2_probe` verifies the DLL ABI/MIDI path without a DAW; nightly CI
+  builds both x86/x64 DLLs, runs the probe, and packages them. Verified locally
+  on MSVC x64/x86: probe passes, including `--audio` with the 4 MB ROM banks.
+  State chunks are not advertised yet (engine state serialization remains
+  open).
 - **Effect verification measurements**: realtime WAV logging for the original
   player is byte-identical to offline rendering; reverb tail RMS at CC91=127
   is 16.3 vs 18.2 original (CC91=0: 5.9 vs 5.5), variation echo tail is 535 vs

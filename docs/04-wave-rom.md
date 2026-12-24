@@ -410,6 +410,126 @@ Verified during creation:
 - `roundtrip` passed for both 2 MB and 4 MB sets;
 - re-running `decrypt` on `sxgwave2.plain.bin` is idempotent.
 
+## S-YXG2006LE / SGP2 (`UTG VPRM`, `sxgbnw6l.tbl`, `sxgdat6l.tbl`)
+
+The S-YXG2006LE engine (`SGP2.OLD` / `S-YXG2006LE.dll`) uses a newer engine and
+a separate metadata/wave pair. The metadata magic is
+`UTG VPRM 06 07 28 15 28\0`; the 10-entry little-endian offset table starts at
+`0x18` (indices 7 and 9 are absent, `0xFFFFFFFF`). Observed sections:
+
+| Sec | Offset | Size | Role |
+|---:|---:|---:|---|
+| 0 | `0x40` | `0x4000` | `bank_map[msb][lsb]` -> row |
+| 1 | `0x4040` | `0x5700` | `program_map[87][128]` u16 -> voice index |
+| 2 | `0x9740` | `0x297a8` | 754 u32 offsets + voice records (headers, groups, zones) |
+| 3 | `0x32ee8` | `0x489a4` | 6048 u32 offsets + variable parameter records |
+| 4 | `0x7b88c` | `0x200` | 4 x 128-byte key-zone curves |
+| 5 | `0x7ba8c` | `0x21400` | 1064 x 128-byte velocity-zone curves |
+| 6 | `0x9ce8c` | `0x9b64` | 1989 x 20-byte sample records |
+| 8 | `0xa69f0` | `0x8550` | 1422 x 24-byte drum setup entries (18 kits x 79 notes) |
+
+Voice records start with a 16-byte header (`+2` = group count). Each group has
+a 12-byte header (`+1` = entry count) followed by 16-byte zones. Zone bytes
+`+0/+1` are key high/low, `+2/+3` velocity high/low, `+6` layer flags, and
+`+12` is the section-3 parameter record index. Group key transposition uses
+signed-7-bit `group[2]` and the SGP2 group key-scaling table
+(`{100,50,20,10,5}` percent, mode `group[4] & 7`).
+
+Sample record fields verified from `sub_10017050`/`sub_10034590`:
+
+| Offset | Size | Meaning |
+|---:|---:|---|
+| `+0x00` | 3 | `+0` is the sample root-key/pitch reference byte used by setup modules; `+1..+2` preserved raw. Native playback estimates the sample's natural fundamental from PCM autocorrelation and plays concert pitch for the MIDI key |
+| `+0x03` | 1 | low 7 bits = signed-7-bit pitch offset |
+| `+0x04..+0x07` | 4 | packed flags/fields; `+5 & 7` mode (3 = 16-bit PCM), `+6` bit 6 loop, bit 7 flag |
+| `+0x08` | 4 | loop anchor in 4-byte units (byte anchor = 4 * value) |
+| `+0x0c` | 4 | attack/negative offset in 16-bit sample frames |
+| `+0x10` | 4 | forward/loop length in 16-bit sample frames |
+
+The PCM region is `[anchor - 2*attack, anchor + 2*loop)`; all 1,989 shipped
+records satisfy `0 <= start <= end <= wave_size` and the union of regions covers
+the wave ROM except the trailing signature/tail. For melodic playback the
+reference engine treats the post-anchor region as a loop (the `+6` bit 6 field
+is zero on the GM piano and most shipped samples); drum-channel samples are
+one-shot. SGP2 normalizes every sample to concert pitch for the played key
+rather than applying a fixed 24 kHz resampling clock; native playback derives
+the sample's natural fundamental from its PCM via autocorrelation and scales by
+`concert_hz(note) / natural_hz`. Loops are trimmed to an integer number of
+fundamental cycles from the anchor to the sample end to avoid loop-boundary
+subharmonics.
+
+Wave decoding differs from S-YXG50 and is two-stage
+(`sub_1004C900` + `sub_10002EF0`):
+
+1. `t = input[i] ^ flip ^ (i & 0xff)`, `stage1[i] = rol4(t)`, `flip = ~flip`,
+   initial `flip = 0x5B`.
+2. Swap adjacent bytes of `stage1`; this is the **plain signed 16-bit LE PCM**
+   output (byte-identical to the supplied `sxgdat6l.dec`).
+3. The DLL's in-memory buffer (`0x1009E6D4`) is additionally XORed with `0x5A`
+   per byte; the playback sample readers XOR `0x5A`/`0x5A5A` while reading, so
+   the extra XOR cancels at playback. `rom-decode` and `tools/sxg_rom.py`
+   output plain PCM by default and accept `sgp2-runtime` for the in-memory
+   obfuscated form.
+
+Example native tool usage:
+
+```bash
+sxg_native_tool rom-info "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgbnw6l.tbl"
+sxg_native_tool rom-decode "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgbnw6l.tbl" \
+    "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgdat6l.tbl" out.plain.bin auto
+sxg_native_tool sgp2-voice "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgbnw6l.tbl" 0
+sxg_native_tool sgp2-sample "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgbnw6l.tbl" 132
+sxg_native_tool sgp2-lookup "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgbnw6l.tbl" 0 0 0 60 100
+# render an SMF through the native SGP2 backend
+sxg_native_tool sgp2-render "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgbnw6l.tbl" \
+    "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgdat6l.tbl" song.mid out.sgp2.native.wav 44100 32
+```
+
+`rom-info`/`rom-decode` and `native-render` auto-detect the `UTG VPRM`
+metadata magic; classic S-YXG50 and SXG-Create-NF big tables continue to use
+the existing path. `tools/sxg_rom.py info` / `decrypt` support the same SGP2
+pair. The native SGP2 backend (`native/sxg_sgp2_engine.*`) implements
+bank/program lookup, zone selection, PCM sample playback, 32-voice polyphony,
+the SGP2 amplitude EG (element+468..484 built from the parameter-tree sub
+block and the reference attack/decay/release rate tables in
+`native/sxg_sgp2_eg_tables.hpp`), a linear-dB velocity response, cubic
+sample interpolation, drum-channel one-shot handling, sustain, pitch bend,
+CC7/10/11/74, a compact reverb approximation, and GM/GS/XG reset SysEx; CC94
+is ignored because SGP2 has no variation effect. SGP2 reset semantics were
+verified against the reference: GM/XG resets select channel-10 drum bank MSB
+127, while GM2/GS resets select bank MSB 120 (bank 120/0 program 0 is the
+GM2/GS drum bank).
+
+The newer SGP2 samples are 16-bit mono (sample mode 3 uses reader
+`sub_10034ED0`, 2 bytes/frame with runtime XOR 0x5A). SGP2 normalizes samples
+to concert pitch for the played key, so the backend estimates each sample's
+natural fundamental from its PCM with autocorrelation (lag range ~22..1470,
+parabolic interpolation), then scales by
+`440 * 2^((key+bend+vibrato-69)/12) / natural_hz`; it does not apply a global
+24 kHz factor or use sample byte 0 as the only root-key source. Loops are
+trimmed to an integer number of waveform cycles from the anchor to the end of
+the sample region, which removes loop-boundary subharmonics observed with a
+raw anchor..end loop. Short/looping drum samples remain one-shot.
+
+Reverse-engineered setup state (from `.work` probe dumps and
+`docs/decompiled/`): active voice element state is a 5680-byte object with
+sample descriptor at +232, pitch offset at +268, filter stage cutoff/resonance
+at +316/+318, amplitude/pan fields at +524/+528/+530, and parameter-tree
+leaf/sub/deep/base blocks consumed by setup modules
+(`sub_1000E630`/`sub_1000E740`). Corrected navigation of the parameter tree
+(`sub_1002C320/380/3F0`) resolves the actual sub/deep blocks; the sub block
+bytes are consumed as: `[1]` attack rate (raw >127 selects initial level
+`[8]` instead of `[7]`, clamped to 126), `[2]` decay1 rate, `[3]` decay2
+rate, `[4]` release-mode selector, `[5]` release rate, `[8]` attack level,
+`[9]` decay level and `[10]` sustain level. Element `+468..+484` is the
+amplitude EG state-machine input (`sub_100307F0`/`sub_10030980`/
+`sub_100310A0`/`sub_10031160`), with Q12 attenuation levels converted by
+`sub_10031A60` and rate tables extracted from the reference runtime. Element
+`+524/+528/+530` feed the per-layer amplitude/pan gain mixer in
+`sub_10037130` via `sub_10019CB0` key/velocity curves; exact curve-context
+mapping is still being ported. SGP2 filters (`10011530`/`10012220`) and LFO
+modules remain open for parity.
+
 ## Remaining work
 
 - Name the remaining fields in the 16-byte record (bytes 0–2, 13, and the

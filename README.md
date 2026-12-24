@@ -71,6 +71,10 @@ The files used for the analysis and their SHA-1 hashes are:
 | `sxgwave4.tbl` | `22b0a62d13e013ef7f459b1255ffd079d7b3aac7` | 4MB Bank WaveROM |
 | `sxgmasys.tbl` | `4f1a80094fb96029c449b7f8255040de0c38a4ae` | System file, don't believe we use this |
 | `S-YXG50.dll`  | `b0d4b5d45900e860e7911630268e7bb65140277f` |
+| `S-YXG2006LE.dll` | `66447042c54ce69046986ed17fd4a493f0583830` | S-YXG2006LE / SGP2 VSTi (patched host lock; local only) |
+| `SGP2.dll` | `53b1ddebb2614d02eca28c0003961b804553525b` | Original S-YXG2006LE / SGP2 DLL (host-locked) |
+| `sxgbnw6l.tbl` | `e7b277c6a7097f04ec94a1e6ce2c6de505be0c4c` | SGP2 `UTG VPRM` metadata |
+| `sxgdat6l.tbl` | `7620c53b07f6f528bdd889b70097c14502deef65` | SGP2 encrypted wave ROM |
 
 This list is subject to expand based on ongoing research inputs.
 
@@ -135,12 +139,21 @@ cmake --build build --config Release
 
 The build produces `build/syxg50_clap.clap`, a CLAP synthesizer instrument with
 MIDI input and stereo audio output. It uses the `extern/clap` submodule for the
-CLAP headers. Supply the original `sxgbin41.tbl` and `sxgwave4.tbl` through
-`SYXG50_DATA_DIR`, the current directory, or an ancestor of the plugin path:
+CLAP headers. On Windows the build also produces
+`build/native/Release/syxg50_vst2.dll`, a VST 2.4 instrument with unique ID
+`GXYS` and no editor. The VST2 ABI is declared independently in
+`native/vst2/sxg_vst2_abi.h`; no Steinberg VST2 SDK is used or bundled. Supply
+the original `sxgbin41.tbl` and `sxgwave4.tbl` through `SYXG50_DATA_DIR`, the
+current directory, or an ancestor of the plugin path:
 
 ```bash
 SYXG50_DATA_DIR=/path/to/original/files savihost syxg50_clap.clap
 ```
+
+`sxg_vst2_probe.exe` loads the VST2 DLL without a DAW and checks its ABI,
+stereo instrument declaration, `GXYS` ID, MIDI input, and finite output; pass
+`--audio` with the ROM banks present to also require audible audio. CI builds
+the VST2 DLL for 32-bit and 64-bit Windows and runs the probe.
 
 `sxg_native_play` is the multiplatform realtime C++ playback CLI for the
 portable engine:
@@ -172,11 +185,12 @@ sxg_native_play --offline --fast-midi --wav out.fast.wav song.mid
 
 ### Native configuration (`config.ini`)
 
-`sxg_native_play`, `sxg_native_tool native-render`, and `syxg50_clap.clap`
-load defaults from `config.ini`. Search order is `SYXG50_CONFIG` override,
-the executable/plugin directory and its ancestors, then the current working
-directory. For the CLAP plugin the directory containing the `.clap` comes
-before the working directory. CLI flags override config values.
+`sxg_native_play`, `sxg_native_tool native-render`, `syxg50_clap.clap`, and the
+Windows `syxg50_vst2.dll` load defaults from `config.ini`. Search order is
+`SYXG50_CONFIG` override, the executable/plugin directory and its ancestors,
+then the current working directory. For the CLAP and VST2 plugins the
+directory containing the plugin comes before the working directory. CLI flags
+override config values.
 
 The root example [`config.ini`](config.ini) carries these `[native]` keys:
 
@@ -263,5 +277,57 @@ The native core has optional Catch2 tests under `tests/`. Initialize the
 submodule and configure with `-DSXG_BUILD_TESTS=ON`, then run `ctest`.
 
 `tools/sxg_render.py` remains the reference playback path for full parity.
+
+### S-YXG2006LE / SGP2 support
+
+The portable native tooling can inspect and decode the S-YXG2006LE ROM pair:
+
+```bash
+sxg_native_tool rom-info "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgbnw6l.tbl"
+sxg_native_tool rom-decode "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgbnw6l.tbl" \
+    "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgdat6l.tbl" sgp2.plain.bin auto
+# inspect one voice / sample / lookup
+sxg_native_tool sgp2-voice "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgbnw6l.tbl" 0
+sxg_native_tool sgp2-sample "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgbnw6l.tbl" 132
+sxg_native_tool sgp2-lookup "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgbnw6l.tbl" 0 0 0 60 100
+# render a MIDI file with the portable native SGP2 backend
+sxg_native_tool sgp2-render "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgbnw6l.tbl" \
+    "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgdat6l.tbl" song.mid out.sgp2.native.wav 44100 32
+```
+
+Reference playback uses the 32-bit VST host; the host callback supplies the
+`YAMAHA` vendor string required by `SGP2.OLD`'s original host lock:
+
+```bash
+build-win32/original/Release/sxg_vst_play.exe \
+  --vst "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/SGP2.OLD" \
+  --offline --rate 44100 --block 512 --duration 5 --wav out.sgp2.wav --start-logging song.mid
+```
+
+The portable `Sgp2Engine` backend handles SGP2 sample/zone selection, PCM-
+calibrated pitch (sample fundamental estimated by autocorrelation; concert
+pitch taken from the played key), integer-cycle loop trimming with raw-region
+fallback for sub-cycle loops, 16-bit cubic sample interpolation, the SGP2
+amplitude EG state machine (parameter-tree sub-block rates/levels and the
+reference 128-entry rate tables), a linear-dB velocity response, drum-bank
+playback, basic MIDI CCs, sustain, pitch bend, 32-voice allocation, a
+lightweight stereo reverb, and GM/GS/XG resets (SGP2 selects channel-10 drum
+bank MSB 120 after GM2/GS resets and 127 after GM/XG resets). `PluginInstance` (CLAP/VST2)
+auto-detects SGP2 metadata;
+`sxg_native_tool sgp2-render` / `native-render` render SGP2 SMFs, and
+`sxg_native_play` accepts SGP2 with an explicit metadata/wave pair:
+
+```bash
+sxg_native_play --offline --meta "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgbnw6l.tbl" \
+  --wave "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgdat6l.tbl" \
+  --wav out.sgp2.native.wav song.mid
+```
+
+Remaining gaps: the SGP2 filter stages (cutoff/resonance/filter EG), exact
+key/velocity level and pan curves from the setup context, LFO/modulation, and
+the exact chorus/effect modules are not yet ported. The backend currently
+uses the SGP2 amplitude EG plus a CC74 one-pole lowpass and a compact
+feedback-delay reverb approximation, so detailed parity still requires
+`sxg_vst_play --vst ...` as the oracle.
 
 </details>

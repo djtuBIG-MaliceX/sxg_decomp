@@ -47,7 +47,7 @@ jobs:
       - name: Configure 32-bit Release build with tests
         run: cmake -S . -B build-win32 -A Win32 -DSXG_BUILD_TESTS=ON
 
-      - name: Build 32-bit native tools, CLAP plugin, original-driver player, VST player, and tests
+      - name: Build 32-bit native tools, CLAP/VST2 plugins, original-driver player, VST player, and tests
         run: cmake --build build-win32 --config Release --parallel
 
       - name: Run 32-bit tests
@@ -79,9 +79,15 @@ jobs:
           $nativePlay = 'build-win32/native/Release/sxg_native_play.exe'
           $nativeTool = 'build-win32/native/Release/sxg_native_tool.exe'
           $clap = 'build-win32/native/Release/syxg50_clap.clap'
+          $vst2 = 'build-win32/native/Release/syxg50_vst2.dll'
+          $vst2Probe = 'build-win32/native/Release/sxg_vst2_probe.exe'
           $originalPlay = 'build-win32/original/Release/sxg_original_play.exe'
           $vstPlay = 'build-win32/original/Release/sxg_vst_play.exe'
           if (-not (Test-Path $clap)) { throw "Missing build output: $clap" }
+          if (-not (Test-Path $vst2)) { throw "Missing build output: $vst2" }
+          if (-not (Test-Path $vst2Probe)) { throw "Missing build output: $vst2Probe" }
+          & $vst2Probe $vst2
+          if ($LASTEXITCODE -ne 0) { throw "VST2 probe failed (exit $LASTEXITCODE)" }
           Invoke-Smoke -Exe $nativePlay -AllowedExit @(0)
           Invoke-Smoke -Exe $originalPlay -AllowedExit @(0)
           Invoke-Smoke -Exe $vstPlay -AllowedExit @(0, 2)
@@ -97,6 +103,8 @@ jobs:
           Copy-Item build-win32/native/Release/sxg_native_play.exe $stage
           Copy-Item build-win32/native/Release/sxg_native_tool.exe $stage
           Copy-Item build-win32/native/Release/syxg50_clap.clap $stage
+          Copy-Item build-win32/native/Release/syxg50_vst2.dll $stage
+          Copy-Item build-win32/native/Release/sxg_vst2_probe.exe $stage
           Copy-Item build-win32/original/Release/sxg_original_play.exe $stage
           Copy-Item build-win32/original/Release/sxg_vst_play.exe $stage
           if (-not (Test-Path config.ini)) { throw 'config.ini is missing from the repository' }
@@ -140,7 +148,7 @@ jobs:
       - name: Configure 64-bit Release build with tests
         run: cmake -S . -B build-win64 -A x64 -DSXG_BUILD_TESTS=ON
 
-      - name: Build 64-bit native tools, CLAP plugin, and tests
+      - name: Build 64-bit native tools, CLAP/VST2 plugins, and tests
         run: cmake --build build-win64 --config Release --parallel
 
       - name: Run 64-bit tests
@@ -172,9 +180,15 @@ jobs:
           $nativePlay = 'build-win64/native/Release/sxg_native_play.exe'
           $nativeTool = 'build-win64/native/Release/sxg_native_tool.exe'
           $clap = 'build-win64/native/Release/syxg50_clap.clap'
+          $vst2 = 'build-win64/native/Release/syxg50_vst2.dll'
+          $vst2Probe = 'build-win64/native/Release/sxg_vst2_probe.exe'
           $originalPlay = 'build-win64/original/Release/sxg_original_play.exe'
           $vstPlay = 'build-win64/original/Release/sxg_vst_play.exe'
           if (-not (Test-Path $clap)) { throw "Missing build output: $clap" }
+          if (-not (Test-Path $vst2)) { throw "Missing build output: $vst2" }
+          if (-not (Test-Path $vst2Probe)) { throw "Missing build output: $vst2Probe" }
+          & $vst2Probe $vst2
+          if ($LASTEXITCODE -ne 0) { throw "VST2 probe failed (exit $LASTEXITCODE)" }
           Invoke-Smoke -Exe $nativePlay -AllowedExit @(0)
           Invoke-Smoke -Exe $nativeTool -AllowedExit @(0, 2)
           Invoke-Smoke -Exe $originalPlay -AllowedExit @(0)
@@ -188,6 +202,8 @@ jobs:
           Copy-Item build-win64/native/Release/sxg_native_play.exe $stage
           Copy-Item build-win64/native/Release/sxg_native_tool.exe $stage
           Copy-Item build-win64/native/Release/syxg50_clap.clap $stage
+          Copy-Item build-win64/native/Release/syxg50_vst2.dll $stage
+          Copy-Item build-win64/native/Release/sxg_vst2_probe.exe $stage
           Copy-Item build-win64/original/Release/sxg_original_play.exe $stage
           Copy-Item build-win64/original/Release/sxg_vst_play.exe $stage
           Copy-Item worker/sxg_original_worker.exe "$stage/worker/"
@@ -393,8 +409,8 @@ jobs:
           Automated nightly build from commit [\`${GITHUB_SHA}\`](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) on \`${GITHUB_REF_NAME}\`.
 
           Assets:
-          - \`syxg50-windows-x86.zip\` — 32-bit native CLI tools and CLAP plugin, plus standalone 32-bit original-driver/VST players
-          - \`syxg50-windows-x64.zip\` — 64-bit native CLI tools and CLAP plugin, plus 64-bit original/VST launchers and 32-bit worker helpers
+          - \`syxg50-windows-x86.zip\` — 32-bit native CLI tools, CLAP plugin, and VST2 instrument DLL, plus standalone 32-bit original-driver/VST players
+          - \`syxg50-windows-x64.zip\` — 64-bit native CLI tools, CLAP plugin, and VST2 instrument DLL, plus 64-bit original/VST launchers and 32-bit worker helpers
           - \`syxg50-linux-x86.tar.gz\` — 32-bit Linux native CLI tools/plugin, standalone 32-bit original-driver/VST players, and 32-bit worker helpers
           - \`syxg50-linux-x64.tar.gz\` — 64-bit Linux native CLI tools/plugin, 64-bit original/VST launchers, and native 32-bit Linux worker helpers
           - \`SHA256SUMS\` — SHA-256 checksums

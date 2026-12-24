@@ -1,4 +1,6 @@
 #include "sxg_rom.hpp"
+#include "sxg_sgp2.hpp"
+#include "sxg_sgp2_engine.hpp"
 #include "sxg_smf.hpp"
 #include "sxg_config.hpp"
 #include "sxg_midi_state.hpp"
@@ -7,6 +9,7 @@
 #include "sxg_engine.hpp"
 #include "sxg_tables.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -22,22 +25,117 @@ namespace {
 
 int usage() {
     std::cerr << "usage:\n"
-              << "  sxg_native_tool rom-info <sxgbinN.tbl>\n"
+              << "  sxg_native_tool rom-info <sxgbinN.tbl|sxgbnw6l.tbl>\n"
               << "  sxg_native_tool rom-decode <meta.tbl> <wave_or_upcm> <out.bin> "
-                 "[auto|encrypted|stage1|plain|upcm]\n"
+                 "[auto|encrypted|stage1|plain|upcm|sgp2-runtime]\n"
               << "  sxg_native_tool smf-info <song.mid>\n"
               << "  sxg_native_tool sys-decode <sxgmasys.tbl> <out.bin>\n"
               << "  sxg_native_tool prevoice <sxgbinN.tbl> <mode> <bank_msb> <bank_lsb> "
                  "<program> <note>\n"
+              << "  sxg_native_tool sgp2-voice <sxgbnw6l.tbl> <voice_index>\n"
+              << "  sxg_native_tool sgp2-sample <sxgbnw6l.tbl> <sample_index>\n"
+              << "  sxg_native_tool sgp2-lookup <sxgbnw6l.tbl> <msb> <lsb> <program> "
+                 "<note> <velocity> [layer_mask]\n"
               << "  sxg_native_tool sysex-info <song.mid>\n"
               << "  sxg_native_tool midi-state <song.mid>\n"
-              << "  sxg_native_tool native-render <sxgbin4.tbl> <sxgwave4.tbl> "
-                 "<song.mid> <out.wav> [rate] [--fast-midi]\n";
+              << "  sxg_native_tool native-render <sxgbin4.tbl|sxgbnw6l.tbl> <sxgwave4.tbl|sxgdat6l.tbl> "
+                 "<song.mid> <out.wav> [rate] [--fast-midi]\n"
+              << "  sxg_native_tool sgp2-render <sxgbnw6l.tbl> <sxgdat6l.tbl> "
+                 "<song.mid> <out.wav> [rate] [poly]\n";
     return 2;
 }
 
+double sgp2_pcm_smoothness(const std::vector<uint8_t>& wave,
+                           const sxg::sgp2::Metadata& meta) {
+    long long diff_sum = 0;
+    size_t diff_count = 0;
+    size_t inspected = 0;
+    for (const auto& rec : meta.samples) {
+        const int64_t start_signed = rec.start_byte();
+        const uint64_t end_u = rec.end_byte();
+        if (start_signed < 0 || end_u <= static_cast<uint64_t>(start_signed)) {
+            continue;
+        }
+        const size_t start = static_cast<size_t>(start_signed);
+        const size_t end = static_cast<size_t>(
+            std::min<uint64_t>(end_u, wave.size()));
+        if (end <= start + 4 || (end - start) < 4) {
+            continue;
+        }
+        const size_t frames = std::min<size_t>((end - start) / 2, 256);
+        for (size_t i = 1; i < frames; ++i) {
+            const int16_t prev = static_cast<int16_t>(
+                static_cast<uint16_t>(wave[start + (i - 1) * 2]) |
+                (static_cast<uint16_t>(wave[start + (i - 1) * 2 + 1]) << 8));
+            const int16_t cur = static_cast<int16_t>(
+                static_cast<uint16_t>(wave[start + i * 2]) |
+                (static_cast<uint16_t>(wave[start + i * 2 + 1]) << 8));
+            diff_sum += std::abs(static_cast<int>(cur) - static_cast<int>(prev));
+            ++diff_count;
+        }
+        if (++inspected >= 64) {
+            break;
+        }
+    }
+    if (diff_count == 0) {
+        return 1e300;
+    }
+    return static_cast<double>(diff_sum) / static_cast<double>(diff_count);
+}
+
 int cmd_rom_info(const std::string& meta_path) {
-    const auto meta = sxg::Metadata::parse(sxg::read_file(meta_path));
+    const auto bytes = sxg::read_file(meta_path);
+    if (sxg::sgp2::is_metadata(bytes)) {
+        const auto meta = sxg::sgp2::Metadata::parse(bytes);
+        size_t groups = 0;
+        size_t entries = 0;
+        for (const auto& voice : meta.voices) {
+            groups += voice.groups.size();
+            for (const auto& group : voice.groups) {
+                entries += group.entries.size();
+            }
+        }
+        size_t samples_in_bounds = 0;
+        for (const auto& rec : meta.samples) {
+            const int64_t start = rec.start_byte();
+            const uint64_t end = rec.end_byte();
+            if (start >= 0 && end >= static_cast<uint64_t>(start)) {
+                ++samples_in_bounds;
+            }
+        }
+        std::cout << "metadata: " << meta_path << "\n";
+        std::cout << "  format: sgp2-utg-vprm\n";
+        std::cout << "  magic: "
+                  << std::string(reinterpret_cast<const char*>(bytes.data()),
+                                 23)
+                  << "\n";
+        std::cout << "  bank_map: " << meta.section_sizes[0]
+                  << " bytes (128x128)\n";
+        std::cout << "  program_map: " << meta.program_rows << "x128\n";
+        std::cout << "  voices: " << meta.voices.size() << " (groups "
+                  << groups << ", zones " << entries << ")\n";
+        std::cout << "  params: " << meta.params.size() << "\n";
+        std::cout << "  key_curves: " << meta.section4.size()
+                  << " bytes (4x128)\n";
+        std::cout << "  vel_curves: " << meta.section5.size()
+                  << " bytes (1064x128)\n";
+        std::cout << "  samples: " << meta.samples.size()
+                  << " (geometry-valid " << samples_in_bounds << ", 16-bit PCM)\n";
+        std::cout << "  drum_setup: " << meta.drum_setup.size()
+                  << " entries (24 bytes each)\n";
+        std::cout << "  sections:";
+        for (size_t i = 0; i < 10; ++i) {
+            std::cout << ' ';
+            if (meta.present[i]) {
+                std::cout << meta.section_sizes[i];
+            } else {
+                std::cout << '-';
+            }
+        }
+        std::cout << "\n";
+        return 0;
+    }
+    const auto meta = sxg::Metadata::parse(bytes);
     size_t eight = 0;
     size_t sixteen = 0;
     for (const auto& rec : meta.records) {
@@ -63,13 +161,193 @@ int cmd_rom_info(const std::string& meta_path) {
 
 int cmd_rom_decode(const std::string& meta_path, const std::string& wave_path,
                    const std::string& out_path, const std::string& format) {
-    const auto meta = sxg::Metadata::parse(sxg::read_file(meta_path));
+    const auto meta_bytes = sxg::read_file(meta_path);
     const auto wave = sxg::read_file(wave_path);
+    if (sxg::sgp2::is_metadata(meta_bytes)) {
+        const auto meta = sxg::sgp2::Metadata::parse(meta_bytes);
+        std::vector<uint8_t> out;
+        std::string effective;
+        if (format == "plain") {
+            out = wave;
+            effective = "sgp2-plain";
+        } else if (format == "sgp2-runtime" || format == "runtime") {
+            out = wave;
+            for (uint8_t& b : out) b ^= 0x5A;
+            effective = "sgp2-runtime";
+        } else if (format == "stage1") {
+            out = wave;
+            for (size_t i = 0; i + 1 < out.size(); i += 2) {
+                std::swap(out[i], out[i + 1]);
+            }
+            effective = "sgp2-stage1";
+        } else if (format == "encrypted" || format == "sgp2") {
+            out = sxg::sgp2::decrypt_wave_plain(wave);
+            effective = "sgp2-encrypted";
+        } else if (format == "auto") {
+            auto plain = sxg::sgp2::decrypt_wave_plain(wave);
+            auto runtime = sxg::sgp2::decrypt_wave_runtime(wave);
+            auto xor_in = wave;
+            for (uint8_t& b : xor_in) b ^= 0x5A;
+            struct Candidate {
+                std::vector<uint8_t>* data;
+                const char* name;
+            };
+            std::vector<uint8_t> raw = wave;
+            Candidate candidates[] = {
+                {&raw, "sgp2-plain"},
+                {&xor_in, "sgp2-runtime"},
+                {&plain, "sgp2-encrypted"},
+            };
+            double best = 1e300;
+            for (auto& candidate : candidates) {
+                const double score =
+                    sgp2_pcm_smoothness(*candidate.data, meta);
+                if (score < best) {
+                    best = score;
+                    out = *candidate.data;
+                    effective = candidate.name;
+                }
+            }
+            (void)runtime;
+        } else {
+            throw std::runtime_error("unknown SGP2 format: " + format);
+        }
+        sxg::write_file(out_path, out);
+        std::cout << "input format: " << effective << "\n";
+        std::cout << "wave in: " << wave_path << " (" << wave.size()
+                  << " bytes)\n";
+        std::cout << "wave out: " << out_path << " (" << out.size()
+                  << " bytes)\n";
+        return 0;
+    }
+    const auto meta = sxg::Metadata::parse(meta_bytes);
     const auto decoded = sxg::decode_wave(meta, wave, format);
     sxg::write_file(out_path, decoded.bytes);
     std::cout << "input format: " << decoded.effective_format << "\n";
     std::cout << "wave in: " << wave_path << " (" << wave.size() << " bytes)\n";
     std::cout << "wave out: " << out_path << " (" << decoded.bytes.size() << " bytes)\n";
+    return 0;
+}
+
+int cmd_sgp2_voice(const std::string& meta_path, const std::string& index_s) {
+    const auto meta = sxg::sgp2::Metadata::parse(sxg::read_file(meta_path));
+    const size_t index = std::stoul(index_s, nullptr, 0);
+    if (index >= meta.voices.size()) {
+        std::cerr << "error: voice index out of range\n";
+        return 1;
+    }
+    const auto& voice = meta.voices[index];
+    std::cout << "voice " << index << " offset=0x" << std::hex
+              << voice.offset << std::dec << " size=" << voice.size
+              << " type=" << unsigned(voice.type)
+              << " field1=" << unsigned(voice.field1)
+              << " groups=" << unsigned(voice.group_count) << "\n";
+    for (size_t gi = 0; gi < voice.groups.size(); ++gi) {
+        const auto& group = voice.groups[gi];
+        std::cout << "  group " << gi << " index=" << unsigned(group.index)
+                  << " entries=" << unsigned(group.entry_count)
+                  << " transpose_raw=0x" << std::hex
+                  << unsigned(group.transpose_raw) << std::dec
+                  << " key_center=" << unsigned(group.key_center)
+                  << " scale_mode=" << unsigned(group.scale_mode) << "\n";
+        for (size_t ei = 0; ei < group.entries.size(); ++ei) {
+            const auto& entry = group.entries[ei];
+            const auto* sample =
+                entry.param_index < meta.params.size()
+                    ? meta.sample(meta.params[entry.param_index].sample_index)
+                    : nullptr;
+            std::cout << "    zone " << ei << " key="
+                      << unsigned(entry.key_low) << "-"
+                      << unsigned(entry.key_high) << " vel="
+                      << unsigned(entry.vel_low) << "-"
+                      << unsigned(entry.vel_high)
+                      << " layer=0x" << std::hex
+                      << unsigned(entry.layer_mask) << std::dec
+                      << " param=" << entry.param_index;
+            if (sample != nullptr) {
+                std::cout << " sample="
+                          << meta.params[entry.param_index].sample_index
+                          << " start=0x" << std::hex << sample->start_byte()
+                          << " end=0x" << sample->end_byte() << std::dec;
+            }
+            std::cout << "\n";
+        }
+    }
+    return 0;
+}
+
+int cmd_sgp2_sample(const std::string& meta_path, const std::string& index_s) {
+    const auto meta = sxg::sgp2::Metadata::parse(sxg::read_file(meta_path));
+    const size_t index = std::stoul(index_s, nullptr, 0);
+    if (index >= meta.samples.size()) {
+        std::cerr << "error: sample index out of range\n";
+        return 1;
+    }
+    const auto& rec = meta.samples[index];
+    std::cout << "sample " << index << " raw=";
+    for (uint8_t b : rec.raw) {
+        std::cout << std::hex << std::setw(2) << std::setfill('0')
+                  << unsigned(b);
+    }
+    std::cout << std::dec << std::setfill(' ') << "\n";
+    std::cout << "  field0=0x" << std::hex << rec.field0 << std::dec
+              << " byte3=0x" << std::hex << unsigned(rec.byte3) << std::dec
+              << " byte4=" << unsigned(rec.byte4)
+              << " byte5=0x" << std::hex << unsigned(rec.byte5)
+              << " byte6=0x" << unsigned(rec.byte6)
+              << " byte7=0x" << unsigned(rec.byte7) << std::dec << "\n";
+    std::cout << "  mode=" << unsigned(rec.sample_mode())
+              << " pitch_offset=" << rec.pitch_offset()
+              << " loop=" << (rec.loop_flag() ? 1 : 0)
+              << " flag1_hi=" << (rec.flag_byte1_hi() ? 1 : 0)
+              << " flag6_hi=" << (rec.flag_byte6_hi() ? 1 : 0) << "\n";
+    std::cout << "  anchor=0x" << std::hex << rec.anchor_byte() << std::dec
+              << " attack_frames=" << rec.attack_samples
+              << " loop_frames=" << rec.loop_samples
+              << " total_frames=" << rec.frame_count() << "\n";
+    std::cout << "  pcm_start=0x" << std::hex << rec.start_byte()
+              << " pcm_end=0x" << rec.end_byte() << std::dec
+              << " pcm_bytes=" << (rec.end_byte() - rec.start_byte()) << "\n";
+    return 0;
+}
+
+int cmd_sgp2_lookup(const std::string& meta_path, const std::string& msb_s,
+                    const std::string& lsb_s, const std::string& prog_s,
+                    const std::string& note_s, const std::string& vel_s,
+                    const std::string& layer_s) {
+    const auto meta = sxg::sgp2::Metadata::parse(sxg::read_file(meta_path));
+    const unsigned msb = std::stoul(msb_s, nullptr, 0);
+    const unsigned lsb = std::stoul(lsb_s, nullptr, 0);
+    const unsigned prog = std::stoul(prog_s, nullptr, 0);
+    const unsigned note = std::stoul(note_s, nullptr, 0);
+    const unsigned vel = std::stoul(vel_s, nullptr, 0);
+    const unsigned layer = layer_s.empty() ? 0 : std::stoul(layer_s, nullptr, 0);
+    uint16_t voice_index = 0;
+    if (!meta.lookup_voice(static_cast<uint8_t>(msb), static_cast<uint8_t>(lsb),
+                           static_cast<uint8_t>(prog), &voice_index)) {
+        std::cout << "voice none\n";
+        return 1;
+    }
+    const auto matches = meta.find_entries(voice_index,
+                                           static_cast<uint8_t>(note),
+                                           static_cast<uint8_t>(vel),
+                                           static_cast<uint8_t>(layer));
+    std::cout << "bank=" << msb << "/" << lsb << " program=" << prog
+              << " -> voice " << voice_index << ", matches=" << matches.size()
+              << "\n";
+    for (const auto& m : matches) {
+        const auto& entry =
+            meta.voices[m.voice_index].groups[m.group_index].entries[m.entry_index];
+        const uint16_t sid = meta.params[entry.param_index].sample_index;
+        std::cout << "  group " << m.group_index << " zone " << m.entry_index
+                  << " key=" << unsigned(m.key) << " param=" << entry.param_index
+                  << " sample=" << sid;
+        if (const auto* sample = meta.sample(sid)) {
+            std::cout << " pcm=0x" << std::hex << sample->start_byte() << "-0x"
+                      << sample->end_byte() << std::dec;
+        }
+        std::cout << "\n";
+    }
     return 0;
 }
 
@@ -245,13 +523,130 @@ void write_wav_header(std::ofstream& out, uint32_t frames, uint32_t rate) {
     out.write(reinterpret_cast<const char*>(&data_bytes), 4);
 }
 
+int cmd_sgp2_render(const std::string& meta_path, const std::string& wave_path,
+                   const std::string& midi_path, const std::string& out_path,
+                   int rate, int polyphony) {
+    if (rate != 11025 && rate != 22050 && rate != 44100) {
+        return 2;
+    }
+    const auto meta = sxg::sgp2::Metadata::parse(sxg::read_file(meta_path));
+    const auto wave = sxg::sgp2::decode_wave_auto(meta, sxg::read_file(wave_path));
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, rate, polyphony);
+    const auto smf = sxg::parse_smf(sxg::read_file(midi_path));
+    const auto times = sxg::timing_map(smf);
+    std::vector<int16_t> pcm;
+    pcm.reserve(static_cast<size_t>(rate) * 60 * 2);
+    std::vector<int16_t> block(512 * 2);
+    int64_t rendered = 0;
+    auto render_to = [&](int64_t target) {
+        while (rendered + 512 <= target) {
+            engine.render_block(512, block.data());
+            pcm.insert(pcm.end(), block.begin(), block.begin() + 512 * 2);
+            rendered += 512;
+        }
+    };
+    int bank_msb[16] = {};
+    bank_msb[9] = 0x7F;
+    int bank_lsb[16] = {};
+    int program[16] = {};
+    auto process_sysex = [&](const std::vector<uint8_t>& bytes) {
+        if (bytes.empty()) {
+            return;
+        }
+        const auto info = sxg::classify_sysex(bytes);
+        engine.sysex(bytes);
+        if (info.kind == sxg::SysExKind::XgReset ||
+            info.kind == sxg::SysExKind::GmReset ||
+            info.kind == sxg::SysExKind::Gm2Reset ||
+            info.kind == sxg::SysExKind::GsReset) {
+            for (int i = 0; i < 16; ++i) {
+                bank_msb[i] = 0;
+                bank_lsb[i] = 0;
+                program[i] = 0;
+            }
+            if (info.kind == sxg::SysExKind::Gm2Reset ||
+                info.kind == sxg::SysExKind::GsReset) {
+                bank_msb[9] = 120;
+            } else {
+                bank_msb[9] = 0x7F;
+            }
+        }
+    };
+    auto dispatch_smf_event = [&](const sxg::SmfEvent& ev) {
+        if (ev.kind == sxg::SmfEventKind::Midi && !ev.data.empty()) {
+            if (ev.data[0] == 0xFE) {
+                engine.active_sensing();
+                return;
+            }
+            const uint8_t status = ev.data[0] & 0xF0u;
+            const int ch = ev.data[0] & 0x0F;
+            if (status == 0x90 && ev.data.size() >= 3) {
+                if (ev.data[2] == 0) {
+                    engine.note_off(ch, ev.data[1]);
+                } else {
+                    engine.note_on(ch, ev.data[1], ev.data[2],
+                                   bank_msb[ch], bank_lsb[ch], program[ch]);
+                }
+            } else if (status == 0x80 && ev.data.size() >= 2) {
+                engine.note_off(ch, ev.data[1]);
+            } else if (status == 0xC0 && ev.data.size() >= 2) {
+                program[ch] = ev.data[1] & 0x7F;
+                engine.program_change(ch, ev.data[1]);
+            } else if (status == 0xB0 && ev.data.size() >= 3) {
+                engine.control_change(ch, ev.data[1], ev.data[2]);
+                if (ev.data[1] == 0) {
+                    bank_msb[ch] = ev.data[2] & 0x7F;
+                } else if (ev.data[1] == 32) {
+                    bank_lsb[ch] = ev.data[2] & 0x7F;
+                }
+            } else if (status == 0xA0 && ev.data.size() >= 3) {
+                engine.poly_aftertouch(ch, ev.data[1], ev.data[2]);
+            } else if (status == 0xD0 && ev.data.size() >= 2) {
+                engine.channel_pressure(ch, ev.data[1]);
+            } else if (status == 0xE0 && ev.data.size() >= 3) {
+                engine.pitch_bend(ch, ev.data[1], ev.data[2]);
+            }
+        } else if (ev.kind == sxg::SmfEventKind::SysEx && !ev.data.empty()) {
+            process_sysex(ev.data);
+        }
+    };
+    for (size_t i = 0; i < smf.events.size() && i < times.size(); ++i) {
+        const int64_t target = static_cast<int64_t>(
+            std::llround(times[i].seconds * rate));
+        render_to(target);
+        dispatch_smf_event(smf.events[i]);
+    }
+    const int64_t final_target = rendered + static_cast<int64_t>(rate) * 2;
+    render_to(final_target);
+    if (rendered < final_target) {
+        const int n = static_cast<int>(final_target - rendered);
+        engine.render_block(n, block.data());
+        pcm.insert(pcm.end(), block.begin(), block.begin() + n * 2);
+        rendered += n;
+    }
+    std::ofstream out(out_path, std::ios::binary);
+    write_wav_header(out, static_cast<uint32_t>(pcm.size() / 2),
+                     static_cast<uint32_t>(rate));
+    out.write(reinterpret_cast<const char*>(pcm.data()),
+              static_cast<std::streamsize>(pcm.size() * sizeof(int16_t)));
+    std::cout << "sgp2 wav: " << out_path << " frames=" << pcm.size() / 2
+              << " rate=" << rate << " poly=" << engine.polyphony() << "\n";
+    return 0;
+}
+
 int cmd_native_render(const std::string& meta_path, const std::string& wave_path,
                       const std::string& midi_path, const std::string& out_path,
                       int rate, bool fast_midi_override = false) {
     if (rate != 11025 && rate != 22050 && rate != 44100) {
         return 2;
     }
-    auto meta = sxg::Metadata::parse(sxg::read_file(meta_path));
+    const auto meta_probe = sxg::read_file(meta_path);
+    if (sxg::sgp2::is_metadata(meta_probe)) {
+        (void)fast_midi_override;
+        return cmd_sgp2_render(meta_path, wave_path, midi_path, out_path, rate, 32);
+    }
+    auto meta = sxg::Metadata::parse(meta_probe);
     auto wave = sxg::wave_to_stage1(meta, sxg::read_file(wave_path));
     auto param_tables = sxg::load_param_tables("native/sxg_param_tables.bin");
     auto static_tables = sxg::load_static_tables("native/sxg_tables.bin");
@@ -457,11 +852,29 @@ int main(int argc, char** argv) {
         if (cmd == "prevoice" && argc == 8) {
             return cmd_prevoice(argv[2], argv[3], argv[4], argv[5], argv[6], argv[7]);
         }
+        if (cmd == "sgp2-voice" && argc == 4) {
+            return cmd_sgp2_voice(argv[2], argv[3]);
+        }
+        if (cmd == "sgp2-sample" && argc == 4) {
+            return cmd_sgp2_sample(argv[2], argv[3]);
+        }
+        if (cmd == "sgp2-lookup" && (argc == 8 || argc == 9)) {
+            return cmd_sgp2_lookup(argv[2], argv[3], argv[4], argv[5],
+                                   argv[6], argv[7], argc == 9 ? argv[8] : "");
+        }
         if (cmd == "sysex-info" && argc == 3) {
             return cmd_sysex_info(argv[2]);
         }
         if (cmd == "midi-state" && argc == 3) {
             return cmd_midi_state(argv[2]);
+        }
+        if (cmd == "sgp2-render") {
+            if (argc < 6 || argc > 8) {
+                return usage();
+            }
+            const int rate = argc >= 7 ? std::stoi(argv[6]) : 44100;
+            const int poly = argc >= 8 ? std::stoi(argv[7]) : 32;
+            return cmd_sgp2_render(argv[2], argv[3], argv[4], argv[5], rate, poly);
         }
         if (cmd == "native-render") {
             std::vector<std::string> positional;

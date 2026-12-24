@@ -159,6 +159,59 @@ with keys `sample_rate` (or `fs` 0/1/2), `waveset` (`2MB`/`4MB`, or 0/1),
 These are secondary references; the addresses, field offsets, and behavior in
 this repository are checked against the supplied `sxgxgwdm.sys` and emulator.
 
+## S-YXG2006LE / SGP2 reference playback
+
+The 32-bit `sxg_vst_play` host loads the S-YXG2006LE VSTi (`SGP2.OLD` or the
+patched `S-YXG2006LE.dll`). Its host callback supplies the `YAMAHA` vendor
+string requested by SGP2's original host lock, so the unpatched DLL works
+without binary patching:
+
+```bash
+build-win32/original/Release/sxg_vst_play.exe \
+  --vst "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/SGP2.OLD" \
+  --offline --rate 44100 --block 512 --duration 5 \
+  --wav out.sgp2.wav --start-logging song.mid
+```
+
+`SGP2.OLD` and the patched `S-YXG2006LE.dll` produce identical 44.1 kHz
+renders. The SGP2 engine has 32 voices per instance and no variation effect
+(CC94 ignored); filter EG is not velocity-following and filter cutoff is not
+key-following. The DLL contains anti-debug checks (`IsDebuggerPresent`, SoftICE
+registry probing) which are left intact in the reference host and are not
+ported to native code.
+
+Native tooling parses the SGP2 metadata sections, decodes the two-stage wave
+ROM (`sxg_sgp2.*`, `sxg_native_tool rom-info/rom-decode/sgp2-*`,
+`tools/sxg_rom.py`), and renders SGP2 SMFs through the portable
+`Sgp2Engine` (`sxg_sgp2_engine.*`):
+
+```bash
+sxg_native_tool sgp2-render "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgbnw6l.tbl" \
+  "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgdat6l.tbl" song.mid out.sgp2.native.wav 44100 32
+# native-render auto-detects the SGP2 metadata as well
+```
+
+`PluginInstance` (CLAP/VST2) also auto-detects SGP2 metadata and uses
+`Sgp2Engine`; `sxg_native_play` accepts the SGP2 pair explicitly:
+
+```bash
+sxg_native_play --offline --meta "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgbnw6l.tbl" \
+  --wave "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/sxgdat6l.tbl" \
+  --wav out.sgp2.native.wav song.mid
+```
+
+This backend covers sample/zone selection, PCM-autocorrelation pitch
+(concert pitch from played key, no global 24 kHz factor), integer-cycle loop
+trimming with raw-region fallback, cubic interpolation, the SGP2 amplitude EG
+and its reference rate tables, linear-dB velocity response, drum-bank one-shot
+playback, 32-voice allocation, sustain, pitch bend, bank/program changes,
+CC7/CC10/CC11/CC74, a compact reverb approximation, and GM/GS/XG reset SysEx
+(GM2/GS select channel-10 drum bank MSB 120; GM/XG select 127); CC94 is
+ignored. The SGP2 filter stages/filter EG, exact key/velocity level and
+pan curves, LFOs, and exact chorus/effect modules are not yet ported, so use
+`sxg_vst_play --vst ...` as the behavioral reference oracle for detailed parity
+checks.
+
 ## Native C++ port progress
 
 `native/` is the portable source tree; it currently builds under C++17 (MSVC
@@ -230,7 +283,11 @@ reverb/chorus/variation kernels selected by `sub_1632B` are now ported in
 `sxg_variation.cpp` and `sxg_effect_kernels.cpp` and differential-tested
 against the emulator. The native engine also builds a CLAP synthesizer plugin
 (`native/clap/sxg_clap_plugin.cpp`) with MIDI input and stereo audio output;
-the `extern/clap` submodule supplies the CLAP headers.
+the `extern/clap` submodule supplies the CLAP headers. On Windows it builds a
+VST 2.4 instrument (`native/vst2/sxg_vst2_plugin.cpp`, unique ID `GXYS`, no
+editor) from an independent ABI declaration (`native/vst2/sxg_vst2_abi.h`); no
+Steinberg VST2 SDK is used or bundled. Both wrappers share the engine loading,
+MIDI, and render path in `native/sxg_plugin_core.cpp`.
 
 `config.ini` `[native]` flags also affect `sxg_native_tool native-render`:
 `fast_midi` (also `--fast-midi` on `sxg_native_tool native-render` and offline

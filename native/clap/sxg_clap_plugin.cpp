@@ -1,17 +1,8 @@
 #include <clap/clap.h>
 
-#include "sxg_config.hpp"
-#include "sxg_embedded_tables.hpp"
-#include "sxg_engine.hpp"
-#include "sxg_rom.hpp"
-#include "sxg_sysex.hpp"
-#include "sxg_tables.hpp"
+#include "sxg_plugin_core.hpp"
 
 #include <algorithm>
-#include <array>
-#include <cctype>
-#include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -24,86 +15,13 @@ constexpr const char* kPluginName = "sxg_decomp";
 
 std::string g_plugin_path;
 
-bool file_exists(const std::filesystem::path& p) {
-    std::error_code ec;
-    return std::filesystem::is_regular_file(p, ec);
-}
-
-std::filesystem::path find_asset_file(const std::string& name,
-                                      const sxg::NativeConfig& config,
-                                      const std::filesystem::path& plugin_dir) {
-    const std::filesystem::path configured(name);
-    std::error_code ec;
-    if (configured.is_absolute()) {
-        return file_exists(configured) ? configured : std::filesystem::path{};
-    }
-    if (const char* env = std::getenv("SYXG50_DATA_DIR"); env != nullptr && *env) {
-        const auto candidate = std::filesystem::path(env) / configured;
-        if (file_exists(candidate)) {
-            return candidate;
-        }
-    }
-    if (!config.base_directory.empty()) {
-        const auto candidate = config.base_directory / configured;
-        if (file_exists(candidate)) {
-            return candidate;
-        }
-    }
-    const auto cwd_candidate = std::filesystem::current_path(ec) / configured;
-    if (!ec && file_exists(cwd_candidate)) {
-        return cwd_candidate;
-    }
-    if (!plugin_dir.empty()) {
-        auto dir = plugin_dir;
-        for (int i = 0; i < 5 && !dir.empty(); ++i) {
-            const auto candidate = dir / configured;
-            if (file_exists(candidate)) {
-                return candidate;
-            }
-            const auto parent = dir.parent_path();
-            if (parent == dir) {
-                break;
-            }
-            dir = parent;
-        }
-    }
-    return {};
-}
-
-enum class MidiKind { NoteOn, NoteOff, Control, Program, PolyAftertouch, ChannelPressure, PitchBend, SysEx };
-
-struct MidiMessage {
-    MidiKind kind = MidiKind::Control;
-    int channel = 0;
-    int a = 0;
-    int b = 0;
-};
-
 struct PluginState {
     clap_plugin_t plugin{};
     const clap_host_t* host = nullptr;
-    sxg::Metadata metadata;
-    std::vector<uint8_t> wave;
-    sxg::ParamTables param_tables;
-    sxg::StaticTables static_tables;
-    sxg::NativeEngine engine;
-    bool loaded = false;
-    double sample_rate = 44100.0;
+    sxg::PluginInstance synth;
     uint32_t max_frames = 2048;
     std::vector<int16_t> pcm;
-    std::array<int, 16> bank_msb{};
-    std::array<int, 16> bank_lsb{};
-    std::array<int, 16> program{};
 };
-
-void reset_plugin_state(PluginState& p) {
-    p.bank_msb.fill(0);
-    p.bank_lsb.fill(0);
-    p.bank_msb[9] = 0x7F;
-    p.program.fill(0);
-    p.engine.reset_all_parts();
-    p.engine.reset_voices();
-}
 
 bool load_engine(PluginState& p) {
     std::filesystem::path plugin_dir;
@@ -113,146 +31,7 @@ bool load_engine(PluginState& p) {
         plugin_dir = (ec ? std::filesystem::path(g_plugin_path) : absolute)
                          .parent_path();
     }
-
-    sxg::NativeConfig config;
-    if (const auto config_path = sxg::find_native_config_file(plugin_dir)) {
-        std::string error;
-        if (!sxg::load_native_config(*config_path, config, &error)) {
-            std::fprintf(stderr, "syxg50_clap: config error in %s: %s\n",
-                         config_path->string().c_str(), error.c_str());
-            config = sxg::NativeConfig{};
-        }
-    }
-
-    const bool two_meg = config.waveset && *config.waveset == 2;
-    const std::string meta_name =
-        (config.meta_bank && !config.meta_bank->empty())
-            ? *config.meta_bank
-            : (two_meg ? "sxgbin21.tbl" : "sxgbin41.tbl");
-    const std::string wave_name =
-        (config.wave_bank && !config.wave_bank->empty())
-            ? *config.wave_bank
-            : (two_meg ? "sxgwave2.tbl" : "sxgwave4.tbl");
-    const auto meta_path = find_asset_file(meta_name, config, plugin_dir);
-    const auto wave_path = find_asset_file(wave_name, config, plugin_dir);
-    if (meta_path.empty() || wave_path.empty()) {
-        return false;
-    }
-
-    try {
-        p.metadata = sxg::Metadata::parse(sxg::read_file(meta_path.string()));
-        p.wave = sxg::wave_to_stage1(p.metadata,
-                                     sxg::read_file(wave_path.string()));
-        p.param_tables = sxg::parse_param_tables(sxg::embedded::param_tables,
-                                                  sxg::embedded::param_tables_size);
-        p.static_tables = sxg::parse_static_tables(sxg::embedded::static_tables,
-                                                    sxg::embedded::static_tables_size);
-        p.engine.configure(p.param_tables, p.static_tables, p.wave, &p.metadata);
-        p.engine.set_sample_rate(static_cast<int>(p.sample_rate));
-        if (config.polyphony) {
-            p.engine.set_polyphony(*config.polyphony);
-        }
-        p.engine.set_xg_channel10_melodic_bank_select(
-            config.channel10_melodic_bank_select);
-        p.engine.set_allow_extended_pitch_bend(
-            config.allow_extended_pitch_bend);
-        p.loaded = true;
-        reset_plugin_state(p);
-        return true;
-    } catch (...) {
-        p.loaded = false;
-        return false;
-    }
-}
-
-void handle_sysex_bytes(PluginState& p, const uint8_t* data, uint32_t size) {
-    if (!p.loaded || data == nullptr || size < 3 || data[0] != 0xF0) {
-        return;
-    }
-    std::vector<uint8_t> bytes(data, data + size);
-    const auto info = sxg::classify_sysex(bytes);
-    p.engine.sysex(bytes);
-    if (info.kind == sxg::SysExKind::XgReset ||
-        info.kind == sxg::SysExKind::GmReset ||
-        info.kind == sxg::SysExKind::Gm2Reset ||
-        info.kind == sxg::SysExKind::GsReset) {
-        reset_plugin_state(p);
-    }
-}
-
-void handle_midi(PluginState& p, const MidiMessage& msg) {
-    if (!p.loaded) {
-        return;
-    }
-    switch (msg.kind) {
-        case MidiKind::NoteOn:
-            if (msg.b > 0) {
-                p.engine.note_on(msg.channel, msg.a, msg.b,
-                                 p.bank_msb[msg.channel], p.bank_lsb[msg.channel],
-                                 p.program[msg.channel]);
-            } else {
-                p.engine.note_off(msg.channel, msg.a);
-            }
-            break;
-        case MidiKind::NoteOff:
-            p.engine.note_off(msg.channel, msg.a);
-            break;
-        case MidiKind::Program:
-            p.program[msg.channel] = msg.a & 0x7F;
-            p.engine.program_change(msg.channel, msg.a);
-            break;
-        case MidiKind::Control:
-            p.engine.control_change(msg.channel, msg.a, msg.b);
-            if (msg.a == 0) {
-                p.bank_msb[msg.channel] = msg.b & 0x7F;
-            } else if (msg.a == 32) {
-                p.bank_lsb[msg.channel] = msg.b & 0x7F;
-            }
-            break;
-        case MidiKind::PolyAftertouch:
-            p.engine.poly_aftertouch(msg.channel, msg.a, msg.b);
-            break;
-        case MidiKind::ChannelPressure:
-            p.engine.channel_pressure(msg.channel, msg.a);
-            break;
-        case MidiKind::PitchBend:
-            p.engine.pitch_bend(msg.channel, msg.a, msg.b);
-            break;
-        case MidiKind::SysEx:
-            break;
-    }
-}
-
-void handle_midi_bytes(PluginState& p, const uint8_t* data, uint32_t size) {
-    if (size < 1) {
-        return;
-    }
-    const uint8_t status = data[0];
-    const uint8_t type = status & 0xF0u;
-    const int ch = status & 0x0Fu;
-    if (type == 0x90 && size >= 3) {
-        if (data[2] == 0) {
-            handle_midi(p, {MidiKind::NoteOff, ch, data[1], 0});
-        } else {
-            handle_midi(p, {MidiKind::NoteOn, ch, data[1], data[2]});
-        }
-    } else if (type == 0x80 && size >= 2) {
-        handle_midi(p, {MidiKind::NoteOff, ch, data[1], 0});
-    } else if (type == 0xC0 && size >= 2) {
-        handle_midi(p, {MidiKind::Program, ch, data[1], 0});
-    } else if (type == 0xB0 && size >= 3) {
-        handle_midi(p, {MidiKind::Control, ch, data[1], data[2]});
-    } else if (type == 0xA0 && size >= 3) {
-        handle_midi(p, {MidiKind::PolyAftertouch, ch, data[1], data[2]});
-    } else if (type == 0xD0 && size >= 2) {
-        handle_midi(p, {MidiKind::ChannelPressure, ch, data[1], 0});
-    } else if (type == 0xE0 && size >= 3) {
-        handle_midi(p, {MidiKind::PitchBend, ch, data[1], data[2]});
-    } else if (status == 0xF0) {
-        handle_sysex_bytes(p, data, size);
-    } else if (status == 0xFE) {
-        p.engine.active_sensing();
-    }
+    return p.synth.load(plugin_dir, "syxg50_clap");
 }
 
 void handle_event(PluginState& p, const clap_event_header_t* ev) {
@@ -264,27 +43,26 @@ void handle_event(PluginState& p, const clap_event_header_t* ev) {
             const auto* e = reinterpret_cast<const clap_event_note_t*>(ev);
             int vel = static_cast<int>(e->velocity * 127.0 + 0.5);
             if (vel <= 0) {
-                handle_midi(p, {MidiKind::NoteOff, e->channel, e->key, 0});
+                p.synth.note_off(e->channel, e->key);
             } else {
-                handle_midi(p, {MidiKind::NoteOn, e->channel, e->key,
-                               std::min(vel, 127)});
+                p.synth.note_on(e->channel, e->key, std::min(vel, 127));
             }
             break;
         }
         case CLAP_EVENT_NOTE_OFF: {
             const auto* e = reinterpret_cast<const clap_event_note_t*>(ev);
-            handle_midi(p, {MidiKind::NoteOff, e->channel, e->key, 0});
+            p.synth.note_off(e->channel, e->key);
             break;
         }
         case CLAP_EVENT_MIDI: {
             const auto* e = reinterpret_cast<const clap_event_midi_t*>(ev);
-            handle_midi_bytes(p, e->data, 3);
+            p.synth.handle_midi_bytes(e->data, 3);
             break;
         }
         case CLAP_EVENT_MIDI_SYSEX: {
             const auto* e = reinterpret_cast<const clap_event_midi_sysex_t*>(ev);
             if (e->buffer != nullptr && e->size >= 3 && e->buffer[0] == 0xF0) {
-                handle_sysex_bytes(p, e->buffer, e->size);
+                p.synth.handle_sysex(e->buffer, e->size);
             }
             break;
         }
@@ -302,17 +80,7 @@ void render_segment(PluginState& p, clap_process_t const* process,
     if (output == nullptr || output->data32 == nullptr) {
         return;
     }
-    std::fill(p.pcm.begin(), p.pcm.begin() + static_cast<size_t>(frames) * 2, 0);
-    if (p.loaded) {
-        int remaining = static_cast<int>(frames);
-        int done = 0;
-        while (remaining > 0) {
-            const int chunk = std::min(remaining, 512);
-            p.engine.render_block(chunk, p.pcm.data() + static_cast<size_t>(done) * 2, 4);
-            remaining -= chunk;
-            done += chunk;
-        }
-    }
+    p.synth.render_pcm(static_cast<int>(frames), p.pcm.data());
     const uint32_t channels = std::min<uint32_t>(output->channel_count, 2);
     for (uint32_t ch = 0; ch < channels; ++ch) {
         float* dst = output->data32[ch];
@@ -331,7 +99,7 @@ void render_segment(PluginState& p, clap_process_t const* process,
 
 bool CLAP_ABI plugin_init(const clap_plugin_t* plugin) {
     auto* p = static_cast<PluginState*>(plugin->plugin_data);
-    if (!p->loaded) {
+    if (!p->synth.loaded()) {
         load_engine(*p);
     }
     return true;
@@ -344,12 +112,9 @@ void CLAP_ABI plugin_destroy(const clap_plugin_t* plugin) {
 bool CLAP_ABI plugin_activate(const clap_plugin_t* plugin, double sample_rate,
                               uint32_t, uint32_t max_frames_count) {
     auto* p = static_cast<PluginState*>(plugin->plugin_data);
-    p->sample_rate = sample_rate > 0.0 ? sample_rate : 44100.0;
+    p->synth.set_sample_rate(sample_rate);
     p->max_frames = std::max<uint32_t>(max_frames_count, 1);
     p->pcm.resize(static_cast<size_t>(p->max_frames) * 2);
-    if (p->loaded) {
-        p->engine.set_sample_rate(static_cast<int>(p->sample_rate));
-    }
     return true;
 }
 
@@ -363,7 +128,7 @@ void CLAP_ABI plugin_stop_processing(const clap_plugin_t*) {}
 
 void CLAP_ABI plugin_reset(const clap_plugin_t* plugin) {
     auto* p = static_cast<PluginState*>(plugin->plugin_data);
-    reset_plugin_state(*p);
+    p->synth.reset();
 }
 
 clap_process_status CLAP_ABI plugin_process(const clap_plugin_t* plugin,

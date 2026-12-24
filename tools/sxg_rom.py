@@ -56,6 +56,134 @@ def stage1_inverse(data: bytes) -> bytes:
     return bytes(out)
 
 
+
+SGP2_HEADER = b"UTG VPRM"
+
+
+def is_sgp2_metadata(data: bytes) -> bool:
+    return len(data) >= 0x40 and data[:8] == SGP2_HEADER
+
+
+def sgp2_stage1_decrypt(data: bytes) -> bytes:
+    """First transform (sub_1004C900): flip-byte XOR and nibble rotate."""
+    out = bytearray(len(data))
+    flip = 0x5B
+    for i, b in enumerate(data):
+        t = b ^ flip ^ (i & 0xFF)
+        out[i] = ((t << 4) | (t >> 4)) & 0xFF
+        flip = (~flip) & 0xFF
+    return bytes(out)
+
+
+def sgp2_decrypt_plain(data: bytes) -> bytes:
+    """Plain PCM: pair-swap the stage-1 output (matches sxgdat6l.dec)."""
+    s1 = bytearray(sgp2_stage1_decrypt(data))
+    for i in range(0, len(s1) - 1, 2):
+        s1[i], s1[i + 1] = s1[i + 1], s1[i]
+    return bytes(s1)
+
+
+def parse_sgp2_metadata(data: bytes) -> dict:
+    if not is_sgp2_metadata(data):
+        raise ValueError("not an SGP2 UTG VPRM metadata file")
+    offsets = list(struct.unpack_from("<10I", data, 0x18))
+    present = [o != 0xFFFFFFFF for o in offsets]
+    sizes = [0] * 10
+    for i, start in enumerate(offsets):
+        if not present[i]:
+            continue
+        end = len(data)
+        for j in range(i + 1, 10):
+            if present[j] and offsets[j] > start:
+                end = offsets[j]
+                break
+        if start < 0x40 or end < start or end > len(data):
+            raise ValueError("SGP2 section out of range")
+        sizes[i] = end - start
+    voices = 0
+    if present[2]:
+        first = struct.unpack_from("<I", data, offsets[2])[0]
+        voices = (first - offsets[2]) // 4
+    params = 0
+    if present[3]:
+        first = struct.unpack_from("<I", data, offsets[3])[0]
+        params = (first - offsets[3]) // 4
+    samples = []
+    if present[6]:
+        sec = data[offsets[6] : offsets[6] + sizes[6]]
+        for i in range(len(sec) // 20):
+            r = sec[i * 20 : i * 20 + 20]
+            anchor_words, attack, loop = struct.unpack_from("<III", r, 8)
+            anchor = anchor_words * 4
+            start = anchor - 2 * attack
+            end = anchor + 2 * loop
+            samples.append(
+                {
+                    "index": i,
+                    "anchor": anchor,
+                    "attack_frames": attack,
+                    "loop_frames": loop,
+                    "start": start,
+                    "end": end,
+                    "flags": r[6],
+                    "pitch_offset_byte": r[3],
+                    "raw": r.hex(),
+                }
+            )
+    drums = sizes[8] // 24 if present[8] else 0
+    return {
+        "format": "sgp2-utg-vprm",
+        "magic": data[:23].split(b"\0", 1)[0].decode("ascii", "replace"),
+        "offsets": offsets,
+        "sizes": sizes,
+        "present": present,
+        "voices": voices,
+        "params": params,
+        "samples": samples,
+        "drums": drums,
+    }
+
+
+def sgp2_smoothness(data: bytes, meta: dict) -> float:
+    total = 0
+    count = 0
+    for rec in meta["samples"][:64]:
+        s, e = rec["start"], rec["end"]
+        if s < 0 or e > len(data) or e - s < 4:
+            continue
+        n = min((e - s) // 2, 256)
+        for i in range(1, n):
+            prev = struct.unpack_from("<h", data, s + (i - 1) * 2)[0]
+            cur = struct.unpack_from("<h", data, s + i * 2)[0]
+            total += abs(cur - prev)
+            count += 1
+    return total / count if count else 1e9
+
+
+def decode_sgp2(data: bytes, meta: dict, fmt: str) -> tuple[bytes, str]:
+    if fmt == "plain":
+        return data, "sgp2-plain"
+    if fmt in ("sgp2-runtime", "runtime"):
+        return bytes(b ^ 0x5A for b in data), "sgp2-runtime"
+    if fmt == "stage1":
+        out = bytearray(data)
+        for i in range(0, len(out) - 1, 2):
+            out[i], out[i + 1] = out[i + 1], out[i]
+        return bytes(out), "sgp2-stage1"
+    if fmt in ("encrypted", "sgp2"):
+        return sgp2_decrypt_plain(data), "sgp2-encrypted"
+    if fmt != "auto":
+        raise ValueError(f"unknown SGP2 format: {fmt}")
+    candidates = {
+        "sgp2-plain": data,
+        "sgp2-runtime": bytes(b ^ 0x5A for b in data),
+        "sgp2-encrypted": sgp2_decrypt_plain(data),
+    }
+    scored = sorted((sgp2_smoothness(dec, meta), name, dec) for name, dec in candidates.items())
+    _, name, dec = scored[0]
+    return dec, name
+
+
 def parse_metadata(meta: bytes) -> dict:
     if len(meta) < 0x64:
         raise ValueError("metadata file shorter than 100-byte header")
@@ -253,7 +381,19 @@ def find_wave_file(meta_path: Path, meta: dict, explicit: str | None) -> Path:
 
 
 def cmd_info(args) -> int:
-    meta = parse_metadata(Path(args.meta).read_bytes())
+    raw_meta = Path(args.meta).read_bytes()
+    if is_sgp2_metadata(raw_meta):
+        meta = parse_sgp2_metadata(raw_meta)
+        print(f"metadata: {args.meta}")
+        print("  format: sgp2-utg-vprm")
+        print(f"  magic: {meta['magic']!r}")
+        print(f"  bank_map: {meta['sizes'][0]} bytes (128x128)")
+        print(f"  voices: {meta['voices']}, params: {meta['params']}")
+        print(f"  samples: {len(meta['samples'])} (16-bit PCM geometry)")
+        print(f"  drum_setup: {meta['drums']} entries")
+        print(f"  sections: {meta['sizes']}")
+        return 0
+    meta = parse_metadata(raw_meta)
     recs = meta["records"]
     by_depth = {8: 0, 16: 0}
     for r in recs:
@@ -269,6 +409,33 @@ def cmd_info(args) -> int:
 def cmd_decrypt(args) -> int:
     meta_path = Path(args.meta)
     meta_bytes = meta_path.read_bytes()
+    if is_sgp2_metadata(meta_bytes):
+        meta = parse_sgp2_metadata(meta_bytes)
+        wave_path = find_wave_file(meta_path, {"wave_name": "sxgdat6l.tbl"}, args.wave)
+        raw = wave_path.read_bytes()
+        decoded, effective = decode_sgp2(raw, meta, args.format)
+        out_path = Path(args.out) if args.out else Path("decrypted") / wave_path.name
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(decoded)
+        print(f"input format: {effective}")
+        print(f"wave in:  {wave_path} ({len(raw)} bytes, sha256 {sha256(raw)})")
+        print(f"wave out: {out_path} ({len(decoded)} bytes, sha256 {sha256(decoded)})")
+        print(f"metadata: {meta_path} ({len(meta_bytes)} bytes, sha256 {sha256(meta_bytes)})")
+        print(f"records:  {len(meta['samples'])} (16-bit PCM)")
+        if args.manifest:
+            manifest = {
+                "metadata_file": meta_path.name,
+                "metadata_sha256": sha256(meta_bytes),
+                "wave_input": wave_path.name,
+                "wave_input_sha256": sha256(raw),
+                "wave_output": out_path.name,
+                "wave_output_sha256": sha256(decoded),
+                "input_format": effective,
+                "output_layout": "SGP2 two-stage decode: flip/rotate stage then adjacent-pair swap; signed 16-bit LE PCM (runtime buffer XORs 0x5A, removed by the sample reader)",
+                "samples": meta["samples"],
+            }
+            Path(args.manifest).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        return 0
     meta = parse_metadata(meta_bytes)
     wave_path = find_wave_file(meta_path, meta, args.wave)
     raw = wave_path.read_bytes()
@@ -345,7 +512,7 @@ def main(argv=None) -> int:
     p.add_argument("--wave", default=None, help="encrypted wave file (default: name from metadata)")
     p.add_argument("--set", choices=sorted(DEFAULT_METADATA), default=None,
                    help="select 2MB or 4MB table pair from repository root")
-    p.add_argument("--format", choices=["auto", "encrypted", "stage1", "plain"], default="auto")
+    p.add_argument("--format", choices=["auto", "encrypted", "stage1", "plain", "sgp2-runtime"], default="auto")
     p.add_argument("--out", default=None)
     p.add_argument("--manifest", default=None)
     p.set_defaults(func=cmd_decrypt)

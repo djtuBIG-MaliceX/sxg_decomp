@@ -206,6 +206,12 @@ double pcm_smoothness(const std::vector<uint8_t>& data, const Metadata& meta) {
 }  // namespace
 
 Metadata Metadata::parse(const std::vector<uint8_t>& data) {
+    if (data.size() >= 8 && std::memcmp(data.data(), "UTG VPRM", 8) == 0) {
+        throw std::runtime_error(
+            "SGP2 UTG VPRM metadata is not supported by the S-YXG50 native "
+            "engine; use sxg_native_tool rom-info/rom-decode (see sxg_sgp2) or "
+            "sxg_vst_play --vst for SGP2 reference playback");
+    }
     if (data.size() < 0x64) {
         throw std::runtime_error("metadata file shorter than 100-byte header");
     }
