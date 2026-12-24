@@ -146,6 +146,17 @@ double level_to_gain(int level) {
     return 0.0;
 }
 
+// Reference part volume/expression curve: controller value -> bipolar
+// attenuation table entry doubled, biased around 66, evaluated through the
+// Q12 level-to-gain lookup. CC7 is normalized to its default 100 and CC11
+// is normalized to its default 127.
+double sgp2_part_controller_gain(int value) {
+    const int atten = static_cast<int>(sgp2::kSgp2SendAttenuation[
+        static_cast<size_t>(std::clamp(value, 0, 127))]);
+    return level_to_gain((66 + 2 * atten) << 12) /
+           level_to_gain(66 << 12);
+}
+
 // Mirrors sub_10031AB0: convert a linear gain back to the Q12 attenuation
 // level used by the amplitude envelope state machine.
 int gain_to_level(double gain) {
@@ -723,31 +734,39 @@ void Sgp2Engine::process_chorus_chunk(double* dry_l, double* dry_r,
 void Sgp2Engine::apply_part_gains(int channel) {
     const int ch = clamp_channel(channel);
     const Part& p = parts_[static_cast<size_t>(ch)];
-    const double volume = clamp01(static_cast<double>(p.volume) / 127.0);
-    const double expression = clamp01(static_cast<double>(p.expression) / 127.0);
-    const double pan = clamp01(static_cast<double>(p.pan) / 127.0);
-    // CC10=64 is the exact center; map 0..64 to left and 64..127 to right.
-    const double angle =
-        p.pan <= 64
-            ? (static_cast<double>(p.pan) / 64.0) * (kPi * 0.25)
-            : (kPi * 0.25) +
-                  (static_cast<double>(p.pan - 64) / 63.0) * (kPi * 0.25);
-    const double pan_l = std::cos(angle);
-    const double pan_r = std::sin(angle);
-    // The setup pan curve already stores left/right attenuation; part CC10
-    // pans around that using a normalized equal-power pair (center = 1.0).
-    const double part_pan_l = std::cos(angle) * std::sqrt(2.0);
-    const double part_pan_r = std::sin(angle) * std::sqrt(2.0);
+    const double volume_factor =
+        (100.0 / 127.0) * sgp2_part_controller_gain(p.volume) /
+        sgp2_part_controller_gain(100);
+    const double expression_factor =
+        sgp2_part_controller_gain(p.expression);
     for (auto& voice : voices_) {
         if (!voice.active || voice.channel != ch) {
             continue;
         }
+        // CC10 shifts the setup pan position by (value - 64), saturating at
+        // the outer endpoints; the pan attenuation table then replaces the
+        // equal-power mix used by the old approximation.
+        const int pan_position = clamp_int(
+            voice.base_pan_position + (p.pan - 64), 1, 127);
+        int pan_left = 8 +
+            static_cast<int>(sgp2::kSgp2PanAttenuation[pan_position]) +
+            static_cast<int>(sgp2::kSgp2PanAttenuation[64]);
+        int pan_right = 8 +
+            static_cast<int>(sgp2::kSgp2PanAttenuation[128 - pan_position]) +
+            static_cast<int>(sgp2::kSgp2PanAttenuation[64]);
+        pan_left = clamp_int(pan_left, 0, 255);
+        pan_right = clamp_int(pan_right, 0, 255);
+        voice.dry_level_l = voice.dry_base_level + 8 + pan_left;
+        voice.dry_level_r = voice.dry_base_level + 8 + pan_right;
+        voice.setup_gain_l = level_to_gain(voice.dry_level_l << 12);
+        voice.setup_gain_r = level_to_gain(voice.dry_level_r << 12);
+
         // Level/velocity and pan attenuation come from the setup curve port
-        // (C290/C310/C350 and the pan module); no additional velocity power
-        // curve is applied here.
-        voice.gain = kSgp2SetupGainScale * volume * expression;
-        voice.pan_l = voice.setup_gain_l * part_pan_l;
-        voice.pan_r = voice.setup_gain_r * part_pan_r;
+        // (C290/C310/C350 and the pan module); volume/expression use the
+        // reference attenuation-domain controller gain curve.
+        voice.gain = kSgp2SetupGainScale * volume_factor * expression_factor;
+        voice.pan_l = voice.setup_gain_l;
+        voice.pan_r = voice.setup_gain_r;
         // Filter setup cutoff (element+316) already includes the part CC74
         // offset applied in start_zone_voice.
         if (voice.filter_active) {
@@ -1516,8 +1535,6 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     // Setup level/pan port (sub_1000C7C0 / sub_1000C110 / sub_10014580).
     // Defaults keep synthetic/partial banks audible even without section 5.
     int level = 64;
-    int pan_left = 24;
-    int pan_right = 24;
     const uint8_t* setup_sub = nullptr;
     if (sub_off > 0 && sub_off + 32 <= metadata_.bytes.size()) {
         setup_sub = metadata_.bytes.data() + sub_off;
@@ -1669,19 +1686,11 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     }
     if (pan_position < 1) pan_position = 1;
     if (pan_position > 127) pan_position = 127;
-    const int part_pan_index = 64;
-    pan_left = 8 + static_cast<int>(sgp2::kSgp2PanAttenuation[pan_position]) +
-               static_cast<int>(sgp2::kSgp2PanAttenuation[part_pan_index]);
-    pan_right =
-        8 + static_cast<int>(sgp2::kSgp2PanAttenuation[128 - pan_position]) +
-        static_cast<int>(sgp2::kSgp2PanAttenuation[128 - part_pan_index]);
-    pan_left = std::clamp(pan_left, 0, 255);
-    pan_right = std::clamp(pan_right, 0, 255);
-    // layer 0 offset is element+532 (= 8 for the shipped setup).
-    voice->dry_level_l = level + 8 + pan_left;
-    voice->dry_level_r = level + 8 + pan_right;
-    voice->setup_gain_l = level_to_gain(voice->dry_level_l << 12);
-    voice->setup_gain_r = level_to_gain(voice->dry_level_r << 12);
+    // Preserve the tone/range-curve pan position; part CC10 offsets it.
+    voice->base_pan_position = pan_position;
+    voice->dry_base_level = level;
+    // Layer 0 offset is element+532 (= 8 for the shipped setup). The actual
+    // pan attenuation and part gain are filled by apply_part_gains below.
 
     // Filter setup (sub_10011530 + sub_1000CF20/sub_100328E0:
     //   deep block +44..+63 = 20-byte filter stage descriptor

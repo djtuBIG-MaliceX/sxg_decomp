@@ -203,6 +203,8 @@ private:
         double setup_gain_r = 0.0;
         // Reference dry-bus Q12 attenuation levels (element+532 + pan).
         // Chorus sends use the same level with the CC93 attenuation table.
+        int dry_base_level = 0;
+        int base_pan_position = 64;
         int dry_level_l = 0;
         int dry_level_r = 0;
         double pitch_ratio = 1.0;

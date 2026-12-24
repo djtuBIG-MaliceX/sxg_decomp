@@ -231,11 +231,24 @@ parity.
       account for the residual).
     - `sxg_sgp2_tests` 181 assertions/7 cases and `sxg_tests` 11 assertions/
       1 case pass.
+  - **Part volume/expression/pan attenuation parity (DONE, 2026-12-25):**
+    - CC7/CC11 now use the reference controller attenuation curve
+      `level_to_gain((66 + 2*send_atten[value]) << 12) /
+      level_to_gain(66 << 12)` (CC7 normalized to default 100, CC11 to 127);
+      CC10 offsets the tone setup pan position by `value - 64` before the
+      reference pan attenuation table, updating sounding voices as well as new
+      voices. Reference raw probes match CC7 ratios (32/64/100/127 =
+      0.1042/0.4167/1/1.6667), CC11 ratios (0.0625/0.25/0.6/1), and CC10
+      table-pan ratios exactly (e.g. CC10=48 L/R 1.2/0.8; CC10=0 1.4667/0).
+    - Combined CC7=64/CC11=64 and live mid-note CC7/CC11/CC10 probes track the
+      reference with a constant pre-existing dry scale offset (~0.956x);
+      controller step responses match without extra lag.
+    - `sxg_sgp2_tests` 181 assertions/7 cases and `sxg_tests` 11 assertions/
+      1 case pass.
   - Remaining gaps: exact `sub_10019CB0` part curve at extreme keys, LFO
     waveform type 8 and alternate pitch EG setup, reset mode details beyond
-    channel-10 drum bank (`10018970` tables), reference part volume/pan/send
-    attenuation-domain smoothing for non-default controllers, and SGP2 effect
-    parameter/type changes beyond the default type-1 chorus/reverb presets.
+    channel-10 drum bank (`10018970` tables), and SGP2 effect parameter/type
+    changes beyond the default type-1 chorus/reverb presets.
     Detailed parity checks should use `sxg_vst_play --vst ...` as oracle.
 
 ## Platform, worker, and device-selection update (2026-12-24)

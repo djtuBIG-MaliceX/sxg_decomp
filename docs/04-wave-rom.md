@@ -559,6 +559,15 @@ Setup level/pan is now ported for the normal module (`sub_1000C110` /
 - Reference dry RMS now matches within ~0-7% for piano/84/415 at velocities
   64/100/127 with the calibrated global output scale; hi-hat left/right
   attenuation ratios (0.308/0.344/0.321) match the reference exactly.
+- Part CC7 (volume), CC11 (expression), and CC10 (pan) now use the reference
+  attenuation domain for both new and sounding voices. CC10 offsets the tone's
+  setup pan position by `value - 64` (clamped 1..127) before the pan
+  attenuation table is applied. Volume/expression use the controller curve
+  `level_to_gain((66 + 2*send_atten[value]) << 12) /
+  level_to_gain(66 << 12)`; CC7 is normalized to its default 100 and CC11 to
+  its default 127 so the default 100/127 level is unchanged. Reference raw
+  probes match the CC7, CC11, and CC10 gain ratios exactly, including the
+  asymmetric table-pan endpoints.
 - CC93 chorus send uses the reference part attenuation table
   (`native/sxg_sgp2_effect_tables.hpp`, `byte_100697D0[byte_10063460[cc]]`):
   the send bus gain is `level_to_gain((level + pan + send_atten) << 12)`
