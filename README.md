@@ -67,14 +67,14 @@ The files used for the analysis and their SHA-1 hashes are:
 | `sxgtkbar.exe` | `db2d57affa6ba53a6516259f74a0772fa883876e` | System Tray Toolbar, we don't use this |
 | `sxgbin21.tbl` | `4b59d9a11a4caa2a9425b3c025541bbe3e6dd4b9` | 2MB Bank metadata |
 | `sxgbin41.tbl` | `fe6e1b39c808704fd1a59a6238807bc819d20a11` | 4MB Bank metadata |
-| `sxgwave2.tbl` | `08d2f3801b0305a3dad3910f635a2ca816b8be90` | 2MB Bank WaveROM |
-| `sxgwave4.tbl` | `22b0a62d13e013ef7f459b1255ffd079d7b3aac7` | 4MB Bank WaveROM |
+| `sxgwave2.tbl` | `08d2f3801b0305a3dad3910f635a2ca816b8be90` | 2MB Bank encrypted WaveROM |
+| `sxgwave4.tbl` | `22b0a62d13e013ef7f459b1255ffd079d7b3aac7` | 4MB Bank encrypted WaveROM |
 | `sxgmasys.tbl` | `4f1a80094fb96029c449b7f8255040de0c38a4ae` | System file, don't believe we use this |
-| `S-YXG50.dll`  | `b0d4b5d45900e860e7911630268e7bb65140277f` |
+| `S-YXG50.dll`  | `b0d4b5d45900e860e7911630268e7bb65140277f` | VST version, one of many "patched" versions |
 | `S-YXG2006LE.dll` | `66447042c54ce69046986ed17fd4a493f0583830` | S-YXG2006LE / SGP2 VSTi (patched host lock; local only) |
 | `SGP2.dll` | `53b1ddebb2614d02eca28c0003961b804553525b` | Original S-YXG2006LE / SGP2 DLL (host-locked) |
 | `sxgbnw6l.tbl` | `e7b277c6a7097f04ec94a1e6ce2c6de505be0c4c` | SGP2 `UTG VPRM` metadata |
-| `sxgdat6l.tbl` | `7620c53b07f6f528bdd889b70097c14502deef65` | SGP2 encrypted wave ROM |
+| `sxgdat6l.tbl` | `7620c53b07f6f528bdd889b70097c14502deef65` | SGP2 encrypted WaveROM |
 
 This list is subject to expand based on ongoing research inputs.
 
