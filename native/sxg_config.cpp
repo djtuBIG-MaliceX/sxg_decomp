@@ -1,5 +1,6 @@
 #include "sxg_config.hpp"
 
+#include <array>
 #include <cstdlib>
 #include <fstream>
 #include <system_error>

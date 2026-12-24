@@ -7,16 +7,28 @@
 // chronological order through effProcessEvents and renders processReplacing
 // into a WAV for comparison with sxg_original_play.
 
+#if defined(SXG_DIRECT_VST)
+#include "sxg_worker_protocol.hpp"
+#else
+#include "sxg_worker_client.hpp"
+#endif
+
 #include "sxg_audio.hpp"
 #include "sxg_console_key.hpp"
 #include "sxg_midi_in.hpp"
 #include "sxg_smf.hpp"
 #include "sxg_wav.hpp"
 
+#if defined(SXG_DIRECT_VST)
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include "sxg_win_compat.hpp"
+#endif
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -30,10 +42,20 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
+#if defined(SXG_DIRECT_VST)
+namespace worker = sxg::worker;
+#endif
 
 namespace {
 
+#if defined(SXG_DIRECT_VST)
 using vint32 = int32_t;
 using vintptr = intptr_t;
 
@@ -121,6 +143,7 @@ static_assert(sizeof(VstSysexEvent) == 32,
               "32-bit VST VstSysexEvent ABI mismatch");
 
 constexpr vint32 kEffectMagic = 0x56737450;  // 'VstP'
+#endif
 
 struct Options {
     std::string vst_path;
@@ -275,6 +298,7 @@ bool parse_args(int argc, char** argv, Options& opt) {
     return true;
 }
 
+#if defined(SXG_DIRECT_VST)
 vintptr __cdecl host_callback(AEffect*, vint32 opcode, vint32, vintptr,
                               void*, float) {
     if (opcode == 1) {       // audioMasterVersion
@@ -285,6 +309,7 @@ vintptr __cdecl host_callback(AEffect*, vint32 opcode, vint32, vintptr,
     }
     return 0;
 }
+#endif
 
 struct PendingEvent {
     int32_t delta = 0;
@@ -292,6 +317,7 @@ struct PendingEvent {
     std::vector<uint8_t> data;
 };
 
+#if defined(SXG_DIRECT_VST)
 using SetEnginePolyphony = void (__stdcall *)(void*, int);
 
 // S-YXG50's CPlugin is the VST AEffect minus 0x20. CPlugin+0xB0 points to
@@ -389,6 +415,7 @@ void render_vst_block(AEffect* effect,
     }
     std::fill(left.begin(), left.end(), 0.0f);
     std::fill(right.begin(), right.end(), 0.0f);
+#ifdef _WIN32
     if (std::getenv("SXG_VST_ENGINE_DUMP")) {
         static bool edone = false;
         if (!edone) {
@@ -411,6 +438,8 @@ void render_vst_block(AEffect* effect,
             }
         }
     }
+#endif
+#ifdef _WIN32
     if (std::getenv("SXG_VST_PARTS")) {
         static bool done = false;
         if (!done) {
@@ -450,9 +479,11 @@ void render_vst_block(AEffect* effect,
             }
         }
     }
+#endif
     float* inputs[2] = {in_left.data(), in_right.data()};
     float* outputs[2] = {left.data(), right.data()};
     effect->processReplacing(effect, inputs, outputs, n);
+#ifdef _WIN32
     if (std::getenv("SXG_VST_ENGINE_DUMP")) {
         static bool adone = false;
         if (!adone) {
@@ -474,6 +505,7 @@ void render_vst_block(AEffect* effect,
             }
         }
     }
+#endif
     pcm.resize(static_cast<size_t>(n) * 2);
     for (int i = 0; i < n; ++i) {
         const float l = std::clamp(left[static_cast<size_t>(i)], -1.0f, 1.0f);
@@ -482,10 +514,130 @@ void render_vst_block(AEffect* effect,
         pcm[static_cast<size_t>(i) * 2 + 1] = static_cast<int16_t>(std::lround(r * 32767.0f));
     }
 }
+#endif
 
 }  // namespace
 
+#if defined(SXG_DIRECT_VST)
+static int run_vst_worker(int argc, char** argv) {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    if (argc < 5) {
+        worker::write_status_error(stdout, "missing VST worker arguments");
+        return 2;
+    }
+    HMODULE module = nullptr;
+    AEffect* effect = nullptr;
+    std::vector<PendingEvent> pending;
+    try {
+        const int rate = std::stoi(argv[2]);
+        const int block_frames = std::stoi(argv[3]);
+        const int polyphony = std::stoi(argv[4]);
+#ifndef _WIN32
+        install_alignment_compat();
+#endif
+        module = LoadLibraryA(argv[1]);
+        if (module == nullptr) {
+            throw std::runtime_error("LoadLibrary failed (" +
+                std::to_string(GetLastError()) + ") for " + argv[1]);
+        }
+        auto entry = reinterpret_cast<VstMain>(GetProcAddress(module, "main"));
+        if (entry == nullptr) {
+            throw std::runtime_error("S-YXG50.dll has no exported main");
+        }
+        effect = entry(host_callback);
+        if (effect == nullptr || effect->magic != kEffectMagic ||
+            effect->dispatcher == nullptr ||
+            effect->processReplacing == nullptr) {
+            throw std::runtime_error("VST entry did not return a usable AEffect");
+        }
+        effect->dispatcher(effect, 0, 0, 0, nullptr, 0.0f);
+        effect->dispatcher(effect, 10, 0, 0, nullptr,
+                           static_cast<float>(rate));
+        effect->dispatcher(effect, 11, 0, block_frames, nullptr, 0.0f);
+        effect->dispatcher(effect, 12, 0, 1, nullptr, 0.0f);
+        if (!apply_vst_polyphony(effect, module, polyphony)) {
+            std::fprintf(stderr, "warning: could not apply VST polyphony override\n");
+        }
+        if (!worker::write_status_ok(stdout)) {
+            throw std::runtime_error("cannot write worker status");
+        }
+        for (;;) {
+            uint8_t command = 0;
+            if (!worker::read_u8(stdin, command)) break;
+            if (command == worker::kCommandEvent) {
+                int32_t delta = 0;
+                uint32_t length = 0;
+                if (!worker::read_i32(stdin, delta) ||
+                    !worker::read_u32(stdin, length) || length > (1u << 24)) {
+                    worker::write_status_error(stdout, "bad event command");
+                    return 1;
+                }
+                std::vector<uint8_t> data(length);
+                if (length > 0 && !worker::read_exact(stdin, data.data(), length)) {
+                    worker::write_status_error(stdout, "truncated event command");
+                    return 1;
+                }
+                PendingEvent ev;
+                ev.delta = delta;
+                ev.sysex = !data.empty() &&
+                           (data[0] == 0xF0 || data[0] == 0xF7);
+                ev.data = std::move(data);
+                pending.push_back(std::move(ev));
+                if (!worker::write_status_ok(stdout)) return 1;
+            } else if (command == worker::kCommandRender) {
+                uint32_t frames = 0;
+                if (!worker::read_u32(stdin, frames) ||
+                    frames == 0 || frames > (1u << 20)) {
+                    worker::write_status_error(stdout, "bad render command");
+                    return 1;
+                }
+                const int n = static_cast<int>(frames);
+                std::vector<float> left(frames), right(frames);
+                std::vector<float> in_left(frames, 0.0f), in_right(frames, 0.0f);
+                std::vector<int16_t> pcm;
+                render_vst_block(effect, pending, n, left, right,
+                                 in_left, in_right, pcm);
+                pending.clear();
+                if (!worker::write_status_ok(stdout) ||
+                    !worker::write_exact(stdout, pcm.data(),
+                                         pcm.size() * sizeof(int16_t))) {
+                    return 1;
+                }
+            } else if (command == worker::kCommandClose) {
+                worker::write_status_ok(stdout);
+                break;
+            } else {
+                worker::write_status_error(stdout, "unknown worker command");
+                return 1;
+            }
+        }
+        effect->dispatcher(effect, 12, 0, 0, nullptr, 0.0f);
+        effect->dispatcher(effect, 1, 0, 0, nullptr, 0.0f);
+        FreeLibrary(module);
+        return 0;
+    } catch (const std::exception& exc) {
+        if (effect != nullptr) {
+            effect->dispatcher(effect, 12, 0, 0, nullptr, 0.0f);
+            effect->dispatcher(effect, 1, 0, 0, nullptr, 0.0f);
+        }
+        if (module != nullptr) FreeLibrary(module);
+        worker::write_status_error(stdout, exc.what());
+        return 1;
+    }
+}
+#endif
+
 int main(int argc, char** argv) {
+#if defined(SXG_WORKER_ONLY) && defined(SXG_DIRECT_VST)
+    return run_vst_worker(argc, argv);
+#elif defined(SXG_DIRECT_VST)
+    if (argc >= 2 && std::string(argv[1]) == "--worker") {
+        return run_vst_worker(argc - 1, argv + 1);
+    }
+#endif
     Options opt;
     if (!parse_args(argc, argv, opt)) {
         return usage();
@@ -584,6 +736,10 @@ int main(int argc, char** argv) {
                 1, static_cast<int64_t>(std::llround(total_seconds * opt.rate)));
         }
 
+#if defined(SXG_DIRECT_VST)
+#ifndef _WIN32
+        install_alignment_compat();
+#endif
         HMODULE module = LoadLibraryA(opt.vst_path.c_str());
         if (module == nullptr) {
             std::cerr << "error: LoadLibrary failed (" << GetLastError()
@@ -614,6 +770,27 @@ int main(int argc, char** argv) {
         if (!apply_vst_polyphony(effect, module, opt.polyphony)) {
             std::cerr << "warning: could not apply VST polyphony override\n";
         }
+        auto cleanup_backend = [&]() {
+            effect->dispatcher(effect, 12, 0, 0, nullptr, 0.0f);
+            effect->dispatcher(effect, 1, 0, 0, nullptr, 0.0f);
+            FreeLibrary(module);
+        };
+#else
+        std::vector<sxg::WorkerArg> worker_args = {
+            {opt.vst_path, true},
+            {std::to_string(opt.rate), false},
+            {std::to_string(opt.block_frames), false},
+            {std::to_string(opt.polyphony), false},
+        };
+        auto worker = std::make_unique<sxg::WorkerClient>(
+            "sxg_vst_worker", worker_args);
+        auto cleanup_backend = [&]() {
+            if (worker) {
+                worker->close();
+                worker.reset();
+            }
+        };
+#endif
 
         std::unique_ptr<sxg::AudioOutput> audio;
         if (!opt.offline) {
@@ -621,9 +798,7 @@ int main(int argc, char** argv) {
             audio = sxg::create_audio_output(opt.backend, opt.rate, audio_error);
             if (!audio) {
                 std::cerr << "error: " << audio_error << "\n";
-                effect->dispatcher(effect, 12, 0, 0, nullptr, 0.0f);
-                effect->dispatcher(effect, 1, 0, 0, nullptr, 0.0f);
-                FreeLibrary(module);
+                cleanup_backend();
                 return 1;
             }
         }
@@ -634,9 +809,7 @@ int main(int argc, char** argv) {
             midi_input = sxg::open_midi_input(opt.midi_device, midi_error);
             if (!midi_input) {
                 std::cerr << "error: " << midi_error << "\n";
-                effect->dispatcher(effect, 12, 0, 0, nullptr, 0.0f);
-                effect->dispatcher(effect, 1, 0, 0, nullptr, 0.0f);
-                FreeLibrary(module);
+                cleanup_backend();
                 return 1;
             }
         }
@@ -669,9 +842,7 @@ int main(int argc, char** argv) {
             }
         };
         if ((opt.start_logging || opt.offline) && !start_logging()) {
-            effect->dispatcher(effect, 12, 0, 0, nullptr, 0.0f);
-            effect->dispatcher(effect, 1, 0, 0, nullptr, 0.0f);
-            FreeLibrary(module);
+            cleanup_backend();
             return 1;
         }
 
@@ -778,7 +949,15 @@ int main(int argc, char** argv) {
                     1, live_limit_frames - rendered));
             }
 
+#if defined(SXG_DIRECT_VST)
             render_vst_block(effect, pending, n, left, right, in_left, in_right, pcm);
+#else
+            for (const auto& ev : pending) {
+                worker->send_event(ev.data, ev.delta);
+            }
+            pcm.resize(static_cast<size_t>(n) * 2);
+            worker->render(n, pcm.data());
+#endif
             if (audio) {
                 while (!audio->submit(pcm.data(), n)) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -799,9 +978,7 @@ int main(int argc, char** argv) {
         if (logger.is_open()) {
             logger.close();
         }
-        effect->dispatcher(effect, 12, 0, 0, nullptr, 0.0f);
-        effect->dispatcher(effect, 1, 0, 0, nullptr, 0.0f);
-        FreeLibrary(module);
+        cleanup_backend();
         if (!opt.quiet) {
             std::cout << (quit_requested ? "\nstopped" : "\ndone")
                       << " at " << rendered / static_cast<double>(opt.rate) << "s\n";

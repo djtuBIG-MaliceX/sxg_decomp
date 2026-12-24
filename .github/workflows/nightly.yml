@@ -86,6 +86,8 @@ jobs:
           Invoke-Smoke -Exe $originalPlay -AllowedExit @(0)
           Invoke-Smoke -Exe $vstPlay -AllowedExit @(0, 2)
           Invoke-Smoke -Exe $nativeTool -AllowedExit @(0, 2)
+          if (-not (Test-Path 'build-win32/original/Release/sxg_original_worker.exe')) { throw 'Missing sxg_original_worker.exe' }
+          if (-not (Test-Path 'build-win32/original/Release/sxg_vst_worker.exe')) { throw 'Missing sxg_vst_worker.exe' }
 
       - name: Package 32-bit Windows archive
         run: |
@@ -109,7 +111,17 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sxg-worker-win32
+          path: |
+            build-win32/original/Release/sxg_original_worker.exe
+            build-win32/original/Release/sxg_vst_worker.exe
+          if-no-files-found: error
+          retention-days: 7
+
   windows-x64:
+    needs: windows-x86
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -119,6 +131,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sxg-worker-win32
+          path: worker
 
       - name: Configure 64-bit Release build with tests
         run: cmake -S . -B build-win64 -A x64 -DSXG_BUILD_TESTS=ON
@@ -155,18 +172,26 @@ jobs:
           $nativePlay = 'build-win64/native/Release/sxg_native_play.exe'
           $nativeTool = 'build-win64/native/Release/sxg_native_tool.exe'
           $clap = 'build-win64/native/Release/syxg50_clap.clap'
+          $originalPlay = 'build-win64/original/Release/sxg_original_play.exe'
+          $vstPlay = 'build-win64/original/Release/sxg_vst_play.exe'
           if (-not (Test-Path $clap)) { throw "Missing build output: $clap" }
           Invoke-Smoke -Exe $nativePlay -AllowedExit @(0)
           Invoke-Smoke -Exe $nativeTool -AllowedExit @(0, 2)
+          Invoke-Smoke -Exe $originalPlay -AllowedExit @(0)
+          Invoke-Smoke -Exe $vstPlay -AllowedExit @(0, 2)
 
       - name: Package 64-bit Windows archive
         run: |
           $ErrorActionPreference = 'Stop'
           $stage = 'stage/syxg50-windows-x64'
-          New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
+          New-Item -ItemType Directory -Force -Path $stage, dist, "$stage/worker" | Out-Null
           Copy-Item build-win64/native/Release/sxg_native_play.exe $stage
           Copy-Item build-win64/native/Release/sxg_native_tool.exe $stage
           Copy-Item build-win64/native/Release/syxg50_clap.clap $stage
+          Copy-Item build-win64/original/Release/sxg_original_play.exe $stage
+          Copy-Item build-win64/original/Release/sxg_vst_play.exe $stage
+          Copy-Item worker/sxg_original_worker.exe "$stage/worker/"
+          Copy-Item worker/sxg_vst_worker.exe "$stage/worker/"
           if (-not (Test-Path config.ini)) { throw 'config.ini is missing from the repository' }
           if (-not (Test-Path LICENSE.md)) { throw 'LICENSE.md is missing from the repository' }
           Copy-Item config.ini, LICENSE.md $stage
@@ -179,13 +204,77 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  linux-x64:
+  linux-x86:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Install 32-bit Linux build dependencies
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ g++-multilib pkg-config libasound2-dev:i386
+
+      - name: Configure 32-bit Linux Release build
+        env:
+          PKG_CONFIG_LIBDIR: /usr/lib/i386-linux-gnu/pkgconfig
+        run: cmake -S . -B build-linux-x86 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=-m32 -DCMAKE_EXE_LINKER_FLAGS=-m32 -DSXG_BUILD_TESTS=OFF
+
+      - name: Build 32-bit Linux players and workers
+        run: cmake --build build-linux-x86 --parallel
+
+      - name: Smoke-test 32-bit Linux binaries
+        run: |
+          set -e
+          file build-linux-x86/original/sxg_original_worker | grep -q "ELF 32-bit"
+          file build-linux-x86/original/sxg_vst_worker | grep -q "ELF 32-bit"
+          ./build-linux-x86/native/sxg_native_play --help >/dev/null 2>&1
+          ./build-linux-x86/original/sxg_original_play --help >/dev/null 2>&1
+          ./build-linux-x86/original/sxg_vst_play --help >/dev/null 2>&1 || test $? -eq 2
+
+      - name: Package 32-bit Linux archive
+        run: |
+          set -e
+          stage=stage/syxg50-linux-x86
+          mkdir -p "$stage/worker" dist
+          cp build-linux-x86/native/sxg_native_play build-linux-x86/native/sxg_native_tool build-linux-x86/native/syxg50_clap.clap "$stage/"
+          cp build-linux-x86/original/sxg_original_play build-linux-x86/original/sxg_vst_play "$stage/"
+          cp build-linux-x86/original/sxg_original_worker build-linux-x86/original/sxg_vst_worker "$stage/worker/"
+          cp config.ini LICENSE.md "$stage/"
+          tar -C stage -czf dist/syxg50-linux-x86.tar.gz syxg50-linux-x86
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sxg-worker-linux-x86
+          path: |
+            build-linux-x86/original/sxg_original_worker
+            build-linux-x86/original/sxg_vst_worker
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: syxg50-linux-x86
+          path: dist/syxg50-linux-x86.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  linux-x64:
+    needs: linux-x86
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: sxg-worker-linux-x86
+          path: worker
 
       - name: Install build dependencies
         run: |
@@ -206,14 +295,18 @@ jobs:
           set -e
           ./build-linux/native/sxg_native_play --help >/dev/null 2>&1
           ./build-linux/native/sxg_native_tool --help >/dev/null 2>&1 || test $? -eq 2
+          ./build-linux/original/sxg_original_play --help >/dev/null 2>&1
+          ./build-linux/original/sxg_vst_play --help >/dev/null 2>&1 || test $? -eq 2
           test -f build-linux/native/syxg50_clap.clap
 
       - name: Package Linux archive
         run: |
           set -e
           stage=stage/syxg50-linux-x64
-          mkdir -p "$stage" dist
+          mkdir -p "$stage/worker" dist
           cp build-linux/native/sxg_native_play build-linux/native/sxg_native_tool build-linux/native/syxg50_clap.clap "$stage/"
+          cp build-linux/original/sxg_original_play build-linux/original/sxg_vst_play "$stage/"
+          cp worker/sxg_original_worker worker/sxg_vst_worker "$stage/worker/"
           cp config.ini LICENSE.md "$stage/"
           tar -C stage -czf dist/syxg50-linux-x64.tar.gz syxg50-linux-x64
 
@@ -270,6 +363,7 @@ jobs:
     needs:
       - windows-x86
       - windows-x64
+      - linux-x86
       - linux-x64
       - macos-x64
     runs-on: ubuntu-latest
@@ -299,9 +393,10 @@ jobs:
           Automated nightly build from commit [\`${GITHUB_SHA}\`](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) on \`${GITHUB_REF_NAME}\`.
 
           Assets:
-          - \`syxg50-windows-x86.zip\` — 32-bit native CLI tools and CLAP plugin, plus the 32-bit original-driver and VST playback harnesses
-          - \`syxg50-windows-x64.zip\` — 64-bit native CLI tools and CLAP plugin
-          - \`syxg50-linux-x64.tar.gz\` — 64-bit Linux native CLI tools and CLAP plugin (ALSA audio/MIDI)
+          - \`syxg50-windows-x86.zip\` — 32-bit native CLI tools and CLAP plugin, plus standalone 32-bit original-driver/VST players
+          - \`syxg50-windows-x64.zip\` — 64-bit native CLI tools and CLAP plugin, plus 64-bit original/VST launchers and 32-bit worker helpers
+          - \`syxg50-linux-x86.tar.gz\` — 32-bit Linux native CLI tools/plugin, standalone 32-bit original-driver/VST players, and 32-bit worker helpers
+          - \`syxg50-linux-x64.tar.gz\` — 64-bit Linux native CLI tools/plugin, 64-bit original/VST launchers, and native 32-bit Linux worker helpers
           - \`syxg50-macos-x64.tar.gz\` — 64-bit Intel macOS native CLI tools and CLAP plugin (CoreAudio/CoreMIDI)
           - \`SHA256SUMS\` — SHA-256 checksums
 

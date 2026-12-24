@@ -12,6 +12,43 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## Platform, worker, and device-selection update (2026-12-24)
+
+- **32-bit worker helpers (DONE):** Added `original/sxg_worker_protocol.hpp`
+  and `original/sxg_worker_client.*`. 32-bit Windows/Linux builds retain
+  standalone in-process `sxg_original_play`/`sxg_vst_play`; 64-bit Windows/Linux
+  builds launch `sxg_original_worker`/`sxg_vst_worker`. The worker protocol
+  frames events, render blocks, and close over stdin/stdout with binary-clean
+  streams. `SYXG50_WORKER`/`SYXG50_WORKER_DIR` and local `worker/`, `driver/`,
+  and build-output search paths locate helpers.
+- **Native Linux execution, no Wine (DONE):** 32-bit Linux workers are ELF
+  processes. `sxg_driver.cpp` maps/relocates the original WDM PE with
+  `mmap`, installs kernel shims, and executes dispatch through a GCC naked x86
+  thunk; a SIGBUS `ucontext` handler clears the driver CPU probe's leftover
+  `EFLAGS.AC`. `sxg_linux_pe.cpp` loads the VST PE DLL via a native PE loader,
+  relocations, export lookup, `DllMain`, a `set_thread_area` TEB/FS setup, and
+  Win32 shims (UTF-16 wide strings, file/INI/registry/string/heap/TLS shims).
+  Windows hardcoded `SXGBIN41.TBL`/`SXGWAVE4.TBL` paths resolve
+  case-insensitively to local repo/data files on Linux.
+- **Linux 32-bit build path (DONE):** `original/CMakeLists.txt` builds direct
+  32-bit players/workers for any 32-bit host (Windows or Linux) and launchers
+  for 64-bit. Root CMake includes `original/` on Windows/Linux; nightly CI adds
+  `linux-x86` (multilib + `libasound2-dev:i386`) and propagates native ELF
+  workers to `linux-x64`.
+- **Verification:** Linux 32-bit ELF worker and 64-bit Linux launcher renders
+  for `AB_Legacy.MID` (10 s, 44100 Hz, block 512, poly 512) are byte-identical
+  to Windows 32-bit original and VST renders; Windows 64-bit launcher worker
+  renders are also byte-identical to standalone 32-bit renders. `sxg_native_play
+  --audio-device` was verified for valid index selection (`0`), name-substring
+  selection, and out-of-range diagnostics (`999`). 32-bit Linux native compile
+  fixes were also required (`<array>` in config, avoiding a GCC goto-over-init
+  in voice rendering, and PIC for the CLAP/native-core link).
+- **Audio device selection (DONE):** `AudioDeviceInfo.id` plus
+  `create_audio_output(..., device_index)` select the filtered display index
+  on WinMM (raw device id), CoreAudio (AudioQueue current-device UID), and ALSA
+  (reference skip rules, default-first ordering, selectable PCM names including
+  `pulse`/`jack`). `sxg_native_play` exposes `--audio-device N|NAME`.
+
 ## Effect-engine parity update (2026-12-24)
 
 - **Effect driver port (DONE for the tested corpus):** `native/sxg_effect_driver.*`

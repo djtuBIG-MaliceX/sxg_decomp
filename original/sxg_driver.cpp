@@ -3,7 +3,11 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "sxg_win_compat.hpp"
+#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -188,6 +192,41 @@ extern "C" __declspec(naked) uint32_t __cdecl call_driver(
         ret
     }
 }
+#elif defined(__i386__)
+extern "C" __declspec(naked) uint32_t __cdecl call_driver(
+    uint32_t, const uint32_t*, uint32_t) {
+    __asm__(
+        "push %ebp\n\t"
+        "mov %esp, %ebp\n\t"
+        "push %ebx\n\t"
+        "push %esi\n\t"
+        "push %edi\n\t"
+        "mov %esp, %ebx\n\t"
+        "mov 12(%ebp), %esi\n\t"
+        "mov 16(%ebp), %ecx\n\t"
+        "test %ecx, %ecx\n\t"
+        "jz 1f\n\t"
+        "2:\n\t"
+        "decl %ecx\n\t"
+        "pushl (%esi,%ecx,4)\n\t"
+        "test %ecx, %ecx\n\t"
+        "jnz 2b\n\t"
+        "1:\n\t"
+        "pushfl\n\t"
+        "andl $-262145, (%esp)\n\t"
+        "popfl\n\t"
+        "mov 8(%ebp), %eax\n\t"
+        "call *%eax\n\t"
+        "mov %ebx, %esp\n\t"
+        "pushfl\n\t"
+        "andl $-262145, (%esp)\n\t"
+        "popfl\n\t"
+        "pop %edi\n\t"
+        "pop %esi\n\t"
+        "pop %ebx\n\t"
+        "pop %ebp\n\t"
+        "ret\n\t");
+}
 #else
 extern "C" uint32_t __cdecl call_driver(uint32_t, const uint32_t*, uint32_t) {
     throw std::runtime_error("original driver mapping requires a 32-bit build");
@@ -205,6 +244,9 @@ OriginalEngine::~OriginalEngine() {
 }
 
 void OriginalEngine::load(const std::string& driver_path) {
+#ifndef _WIN32
+    install_alignment_compat();
+#endif
     if (image_ != nullptr) {
         throw std::runtime_error("driver already loaded");
     }
@@ -246,6 +288,7 @@ void OriginalEngine::load(const std::string& driver_path) {
     if (mapped == nullptr) {
         throw std::runtime_error("cannot map original driver in 32-bit address space");
     }
+    chosen_base = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(mapped));
     image_ = static_cast<uint8_t*>(mapped);
     image_size_ = image_size;
     image_base_ = chosen_base;
@@ -311,6 +354,9 @@ void OriginalEngine::load(const std::string& driver_path) {
     // round-to-nearest). Match it so the original x87 DSP path is bit-exact.
     const unsigned short x87_cw = 0x037F;
     __asm fldcw word ptr [x87_cw];
+#elif defined(__i386__)
+    const unsigned short x87_cw = 0x037F;
+    __asm__ volatile("fldcw %0" : : "m"(x87_cw));
 #endif
 }
 

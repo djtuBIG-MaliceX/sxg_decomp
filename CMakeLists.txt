@@ -19,6 +19,6 @@ if(SXG_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
-if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+if(WIN32 OR (UNIX AND NOT APPLE))
     add_subdirectory(original)
 endif()

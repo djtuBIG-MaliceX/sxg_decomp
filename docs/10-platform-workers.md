@@ -1,0 +1,120 @@
+# Platform and 32-bit worker architecture
+
+## Goal
+
+`sxg_original_play` executes the original 32-bit `sxgxgwdm.sys` WDM image and
+`sxg_vst_play` hosts the 32-bit `S-YXG50.dll` VST. Both are x86 Windows images,
+so they cannot run directly in a 64-bit process. The player CLIs are therefore
+split into a thin launcher and an optional 32-bit worker helper:
+
+| Build | `sxg_original_play` / `sxg_vst_play` | Worker helpers |
+|---|---|---|
+| Windows x86 | standalone in-process players | `sxg_original_worker.exe`, `sxg_vst_worker.exe` |
+| Windows x64 | 64-bit launchers using the worker protocol | 32-bit Windows `sxg_original_worker.exe`, `sxg_vst_worker.exe` |
+| Linux x86 | standalone 32-bit ELF players | native 32-bit ELF `sxg_original_worker`, `sxg_vst_worker` |
+| Linux x64 | 64-bit ELF launchers using the worker protocol | native 32-bit ELF `sxg_original_worker`, `sxg_vst_worker` |
+| macOS | native engine/CLAP only | not built |
+
+The worker split preserves standalone 32-bit builds: a 32-bit player keeps the
+original in-process engine path and needs no helper. A 64-bit or cross-build
+launcher speaks the same binary protocol to the helper.
+
+## Worker protocol
+
+The helper is launched with fixed positional arguments:
+
+- Original worker: `driver meta wave rate polyphony cpu_limit reverb chorus variation`
+- VST worker: `vst_dll rate block_frames polyphony`
+
+After initialization, the worker writes one status byte to stdout (`0` ok,
+`1` error followed by a little-endian `u32` length and UTF-8 message). Commands
+are framed over stdin/stdout:
+
+| Command | Payload | Response |
+|---|---|---|
+| `1` event | `i32 delta_frames`, `u32 length`, MIDI/SysEx bytes | status |
+| `2` render | `u32 frames` | status, then `frames * 2` little-endian `int16_t` samples |
+| `3` close | none | status, then exit |
+
+The WDM helper delivers every event at block start; the VST helper feeds
+events to the next `processReplacing` call with their delta frames. All
+diagnostics go to stderr so stdout remains binary-clean. On Windows the worker
+sets stdin/stdout to binary mode.
+
+The launcher searches for helpers in `SYXG50_WORKER`, `SYXG50_WORKER_DIR`,
+beside the executable and its ancestors, `worker/`, `driver/`, `native/bin/`,
+and local build output directories (`build-win32/original/Release`,
+`build-linux-x86/original/Release`, etc.). On Windows the helper name gets an
+`.exe` suffix; on Linux the native ELF helper name is used as-is.
+
+## Native Linux execution (no Wine)
+
+Linux does not rely on Wine. The 32-bit Linux helper is a normal i386 ELF
+process that maps and executes the original x86 Windows PE images directly:
+
+- **Original WDM driver:** `sxg_driver.cpp` maps the PE sections, applies base
+  relocations, patches the import table to local shim functions, installs the
+  driver's CPU/MMX probe overrides, and calls command dispatch through a
+  GCC naked x86 thunk. Memory allocation uses `mmap` (`sxg_win_compat.hpp`),
+  and the original driver's CPU probe toggling `EFLAGS.AC` is handled with a
+  SIGBUS `ucontext` handler that clears AC and retries the instruction. The
+  driver is loaded with `mmap(MAP_FIXED_NOREPLACE)` at its preferred 0x10000
+  base when available, with relocation fallback.
+- **VST DLL:** `sxg_linux_pe.cpp` implements the small PE loader needed for
+  `S-YXG50.dll`: section mapping, base relocations, import-table patching,
+  export lookup for `main`, and a `DllMain` call. A minimal PE/TEB FS segment
+  is installed with `set_thread_area` so Windows CodeView/SEH prologues that
+  read `FS:[0]` work. The import shims cover the KERNEL32 file/environment/
+  heap/TLS/string APIs and the USER32/GDI32/registry/version/WinMM stubs used
+  by the headless VST path. Wide strings use UTF-16 (`uint16_t`), matching the
+  Windows ABI rather than Linux's 4-byte `wchar_t`.
+- ROM/data paths: the DLL looks for `SXGBIN41.TBL`, `SXGWAVE4.TBL`, and
+  `syxgvst.ini` under its hardcoded Windows install directory. On Linux the
+  file shim resolves missing Windows paths to case-insensitive matches in the
+  current directory, `SYXG50_DATA_DIR`, or the directory containing the
+  loaded VST DLL. The normal repo files `sxgbin41.tbl`/`sxgwave4.tbl` are
+  therefore found without Wine path mapping.
+
+The native Linux 32-bit worker and 64-bit launcher were checked against the
+Windows 32-bit original/VST renders for `AB_Legacy.MID` (10 s, 44100 Hz,
+block 512, poly 512); both outputs were byte-identical to the Windows renders.
+
+## Building 32-bit Linux targets
+
+```bash
+sudo dpkg --add-architecture i386
+sudo apt-get update
+sudo apt-get install -y cmake ninja-build g++ g++-multilib pkg-config \
+  libasound2-dev:i386
+
+PKG_CONFIG_LIBDIR=/usr/lib/i386-linux-gnu/pkgconfig \
+cmake -S . -B build-linux-x86 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_FLAGS=-m32 -DCMAKE_EXE_LINKER_FLAGS=-m32 -DSXG_BUILD_TESTS=OFF
+cmake --build build-linux-x86 --parallel
+```
+
+This builds the 32-bit standalone players and native 32-bit ELF workers
+(plus the portable native tools when their 32-bit dependencies are present).
+The 64-bit Linux build produces launchers that consume those workers; in a
+packaged archive they live under `worker/`.
+
+## Audio/MIDI device selection
+
+`sxg_audio.cpp` enumerates non-null stereo output devices using the same
+filtered ordering for both listing and opening:
+
+- WinMM WaveOut: filtered `waveOutGetDevCaps` list; selection opens the raw
+  device id.
+- CoreAudio/AudioQueue: filtered output device list; selection sets
+  `kAudioQueueProperty_CurrentDevice` from the device UID.
+- ALSA: hints with the reference route-device skip rules; `default` is listed
+  first; PCM names (`pulse`, `jack`, etc.) remain selectable where ALSA exposes
+  them. `--backend pulse` / `--backend jack` map to the corresponding ALSA PCM
+  plugins while retaining the normal `alsa` backend.
+- `AudioDeviceInfo.id` carries the platform selector.
+
+`sxg_native_play`, `sxg_original_play`, and `sxg_vst_play` expose
+`--list-devices` (audio outputs + MIDI inputs) and `--midi-device N`.
+`sxg_native_play` additionally supports `--audio-device N|NAME` (0-based list
+index or name/id substring), resolving the choice through the shared backend
+before opening audio.

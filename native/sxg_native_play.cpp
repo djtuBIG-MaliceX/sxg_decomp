@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -45,6 +46,7 @@ struct Options {
     bool quiet = false;
     bool list_midi = false;
     bool list_devices = false;
+    std::string audio_device;
     int midi_device = -1;
     sxg::NativeConfig native_config;
 };
@@ -58,6 +60,9 @@ int usage() {
         << "With no MIDI file, sxg_native_play opens a live MIDI input device.\n"
         << "  --list-midi        list available MIDI input devices and exit\n"
         << "  --list-devices     list audio outputs and MIDI inputs and exit\n"
+        << "  --audio-device N|NAME\n"
+        << "                     audio output device index (from --list-devices)\n"
+        << "                     or name/id substring (default: backend default)\n"
         << "  --midi-device N    live MIDI input device index (default: first)\n"
         << "  --config PATH      config.ini path (default: search near executable,\n"
         << "                     ancestors, then working directory; SYXG50_CONFIG\n"
@@ -72,7 +77,8 @@ int usage() {
         << "  --tail SEC         seconds after last MIDI event (default: 2)\n"
         << "  --duration SEC     stop after SEC seconds (default: full song + tail;\n"
         << "                     live mode runs until Q/Esc unless set)\n"
-        << "  --backend NAME     auto, waveout, audioqueue, alsa or null (default: auto)\n"
+        << "  --backend NAME     auto, waveout, audioqueue, alsa, pulse, jack or null\n"
+        << "                     (default: auto; pulse/jack use Linux ALSA PCM plugins)\n"
         << "  --wav PATH         WAV target for the W toggle\n"
         << "                     (default: <song>.native.wav or sxg_live.native.wav)\n"
         << "  --start-logging    begin WAV logging immediately; W still toggles it\n"
@@ -171,6 +177,10 @@ bool parse_args(int argc, char** argv, Options& opt) {
             opt.list_midi = true;
         } else if (arg == "--list-devices") {
             opt.list_devices = true;
+        } else if (arg == "--audio-device") {
+            const char* v = need_value("--audio-device");
+            if (!v) return false;
+            opt.audio_device = v;
         } else if (arg == "--midi-device") {
             const char* v = need_value("--midi-device");
             if (!v) return false;
@@ -196,6 +206,58 @@ bool parse_args(int argc, char** argv, Options& opt) {
     opt.polyphony = std::max(24, std::min(512, opt.polyphony));
     opt.block_frames = std::max(64, std::min(4096, opt.block_frames));
     return true;
+}
+
+std::string lowercase(std::string text) {
+    for (char& ch : text) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return text;
+}
+
+bool resolve_audio_device_spec(const std::string& spec, int& index,
+                               std::string& error) {
+    index = -1;
+    const auto first = spec.find_first_not_of(" \t\r\n");
+    const auto last = spec.find_last_not_of(" \t\r\n");
+    if (first == std::string::npos) {
+        return true;
+    }
+    const std::string text = spec.substr(first, last - first + 1);
+    bool digits = !text.empty();
+    for (char ch : text) {
+        if (!std::isdigit(static_cast<unsigned char>(ch))) {
+            digits = false;
+            break;
+        }
+    }
+    const auto devices = sxg::list_audio_outputs(&error);
+    if (devices.empty()) {
+        error = error.empty() ? "no audio output devices found" : error;
+        return false;
+    }
+    if (digits) {
+        const int wanted = std::stoi(text);
+        for (const auto& device : devices) {
+            if (device.index == wanted) {
+                index = wanted;
+                return true;
+            }
+        }
+        error = "audio output index " + std::to_string(wanted) +
+                " out of range; use --list-devices";
+        return false;
+    }
+    const std::string needle = lowercase(text);
+    for (const auto& device : devices) {
+        if (lowercase(device.name).find(needle) != std::string::npos ||
+            lowercase(device.id).find(needle) != std::string::npos) {
+            index = device.index;
+            return true;
+        }
+    }
+    error = "no audio output matches '" + text + "'; use --list-devices";
+    return false;
 }
 
 bool load_native_playback_config(Options& opt) {
@@ -394,7 +456,14 @@ int run_playback(const Options& opt) {
     }
 
     std::string audio_error;
-    auto audio = sxg::create_audio_output(opt.backend, opt.rate, audio_error);
+    int audio_device_index = -1;
+    if (!opt.audio_device.empty() &&
+        !resolve_audio_device_spec(opt.audio_device, audio_device_index, audio_error)) {
+        std::cerr << "error: " << audio_error << "\n";
+        return 1;
+    }
+    auto audio = sxg::create_audio_output(opt.backend, opt.rate, audio_error,
+                                          audio_device_index);
     if (!audio) {
         std::cerr << "error: " << audio_error << "\n";
         return 1;

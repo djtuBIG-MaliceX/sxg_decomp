@@ -11,7 +11,13 @@ effort to recreate XG MIDI playback based on how the original stuff worked, and 
 enhance how they work without resorting to expensive CPU emulation.  More importantly,
 the goal is to bring XG MIDI multiplatform!
 
-# Quick start
+## Quick start
+
+32-bit Windows/Linux builds link the original/VST hosts directly. 64-bit
+Windows/Linux builds produce launchers that spawn the 32-bit worker helper
+(`sxg_original_worker` / `sxg_vst_worker`); place the workers beside the
+executable, under `worker/`, or point `SYXG50_WORKER` at them. See
+[`docs/10-platform-workers.md`](docs/10-platform-workers.md).
 
 ```bash
 ## compile
@@ -29,11 +35,13 @@ cmake --build build-win64 --config Release
 ## Run decompiled native version via CLI
 .\build-win64\native\Release\sxg_native_play.exe --block 1024
 
-## Run the Windows XP WDM driver via CLI (32-bit only)
+## Run the Windows XP WDM driver via CLI (standalone 32-bit or 64-bit launcher)
 .\build-win32\original\Release\sxg_original_play.exe --block 1024
+.\build-win64\original\Release\sxg_original_play.exe --block 1024
 
-## Run the VST plugin version via CLI (32-bit only)
+## Run the VST plugin version via CLI (standalone 32-bit or 64-bit launcher)
 .\build-win32\original\Release\sxg_vst_play.exe --block 1024
+.\build-win64\original\Release\sxg_vst_play.exe --block 1024
 
 ```
 
@@ -41,16 +49,17 @@ cmake --build build-win64 --config Release
 
 [`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) builds and tests the portable native targets on Windows, Linux, and macOS:
 
-- `windows-x86` (`cmake -A Win32`, `-DSXG_BUILD_TESTS=ON`) builds `sxg_native_play.exe`, `sxg_native_tool.exe`, `syxg50_clap.clap`, `sxg_original_play.exe`, `sxg_vst_play.exe`, and the Catch2 tests. The original-driver player requires MSVC x86 for its inline assembly shims.
-- `windows-x64` (`cmake -A x64`, `-DSXG_BUILD_TESTS=ON`) builds the native CLI tools, CLAP plugin, and tests. The 32-bit-only original-driver and VST harnesses are skipped by the root `CMakeLists.txt`.
-- `linux-x64` installs ALSA development headers and builds `sxg_native_play`, `sxg_native_tool`, `syxg50_clap.clap`, and the tests with the ALSA audio/MIDI backends enabled.
-- `macos-x64` builds the same native targets with the AudioQueue/CoreAudio/CoreMIDI backends.
-- Each job runs `ctest`, smoke-tests `--help`, and uploads a platform archive (`syxg50-windows-x86.zip`, `syxg50-windows-x64.zip`, `syxg50-linux-x64.tar.gz`, `syxg50-macos-x64.tar.gz`) containing the portable binaries/plugin, `config.ini`, and `LICENSE.md`. No original driver binaries or ROM tables are packaged.
+- `windows-x86` (`cmake -A Win32`, `-DSXG_BUILD_TESTS=ON`) builds `sxg_native_play.exe`, `sxg_native_tool.exe`, `syxg50_clap.clap`, standalone 32-bit `sxg_original_play.exe`/`sxg_vst_play.exe`, the 32-bit `sxg_original_worker.exe`/`sxg_vst_worker.exe` helpers, and the Catch2 tests.
+- `windows-x64` (`cmake -A x64`, `-DSXG_BUILD_TESTS=ON`) builds 64-bit native tools/plugin plus 64-bit original/VST launchers and packages the 32-bit Windows workers under `worker/`.
+- `linux-x86` cross-builds 32-bit Linux native tools/plugin, standalone 32-bit original/VST players, and native 32-bit ELF worker helpers.
+- `linux-x64` builds 64-bit native tools/plugin plus 64-bit original/VST launchers and packages the native 32-bit Linux workers under `worker/`. No Wine is used.
+- `macos-x64` builds the portable native targets with the AudioQueue/CoreAudio/CoreMIDI backends.
+- Each job runs `ctest` (where tests are built), smoke-tests `--help`, and uploads a platform archive (`syxg50-windows-x86.zip`, `syxg50-windows-x64.zip`, `syxg50-linux-x86.tar.gz`, `syxg50-linux-x64.tar.gz`, `syxg50-macos-x64.tar.gz`) containing the portable binaries/plugin, `config.ini`, and `LICENSE.md`. No original driver binaries or ROM tables are packaged.
 - Pushes to `master` (and manual `workflow_dispatch` runs) publish or update the `nightly` GitHub release with checksums. Pull requests build and test only.
 
 ### Linux and macOS support
 
-The root `CMakeLists.txt` only adds the 32-bit Windows-only `original/` harnesses when `WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4`; the portable native tools, CLAP plugin, and tests configure on Linux and macOS. On Linux, install `cmake`, `ninja-build`, `g++`, `pkg-config`, and `libasound2-dev` so ALSA enables real audio/MIDI; without ALSA the tools still build with the silent audio backend and no live MIDI input. On macOS the native audio/MIDI backends link `AudioToolbox`, `CoreAudio`, and `CoreMIDI`. On macOS the CLAP target builds a standard `syxg50_clap.clap` bundle (`Contents/MacOS`, `Info.plist`); ad-hoc signing remains future packaging work. Every player CLI exposes `--list-devices` to list non-null stereo audio outputs and MIDI inputs.
+The root `CMakeLists.txt` adds `original/` on Windows and Linux. 32-bit Windows/Linux builds link the original/VST hosts directly in-process; 64-bit Windows/Linux builds produce launchers that spawn the 32-bit worker helper. On Linux the worker is a native 32-bit ELF process that maps/executes the original PE driver and loads the VST PE DLL via a small in-process PE loader and Win32 shim layer; Wine is not required. See [`docs/10-platform-workers.md`](docs/10-platform-workers.md) for the protocol, build matrix, and 32-bit Linux instructions. On Linux, install `cmake`, `ninja-build`, `g++`, `pkg-config`, and `libasound2-dev` (plus `g++-multilib` and `libasound2-dev:i386` for 32-bit builds). On macOS the native audio/MIDI backends link `AudioToolbox`, `CoreAudio`, and `CoreMIDI`; the CLAP target builds a bundled `syxg50_clap.clap` (`Contents/MacOS`, `Info.plist`), with ad-hoc signing left as future work. Every player CLI exposes `--list-devices`; `sxg_native_play` supports `--audio-device N|NAME` in addition to `--midi-device N`.
 
 ## Reverse-engineering inputs
 
@@ -81,7 +90,7 @@ Bot-friendly research dump all located in [`docs/`](docs/README.md).
 
 There are most certainly going to be inaccuracies with this reverse-engineered attempt, but there will be best attempts at retaining the overall spirit of what is supposed to be a black-box reverse-engineering of a wonderful MIDI synthesizer.  Find something, say something.
 
-**Linux and macOS support:** The portable native engine, CLAP plugin, and tests build on Linux (ALSA enabled when `libasound2-dev` is installed) and macOS (AudioQueue/CoreAudio/CoreMIDI). Nightly CI now builds and tests Linux x86_64 and Intel macOS in addition to Windows. `sxg_original_play` and `sxg_vst_play` remain Windows-only; macOS CLAP bundle packaging is wired, with code signing left as future work.
+**Linux and macOS support:** The portable native engine, CLAP plugin, and tests build on Linux (ALSA enabled when `libasound2-dev` is installed) and macOS (AudioQueue/CoreAudio/CoreMIDI). Nightly CI builds and tests Linux x86_64/32-bit and Intel macOS in addition to Windows. `sxg_original_play` and `sxg_vst_play` are standalone 32-bit builds on Windows/Linux; 64-bit Windows/Linux builds launch 32-bit worker helpers, with the Linux workers executing the PE images natively without Wine. macOS builds the portable native targets and CLAP bundle (ad-hoc signing remains future work).
 
 
 Of course, this repository only exists thanks to significant advancements in AI-assisted development, as well as other resources available over the years:
@@ -155,6 +164,8 @@ sxg_native_play --meta sxgbin41.tbl --wave sxgwave4.tbl --midi-device 0
 sxg_native_play --list-midi
 # list stereo audio outputs and MIDI inputs
 sxg_native_play --list-devices
+# select a listed audio output by index or name substring
+sxg_native_play --backend waveout --audio-device 1 --meta sxgbin41.tbl --wave sxgwave4.tbl song.mid
 # press W to toggle WAV logging (default: song.native.wav or
 # sxg_live.native.wav), Q/Esc to stop
 ```
@@ -197,6 +208,13 @@ build-win32/original/Release/sxg_original_play.exe --offline --wav out.wav song.
 
 `--offline` renders as fast as possible and is byte-identical to
 `tools/sxg_render.py` for the same settings and block size.
+
+On 64-bit Windows/Linux, the same commands are built as launchers that find
+`sxg_original_worker`/`sxg_vst_worker` beside the executable, in `worker/` or
+`driver/`, or via `SYXG50_WORKER`. 32-bit Windows and 32-bit Linux builds keep
+the standalone in-process player path. Linux 32-bit builds use a native ELF
+worker (PE mapping/relocation/import shims), not Wine. See
+[`docs/10-platform-workers.md`](docs/10-platform-workers.md).
 
 The detailed native completion ledger is in
 [`docs/08-progress-ledger.md`](docs/08-progress-ledger.md).

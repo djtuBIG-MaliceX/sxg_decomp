@@ -4,7 +4,12 @@
 // sxgxgwdm.sys PE image into the current 32-bit process and calls its
 // command dispatcher directly. It does not use Unicorn or a Python process.
 
+#if defined(SXG_DIRECT_ORIGINAL)
 #include "sxg_driver.hpp"
+#else
+#include "sxg_worker_client.hpp"
+#endif
+#include "sxg_worker_protocol.hpp"
 
 #include "sxg_audio.hpp"
 #include "sxg_console_key.hpp"
@@ -23,7 +28,14 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
+namespace worker = sxg::worker;
 
 namespace {
 
@@ -226,28 +238,6 @@ bool parse_args(int argc, char** argv, Options& opt) {
     return true;
 }
 
-void dispatch_message(sxg::OriginalEngine& engine,
-                      const std::vector<uint8_t>& data) {
-    if (data.empty()) {
-        return;
-    }
-    const uint8_t status = data[0];
-    if (status == 0xF0 || status == 0xF7) {
-        engine.push_long(data);
-    } else if (status >= 0x80 && status < 0xF0) {
-        engine.push_short(status,
-                          data.size() > 1 ? data[1] : 0,
-                          data.size() > 2 ? data[2] : 0);
-    }
-}
-
-void dispatch_event(sxg::OriginalEngine& engine, const sxg::SmfEvent& ev) {
-    if (ev.kind == sxg::SmfEventKind::Midi ||
-        ev.kind == sxg::SmfEventKind::SysEx) {
-        dispatch_message(engine, ev.data);
-    }
-}
-
 int run_playback(const Options& opt) {
     const bool live = opt.midi_path.empty();
     const std::string driver_path = resolve_file(opt.driver_path, "sxgxgwdm.sys");
@@ -257,10 +247,45 @@ int run_playback(const Options& opt) {
         ? default_wav_path(opt.midi_path, live)
         : opt.wav_path;
 
+#if defined(SXG_DIRECT_ORIGINAL)
     sxg::OriginalEngine engine;
     engine.load(driver_path);
     engine.configure(meta_path, wave_path, opt.rate, opt.polyphony,
                      opt.cpu_limit, opt.reverb, opt.chorus, opt.variation);
+    auto send_message = [&](const std::vector<uint8_t>& data) {
+        if (data.empty()) return;
+        const uint8_t status = data[0];
+        if (status == 0xF0 || status == 0xF7) {
+            engine.push_long(data);
+        } else if (status >= 0x80 && status < 0xF0) {
+            engine.push_short(status,
+                              data.size() > 1 ? data[1] : 0,
+                              data.size() > 2 ? data[2] : 0);
+        }
+    };
+    auto render_block = [&](int16_t* pcm, int frames) {
+        engine.render(pcm, frames);
+    };
+#else
+    std::vector<sxg::WorkerArg> worker_args = {
+        {driver_path, true},
+        {meta_path, true},
+        {wave_path, true},
+        {std::to_string(opt.rate), false},
+        {std::to_string(opt.polyphony), false},
+        {std::to_string(opt.cpu_limit), false},
+        {opt.reverb ? "1" : "0", false},
+        {opt.chorus ? "1" : "0", false},
+        {opt.variation ? "1" : "0", false},
+    };
+    sxg::WorkerClient worker("sxg_original_worker", worker_args);
+    auto send_message = [&](const std::vector<uint8_t>& data) {
+        worker.send_event(data, 0);
+    };
+    auto render_block = [&](int16_t* pcm, int frames) {
+        worker.render(frames, pcm);
+    };
+#endif
 
     sxg::SmfFile smf;
     std::vector<double> event_seconds;
@@ -393,7 +418,7 @@ int run_playback(const Options& opt) {
             midi_input->poll(live_messages);
             if (!live_messages.empty()) {
                 for (const auto& msg : live_messages) {
-                    dispatch_message(engine, msg.bytes);
+                    send_message(msg.bytes);
                 }
             }
         }
@@ -413,7 +438,11 @@ int run_playback(const Options& opt) {
             while (event_index < smf.events.size() &&
                    event_index < event_seconds.size() &&
                    event_seconds[event_index] < block_end_seconds) {
-                dispatch_event(engine, smf.events[event_index]);
+                const auto& ev = smf.events[event_index];
+                if (ev.kind == sxg::SmfEventKind::Midi ||
+                    ev.kind == sxg::SmfEventKind::SysEx) {
+                    send_message(ev.data);
+                }
                 ++event_index;
             }
         } else if (live_limit_frames >= 0 &&
@@ -421,7 +450,7 @@ int run_playback(const Options& opt) {
             n = static_cast<int>(std::max<int64_t>(1, live_limit_frames - rendered));
         }
 
-        engine.render(block.data(), n);
+        render_block(block.data(), n);
         if (audio) {
             while (!audio->submit(block.data(), n)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -451,7 +480,89 @@ int run_playback(const Options& opt) {
 
 }  // namespace
 
+#if defined(SXG_DIRECT_ORIGINAL)
+static int run_original_worker(int argc, char** argv) {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    if (argc < 10) {
+        worker::write_status_error(stdout, "missing original worker arguments");
+        return 2;
+    }
+    try {
+        sxg::OriginalEngine engine;
+        engine.load(argv[1]);
+        engine.configure(argv[2], argv[3], std::stoi(argv[4]),
+                         std::stoi(argv[5]), std::stoi(argv[6]),
+                         std::string(argv[7]) != "0",
+                         std::string(argv[8]) != "0",
+                         std::string(argv[9]) != "0");
+        if (!worker::write_status_ok(stdout)) return 1;
+        for (;;) {
+            uint8_t command = 0;
+            if (!worker::read_u8(stdin, command)) break;
+            if (command == worker::kCommandEvent) {
+                int32_t delta = 0;
+                uint32_t length = 0;
+                if (!worker::read_i32(stdin, delta) ||
+                    !worker::read_u32(stdin, length) || length > (1u << 24)) {
+                    worker::write_status_error(stdout, "bad event command");
+                    return 1;
+                }
+                std::vector<uint8_t> data(length);
+                if (length > 0 && !worker::read_exact(stdin, data.data(), length)) {
+                    worker::write_status_error(stdout, "truncated event command");
+                    return 1;
+                }
+                if (!data.empty()) {
+                    const uint8_t status = data[0];
+                    if (status == 0xF0 || status == 0xF7) {
+                        engine.push_long(data);
+                    } else if (status >= 0x80 && status < 0xF0) {
+                        engine.push_short(status,
+                                          data.size() > 1 ? data[1] : 0,
+                                          data.size() > 2 ? data[2] : 0);
+                    }
+                }
+                if (!worker::write_status_ok(stdout)) return 1;
+            } else if (command == worker::kCommandRender) {
+                uint32_t frames = 0;
+                if (!worker::read_u32(stdin, frames) ||
+                    frames == 0 || frames > (1u << 20)) {
+                    worker::write_status_error(stdout, "bad render command");
+                    return 1;
+                }
+                std::vector<int16_t> pcm(static_cast<size_t>(frames) * 2);
+                engine.render(pcm.data(), static_cast<int>(frames));
+                if (!worker::write_status_ok(stdout) ||
+                    !worker::write_exact(stdout, pcm.data(), pcm.size() * sizeof(int16_t))) {
+                    return 1;
+                }
+            } else if (command == worker::kCommandClose) {
+                worker::write_status_ok(stdout);
+                return 0;
+            } else {
+                worker::write_status_error(stdout, "unknown worker command");
+                return 1;
+            }
+        }
+        return 0;
+    } catch (const std::exception& exc) {
+        worker::write_status_error(stdout, exc.what());
+        return 1;
+    }
+}
+#endif
+
 int main(int argc, char** argv) {
+#if defined(SXG_WORKER_ONLY) && defined(SXG_DIRECT_ORIGINAL)
+    return run_original_worker(argc, argv);
+#elif defined(SXG_DIRECT_ORIGINAL)
+    if (argc >= 2 && std::string(argv[1]) == "--worker") {
+        return run_original_worker(argc - 1, argv + 1);
+    }
+#endif
     try {
         Options opt;
         if (!parse_args(argc, argv, opt)) {

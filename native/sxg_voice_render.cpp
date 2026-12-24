@@ -332,6 +332,7 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
         v82 = I(a1, 12) + 128;
         SI(a1, 12, v82);
         v83 = reinterpret_cast<uint8_t*>(env.output) + 8 * static_cast<int64_t>(v82);
+        constexpr i32 sample_bytes = Is16 ? 2 : 1;
         if ((0x10000u & static_cast<u32>(v79)) != 0) {
             goto LABEL_105;
         }
@@ -351,7 +352,6 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
             v79 = v87 >> 2;
             v80 = static_cast<i32>(v88 & 0x7FFF);
             stf(v83 + 8 * v81 + 8196, static_cast<float>(v79));
-            constexpr i32 sample_bytes = Is16 ? 2 : 1;
             v78 += static_cast<i32>(v88 >> 15) * sample_bytes;
             v84 = v78 + sample_bytes;
             if (v78 - I(a1, 44) + sample_bytes >= 0) break;

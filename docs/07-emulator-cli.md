@@ -248,14 +248,22 @@ Options:
   `sxgbin41.tbl` and `sxgwave4.tbl`; `SYXG50_DATA_DIR` is also checked.
 - If no MIDI file is supplied, `sxg_native_play` opens a live MIDI input
   device. `--list-midi` lists available inputs, `--list-devices` lists
-  non-null stereo audio outputs and MIDI inputs, and `--midi-device N` selects
-  an input (default: first device).
+  non-null stereo audio outputs and MIDI inputs, `--midi-device N` selects an
+  input (default: first device), and `--audio-device N|NAME` selects an audio
+  output by 0-based `--list-devices` index or name/id substring (default:
+  backend default). Selection uses the same filtered list order as
+  `--list-devices` for WinMM, CoreAudio/AudioQueue, and ALSA (PulseAudio/JACK
+  ALSA PCM endpoints remain selectable).
+  The worker/helper layout and native Linux PE execution path are documented
+  in [`10-platform-workers.md`](10-platform-workers.md).
 - `--rate` selects 11025, 22050, or 44100 Hz (default 44100).
 - `--poly N` sets the native engine voice limit (24–512, default 512).
 - `--block FRAMES` sets the render block size (default 512).
-- `--backend auto|waveout|audioqueue|alsa|null` selects the output. `auto`
-  uses WinMM `waveOut` on Windows, AudioQueue/CoreAudio on macOS, and ALSA on
-  Linux when available, falling back to the silent realtime null backend.
+- `--backend auto|waveout|audioqueue|alsa|pulse|jack|null` selects the output.
+  `auto` uses WinMM `waveOut` on Windows, AudioQueue/CoreAudio on macOS, and
+  ALSA on Linux when available, falling back to the silent realtime null
+  backend. On Linux, `pulse` and `jack` open the corresponding ALSA PCM
+  plugins while `alsa` uses the normal ALSA device list.
 - `--tail SEC` sets the post-MIDI tail (default 2 seconds).
 - `--duration SEC` stops playback early. In live mode playback runs until
   Q/Esc unless a duration is given.
