@@ -74,6 +74,8 @@ private:
         int pan = 64;
         int bend = 8192;
         int bend_range_cents = 200;  // RPN 0x00/0x00, default +/-2 semitones
+        int coarse_tune_semitones = 0;  // RPN 0x00/0x02 (MSB - 64)
+        int fine_tune_cents = 0;        // RPN 0x00/0x01 (14-bit centered)
         int rpn_msb = 0x7F;          // 0x7F/0x7F = null
         int rpn_lsb = 0x7F;
         int data_entry_msb = 0;      // CC6 latch for active RPN
@@ -158,6 +160,7 @@ private:
     int clamp_note(int note) const;
     Part make_default_part(int channel) const;
     void apply_part_gains(int channel);
+    void apply_registered_parameter(int channel);
     void update_voice_pitch(Voice& voice, double bend_semitones);
     void release_voice(Voice& voice);
     Voice* allocate_voice();

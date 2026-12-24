@@ -278,4 +278,23 @@ TEST_CASE("SGP2 RPN pitch bend sensitivity changes the bend range") {
     std::vector<int16_t> c(64 * 2, 0);
     extended.render_block(64, c.data());
     REQUIRE(c != b);
+
+    // RPN 00 02 coarse tuning is centered at MSB 64; default clamp +/-24
+    // matches the reference, while the extended flag allows +36.
+    sxg::Sgp2Engine coarse_default;
+    sxg::Sgp2Engine coarse_extended;
+    coarse_default.configure(meta, wave, 44100, 32);
+    coarse_extended.configure(meta, wave, 44100, 32);
+    coarse_extended.set_allow_extended_pitch_bend(true);
+    for (auto* e : {&coarse_default, &coarse_extended}) {
+        e->control_change(0, 101, 0);
+        e->control_change(0, 100, 2);
+        e->control_change(0, 6, 100);  // MSB 100 = +36 semitones
+        e->control_change(0, 38, 0);
+        REQUIRE(e->note_on(0, 60, 100));
+    }
+    std::vector<int16_t> d1(64 * 2, 0), d2(64 * 2, 0);
+    coarse_default.render_block(64, d1.data());
+    coarse_extended.render_block(64, d2.data());
+    REQUIRE(d1 != d2);
 }

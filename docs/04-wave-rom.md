@@ -568,10 +568,14 @@ Setup level/pan is now ported for the normal module (`sub_1000C110` /
   `sgp2::Metadata::bank_map` by making `lookup_voice` use the owned section
   buffer.
 
-RPN 0/0 pitch-bend sensitivity is implemented (CC101=0, CC100=0, CC6/CC38;
-MSB semitones, default clamp 0..24, opt-in `allow_extended_pitch_bend` up to
-127) and verified against the reference: default +/-2 semitones vs RPN=12 with
-maximum bend produced the same C5 (523 Hz) pitch in both engines. The config
+RPN 0/0 pitch-bend sensitivity, RPN 0/1 fine tuning, and RPN 0/2 coarse
+tuning are implemented (CC101/100 select, CC6/38 data entry, CC96/97
+increment/decrement). RPN 0/0 uses MSB semitones (default clamp 0..24, opt-in
+`allow_extended_pitch_bend` up to 127); RPN 0/2 uses MSB centered at 64 with
+the same opt-in clamp (-24..+24 default, -64..+63 extended); RPN 0/1 uses the
+14-bit centered fine value. Reference verification: RPN=12 with max bend gave
+C5 (523 Hz) in both engines, and RPN 0/2 MSB 76 gave 523 Hz, MSB 100 gave
+1045 Hz (reference clamps to +24 semitones; native default matches). The config
 flag is wired into `Sgp2Engine` from `sxg_native_play`, `PluginInstance`, and
 `sxg_native_tool`.
 

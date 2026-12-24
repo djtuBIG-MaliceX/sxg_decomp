@@ -124,11 +124,15 @@ parity.
       velocities 64/100/127; hi-hat L/R attenuation ratios match exactly
       (0.308/0.344/0.321). `key60` level is exact; extreme-key part curve
       (`sub_10019CB0`) is approximated by its key-60 offset (11).
-    - Added RPN 0/0 pitch-bend sensitivity (CC101/100 selection, CC6/38 MSB
-      semitones; default 0..24, opt-in `allow_extended_pitch_bend` up to 127);
-      verified +12 semitones with max bend -> C5 (523 Hz) in both native and
-      reference. The config flag is wired into `Sgp2Engine` from
-      `sxg_native_play`, `PluginInstance`, and `sxg_native_tool`.
+    - Added RPN 0/0 pitch-bend sensitivity, RPN 0/1 fine tuning, and RPN 0/2
+      coarse tuning (CC101/100 selection, CC6/38 data entry, CC96/97
+      increment/decrement). Default clamps match the reference: RPN 0/0
+      0..24 semitones, RPN 0/2 -24..+24, RPN 0/1 -100..+100 cents; opt-in
+      `allow_extended_pitch_bend` raises RPN 0/0 to 0..127 and RPN 0/2 to
+      -64..+63. Verified +12 bend -> C5 (523 Hz) and RPN 0/2 MSB 76 -> 523 Hz
+      and MSB 100 -> 1045 Hz (reference + native default) in both engines.
+      The config flag is wired into `Sgp2Engine` from `sxg_native_play`,
+      `PluginInstance`, and `sxg_native_tool`.
     - Added canonical `bank::WaveBank` (`native/sxg_wave_bank.*`) shared by
       S-YXG50/SXG-Create-NF and SGP2 loaders: plain signed PCM, canonical
       `SampleRegion` descriptors, and the stage-1 view for NativeEngine;

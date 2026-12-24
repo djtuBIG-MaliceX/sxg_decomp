@@ -297,6 +297,8 @@ void Sgp2Engine::update_voice_pitch(Voice& voice, double bend_semitones) {
     double semitones = bend_semitones;
     if (voice.channel >= 0 && voice.channel < kPartCount) {
         const Part& p = parts_[static_cast<size_t>(voice.channel)];
+        semitones += static_cast<double>(p.coarse_tune_semitones) +
+                     static_cast<double>(p.fine_tune_cents) / 100.0;
         if (p.modulation > 0) {
             const double depth = static_cast<double>(p.modulation) / 127.0 * 0.5;
             semitones += std::sin(voice.lfo_phase) * depth;
@@ -739,6 +741,34 @@ void Sgp2Engine::program_change(int channel, int program) {
     parts_[static_cast<size_t>(ch)].program = program & 0x7F;
 }
 
+void Sgp2Engine::apply_registered_parameter(int channel) {
+    const int ch = clamp_channel(channel);
+    Part& p = parts_[static_cast<size_t>(ch)];
+    const int msb = p.data_entry_msb;
+    const int lsb = p.data_entry_lsb;
+    if (p.rpn_msb == 0 && p.rpn_lsb == 0) {
+        // RPN 0/0 pitch-bend sensitivity uses Data Entry MSB as semitones.
+        const int max_range = allow_extended_pitch_bend_ ? 127 : 24;
+        p.bend_range_cents = clamp_int(msb, 0, max_range) * 100;
+    } else if (p.rpn_msb == 0 && p.rpn_lsb == 1) {
+        // RPN 0/1 fine tuning: 14-bit centered at 8192 = -100..+100 cents.
+        const int raw = (msb << 7) | lsb;
+        int cents = ((raw - 8192) * 100) / 8192;
+        cents = clamp_int(cents, -100, 100);
+        p.fine_tune_cents = cents;
+    } else if (p.rpn_msb == 0 && p.rpn_lsb == 2) {
+        // RPN 0/2 coarse tuning: MSB centered at 64; the extended config flag
+        // raises the driver-compatible +/-24 semitone clamp to -64..+63.
+        int coarse = msb - 64;
+        if (allow_extended_pitch_bend_) {
+            coarse = clamp_int(coarse, -64, 63);
+        } else {
+            coarse = clamp_int(coarse, -24, 24);
+        }
+        p.coarse_tune_semitones = coarse;
+    }
+}
+
 void Sgp2Engine::control_change(int channel, int cc, int value) {
     if (!ready_) {
         return;
@@ -755,22 +785,22 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
             break;
         case 6:
             p.data_entry_msb = v;
-            if (p.rpn_msb == 0 && p.rpn_lsb == 0) {
-                // RPN 0/0 uses the Data Entry MSB as semitones; the opt-in
-                // config flag extends the clamp from +/-24 to +/-127.
-                const int max_range = allow_extended_pitch_bend_ ? 127 : 24;
-                p.bend_range_cents =
-                    clamp_int(p.data_entry_msb, 0, max_range) * 100;
-            }
+            apply_registered_parameter(ch);
             break;
         case 38:
             p.data_entry_lsb = v;
-            if (p.rpn_msb == 0 && p.rpn_lsb == 0) {
-                const int max_range = allow_extended_pitch_bend_ ? 127 : 24;
-                p.bend_range_cents =
-                    clamp_int(p.data_entry_msb, 0, max_range) * 100;
-            }
+            apply_registered_parameter(ch);
             break;
+        case 96:
+        case 97: {
+            int data = (p.data_entry_msb << 7) | p.data_entry_lsb;
+            data += (cc == 96) ? 1 : -1;
+            data = clamp_int(data, 0, 0x3FFF);
+            p.data_entry_msb = (data >> 7) & 0x7F;
+            p.data_entry_lsb = data & 0x7F;
+            apply_registered_parameter(ch);
+            break;
+        }
         case 100:
             p.rpn_lsb = v;
             break;

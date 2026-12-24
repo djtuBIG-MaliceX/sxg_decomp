@@ -205,8 +205,8 @@ coarse/fine pitch model (with drum parts using only the sample pitch offset),
 stored-region looping with byte-6 one-shot selection, cubic interpolation, the
 SGP2 amplitude EG and its reference rate tables, setup level/pan curves and
 per-layer stereo attenuation, drum-bank playback, 32-voice allocation,
-sustain, pitch bend, RPN 0/0 pitch-bend range (with `allow_extended_pitch_bend`
-support), bank/program changes,
+sustain, pitch bend, RPN 0/0 pitch-bend range, RPN 0/1 fine tuning, RPN 0/2
+coarse tuning (with `allow_extended_pitch_bend` support), bank/program changes,
 CC7/CC10/CC11/CC74, a compact reverb approximation, and GM/GS/XG reset SysEx
 (GM2/GS select channel-10 drum bank MSB 120; GM/XG select 127); CC94 is
 ignored. Both S-YXG50/SXG-Create-NF and SGP2 wave inputs are loaded through

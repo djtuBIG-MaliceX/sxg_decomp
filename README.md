@@ -311,7 +311,7 @@ one-shot selection, 16-bit cubic sample interpolation, the SGP2 amplitude EG
 state machine (parameter-tree sub-block rates/levels and the reference
 128-entry rate tables), setup level/pan curves (`sub_1000C7C0`/`sub_1000C110`
 and the pan attenuation module), per-layer stereo balances, drum-bank playback,
-basic MIDI CCs, RPN 0/0 pitch-bend range (CC6/38; 0..24 semitones, up to 127 with allow_extended_pitch_bend), sustain, pitch bend,
+basic MIDI CCs, RPN 0/0 pitch-bend range, RPN 0/1 fine tuning, and RPN 0/2 coarse tuning (0..24 semitones/default clamp; allow_extended_pitch_bend raises the clamp to 0..127 for bend range and -64..+63 for coarse tuning), sustain, pitch bend,
 32-voice allocation, a lightweight stereo reverb, and GM/GM2/GS/XG resets
 (SGP2 selects channel-10 drum bank MSB 120 after GM2/GS resets and 127 after
 GM/XG resets). Both engines load their wave ROMs through the shared canonical
