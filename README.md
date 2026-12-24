@@ -1,4 +1,4 @@
-# Reverse engineering the S-YXG50/100plus
+# Reverse engineering the S-YXG50/100plus and S-YXG2006LE
 
 ### This repo is a work-in-progress and will likely change and break quite often.
 
