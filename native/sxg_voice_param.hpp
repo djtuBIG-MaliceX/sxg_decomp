@@ -11,6 +11,8 @@ namespace sxg {
 
 struct VoiceParamState {
     std::array<uint8_t, 364> bytes{};
+    // Sidecar for fast_midi segmented rendering; not part of driver state.
+    int32_t fast_segment_remaining = 0;
 };
 
 struct VoiceParamEngine {

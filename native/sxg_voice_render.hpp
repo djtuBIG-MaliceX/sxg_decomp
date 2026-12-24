@@ -32,6 +32,12 @@ struct VoiceRenderEnv {
     // Convert the Chamberlin filter cutoff coefficient to direct 44.1 kHz
     // rendering; damping (voice+124) is unchanged.
     float filter_coeff_scale = 1.0f;
+    // Fast MIDI mode: segment voice rendering at sub-128 frame boundaries
+    // while preserving the original 128-frame envelope/LFO control cadence.
+    // When non-null, *segment_remaining tracks the unconsumed frames of the
+    // current 128-frame control segment for this voice.
+    int32_t* segment_remaining = nullptr;
+    bool fast_midi = false;
 };
 
 // Returns the voice+24 status word after processing voice+16 frames (the

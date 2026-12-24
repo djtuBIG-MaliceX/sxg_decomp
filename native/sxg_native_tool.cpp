@@ -13,6 +13,7 @@
 
 #include <iomanip>
 #include <iostream>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -220,6 +221,43 @@ int cmd_sys_decode(const std::string& in_path, const std::string& out_path) {
     return 0;
 }
 
+class SysExQueue {
+public:
+    template <typename Emit>
+    void feed(const std::vector<uint8_t>& bytes, Emit&& emit) {
+        if (bytes.empty()) {
+            return;
+        }
+        if (bytes.front() == 0xF0) {
+            flush(emit);
+            buffer_.assign(bytes.begin(), bytes.end());
+        } else if (bytes.front() == 0xF7 && !buffer_.empty()) {
+            if (bytes.size() == 1) {
+                // An empty F7 escape event acts as the terminating F7.
+                buffer_.push_back(0xF7);
+            } else {
+                buffer_.insert(buffer_.end(), bytes.begin() + 1, bytes.end());
+            }
+        } else {
+            return;
+        }
+        if (!buffer_.empty() && buffer_.back() == 0xF7) {
+            flush(emit);
+        }
+    }
+
+    template <typename Emit>
+    void flush(Emit&& emit) {
+        if (!buffer_.empty()) {
+            emit(buffer_);
+            buffer_.clear();
+        }
+    }
+
+private:
+    std::vector<uint8_t> buffer_;
+};
+
 void write_wav_header(std::ofstream& out, uint32_t frames, uint32_t rate) {
     const uint32_t data_bytes = frames * 4;
     const uint32_t riff_size = 36 + data_bytes;
@@ -270,6 +308,8 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
     }
     engine.set_xg_channel10_melodic_bank_select(
         config.channel10_melodic_bank_select);
+    engine.set_allow_extended_pitch_bend(config.allow_extended_pitch_bend);
+    engine.set_fast_midi(config.fast_midi);
     const auto smf = sxg::parse_smf(sxg::read_file(midi_path));
     const auto times = sxg::timing_map(smf);
     std::vector<int16_t> pcm;
@@ -277,10 +317,10 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
     std::vector<int16_t> block(512 * 2);
     int64_t rendered = 0;
     auto render_to = [&](int64_t target) {
-        // Voice processing runs 128-sample internal chunks (384 internal
-        // frames per 512 output frames at 44.1 kHz), so render only complete
-        // 512-frame blocks while MIDI events remain. Events are applied at
-        // block boundaries like the driver's event-drain schedule.
+        // Default driver-style quantum: voice processing runs 128-sample
+        // internal chunks (384 internal frames per 512 output frames at
+        // 44.1 kHz), so render only complete 512-frame blocks while MIDI
+        // events remain. Events are applied at block boundaries.
         while (rendered + 512 <= target) {
             engine.render_block(512, block.data(), 4);
             pcm.insert(pcm.end(), block.begin(), block.begin() + 512 * 2);
@@ -291,14 +331,32 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
     bank_msb[9] = 0x7F;  // XG default drum part uses bank MSB 127
     int bank_lsb[16] = {};
     int program[16] = {};
-    for (size_t i = 0; i < smf.events.size() && i < times.size(); ++i) {
-        const auto& ev = smf.events[i];
-        const int64_t target = static_cast<int64_t>(std::llround(times[i].seconds * rate));
-        render_to(target);
+    SysExQueue sysex_queue;
+    auto process_sysex = [&](const std::vector<uint8_t>& bytes) {
+        if (bytes.empty()) {
+            return;
+        }
+        const auto info = sxg::classify_sysex(bytes);
+        engine.sysex(bytes);
+        if (info.kind == sxg::SysExKind::XgReset ||
+            info.kind == sxg::SysExKind::GmReset ||
+            info.kind == sxg::SysExKind::Gm2Reset ||
+            info.kind == sxg::SysExKind::GsReset) {
+            for (int i = 0; i < 16; ++i) {
+                bank_msb[i] = 0;
+                bank_lsb[i] = 0;
+                program[i] = 0;
+            }
+            if (info.kind != sxg::SysExKind::GsReset) {
+                bank_msb[9] = 0x7F;
+            }
+        }
+    };
+    auto dispatch_smf_event = [&](const sxg::SmfEvent& ev) {
         if (ev.kind == sxg::SmfEventKind::Midi && !ev.data.empty()) {
             if (ev.data[0] == 0xFE) {
                 engine.active_sensing();
-                continue;
+                return;
             }
             const uint8_t status = ev.data[0] & 0xF0u;
             const int ch = ev.data[0] & 0x0F;
@@ -329,30 +387,75 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
                 engine.pitch_bend(ch, ev.data[1], ev.data[2]);
             }
         } else if (ev.kind == sxg::SmfEventKind::SysEx && !ev.data.empty()) {
-            const auto info = sxg::classify_sysex(ev.data);
-            engine.sysex(ev.data);
-            if (info.kind == sxg::SysExKind::XgReset ||
-                info.kind == sxg::SysExKind::GmReset ||
-                info.kind == sxg::SysExKind::Gm2Reset ||
-                info.kind == sxg::SysExKind::GsReset) {
-                for (int i = 0; i < 16; ++i) {
-                    bank_msb[i] = 0;
-                    bank_lsb[i] = 0;
-                    program[i] = 0;
-                }
-                if (info.kind != sxg::SysExKind::GsReset) {
-                    bank_msb[9] = 0x7F;
-                }
+            if (config.fast_midi) {
+                sysex_queue.feed(ev.data, process_sysex);
+            } else {
+                process_sysex(ev.data);
             }
         }
-    }
-    const int64_t final_target = rendered + static_cast<int64_t>(rate) * 2;
-    render_to(final_target);
-    if (rendered < final_target) {
-        const int n = static_cast<int>(final_target - rendered);
-        engine.render_block(n, block.data(), 4);
-        pcm.insert(pcm.end(), block.begin(), block.begin() + n * 2);
-        rendered += n;
+    };
+    if (config.fast_midi) {
+        std::vector<int64_t> event_frames;
+        event_frames.reserve(times.size());
+        for (const auto& t : times) {
+            event_frames.push_back(static_cast<int64_t>(
+                std::llround(t.seconds * rate)));
+        }
+        const int64_t last_event_frame = times.empty()
+            ? 0 : static_cast<int64_t>(std::llround(times.back().seconds * rate));
+        const int64_t default_base = (last_event_frame / 512) * 512;
+        const int64_t total_frames =
+            default_base + static_cast<int64_t>(rate) * 2;
+        size_t event_index = 0;
+        struct FastDispatchContext {
+            std::function<void(int64_t)> dispatch;
+        };
+        FastDispatchContext dispatch_ctx;
+        int64_t block_base = 0;
+        dispatch_ctx.dispatch = [&](int64_t local_offset) {
+            const int64_t global_frame = block_base + local_offset;
+            while (event_index < smf.events.size() &&
+                   event_index < event_frames.size() &&
+                   event_frames[event_index] <= global_frame) {
+                dispatch_smf_event(smf.events[event_index]);
+                ++event_index;
+            }
+        };
+        auto callback = [](void* context, int64_t local_offset) {
+            static_cast<FastDispatchContext*>(context)
+                ->dispatch(local_offset);
+        };
+        while (rendered < total_frames) {
+            block_base = rendered;
+            engine.render_block(512, block.data(), 4, 4080, 4080,
+                                callback, &dispatch_ctx);
+            const int n = static_cast<int>(
+                std::min<int64_t>(512, total_frames - rendered));
+            pcm.insert(pcm.end(), block.begin(), block.begin() + n * 2);
+            rendered += n;
+        }
+        while (event_index < smf.events.size() &&
+               event_index < event_frames.size()) {
+            dispatch_smf_event(smf.events[event_index]);
+            ++event_index;
+        }
+        sysex_queue.flush(process_sysex);
+    } else {
+        for (size_t i = 0; i < smf.events.size() && i < times.size(); ++i) {
+            const auto& ev = smf.events[i];
+            const int64_t target = static_cast<int64_t>(
+                std::llround(times[i].seconds * rate));
+            render_to(target);
+            dispatch_smf_event(ev);
+        }
+        const int64_t final_target = rendered + static_cast<int64_t>(rate) * 2;
+        render_to(final_target);
+        if (rendered < final_target) {
+            const int n = static_cast<int>(final_target - rendered);
+            engine.render_block(n, block.data(), 4);
+            pcm.insert(pcm.end(), block.begin(), block.begin() + n * 2);
+            rendered += n;
+        }
     }
     std::ofstream out(out_path, std::ios::binary);
     write_wav_header(out, static_cast<uint32_t>(pcm.size() / 2),

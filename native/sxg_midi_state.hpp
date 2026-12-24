@@ -58,6 +58,8 @@ struct PartState {
     uint8_t pitch_bend_range = 2;
     int16_t fine_tune_cents = 0;
     int8_t coarse_tune_semitones = 0;
+    // Configuration flag, preserved across MIDI/XG/GM/GS resets.
+    bool allow_extended_pitch_bend = false;
     // -1 means the selector nibble is cleared.  Receiving an RPN or NRPN
     // selector byte clears the other selector so CC6/CC38 cannot keep
     // applying a stale RPN/NRPN; both nibbles must be populated again.

@@ -53,6 +53,9 @@ int render_voice_to_ring(NativeVoiceSlot& voice, const VoiceRenderEnv& env,
     }();
     VoiceRenderTables tables{};
     VoiceRenderEnv local_env = env;
+    if (env.fast_midi) {
+        local_env.segment_remaining = &voice.state->fast_segment_remaining;
+    }
     if (env.tables != nullptr && (flags & 0x80u) == 0) {
         tables = *env.tables;
         tables.table304 = kZeroLfoTable;
@@ -115,7 +118,11 @@ bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
     VoiceRenderEnv env = voice_env;
     env.output = ring;
     const int32_t internal_frames = mix_ratio == 3 ? (frames * 3) / 4 : frames;
-    const int32_t scheduled_frames = (internal_frames + 127) & ~127;
+    // The fast_midi path keeps the original 128-frame voice control cadence
+    // but renders in sub-chunks so MIDI events can be applied at the event
+    // boundary; otherwise schedule complete 128-frame voice chunks.
+    const int32_t scheduled_frames =
+        voice_env.fast_midi ? internal_frames : ((internal_frames + 127) & ~127);
     for (size_t i = 0; i < voice_count; ++i) {
         int32_t pending = voices[i].pending_start;
         int32_t voice_frames = scheduled_frames;
@@ -154,13 +161,110 @@ bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
                            master_l, master_r, out_state, temp);
 }
 
-bool render_engine_block(VoiceParamEngine& engine,
-                         const VoiceRenderEnv& voice_env, int frames,
-                         float* ring, float ring_states[4][2],
+bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_env,
+                         int frames, float* ring, float ring_states[4][2],
                          float out_state[2], float* temp, int16_t* pcm_out,
                          int mix_ratio, int output_ratio, int master_l, int master_r,
                          const EffectConfig* effects,
-                         dsp::EffectState* effect_state) {
+                         dsp::EffectState* effect_state,
+                         RenderEventCallback callback,
+                         void* callback_context) {
+    if (voice_env.fast_midi) {
+        // Fast MIDI keeps the 512-frame effects/output block and its latch
+        // cadence, but renders active voices in 4-internal-frame segments so
+        // the engine can drain queued MIDI events between segments while the
+        // voice renderer preserves its original 128-frame control cadence.
+        const int32_t total_internal =
+            mix_ratio == 3 ? (frames * 3) / 4 : frames;
+        if (frames > 0 && (frames % 16) == 0 && (total_internal % 4) == 0) {
+            VoiceRenderEnv fast_env = voice_env;
+            fast_env.fast_midi = true;
+            fast_env.output = ring;
+            std::memset(ring, 0, 4 * 2048 * sizeof(float));
+            int32_t internal_done = 0;
+            while (internal_done < total_internal) {
+                const int32_t step_internal =
+                    (total_internal - internal_done) < 4
+                        ? (total_internal - internal_done) : 4;
+                if (callback != nullptr) {
+                    const int64_t output_offset = mix_ratio == 3
+                        ? (static_cast<int64_t>(internal_done) * 4) / 3
+                        : static_cast<int64_t>(internal_done);
+                    callback(callback_context, output_offset);
+                }
+                std::array<NativeVoiceSlot, 512> slots{};
+                std::array<int, 512> indices{};
+                size_t count = 0;
+                for (int group = 0; group < 16; ++group) {
+                    uint32_t bits = engine.active_mask[static_cast<size_t>(group)];
+                    for (int bit = 0; bit < 32 && bits != 0; ++bit) {
+                        if ((bits & 1u) == 0) {
+                            bits >>= 1;
+                            continue;
+                        }
+                        bits >>= 1;
+                        const int index = group * 32 + bit;
+                        VoiceParamState* state =
+                            engine.voices[static_cast<size_t>(index)];
+                        if (state == nullptr) {
+                            continue;
+                        }
+                        slots[count].state = state;
+                        slots[count].pending_start =
+                            engine.pending_frames[static_cast<size_t>(index)];
+                        indices[count] = index;
+                        ++count;
+                    }
+                }
+                for (size_t i = 0; i < count; ++i) {
+                    int32_t pending = slots[i].pending_start;
+                    int32_t voice_frames = step_internal;
+                    if (pending != 0) {
+                        if (step_internal <= pending) {
+                            pending -= step_internal;
+                            voice_frames = 0;
+                        } else {
+                            voice_frames = step_internal - pending;
+                            pending = 0;
+                        }
+                    }
+                    slots[i].pending_start = pending;
+                    if (voice_frames > 0 && slots[i].state != nullptr) {
+                        const int32_t start_offset =
+                            internal_done + (step_internal - voice_frames);
+                        std::memcpy(slots[i].state->bytes.data() + 12,
+                                    &start_offset, sizeof(int32_t));
+                        render_voice_to_ring(slots[i], fast_env, voice_frames);
+                    }
+                }
+                for (size_t i = 0; i < count; ++i) {
+                    engine.pending_frames[static_cast<size_t>(indices[i])] =
+                        slots[i].pending_start;
+                }
+                internal_done += step_internal;
+            }
+            if (effects != nullptr) {
+                dsp::EffectState local_state;
+                process_effect_ring(ring, total_internal, *effects,
+                                    effect_state != nullptr ? *effect_state
+                                                            : local_state);
+            }
+            if (pcm_out != nullptr) {
+                std::memset(pcm_out, 0,
+                            static_cast<size_t>(frames) * 2 * sizeof(int16_t));
+            }
+            return dsp::output_pcm(ring, pcm_out, frames, output_ratio,
+                                   master_l, master_r, out_state, temp);
+        }
+        // Fast mode requires 16-frame output blocks; fall back to the legacy
+        // path for non-aligned callers.
+        VoiceRenderEnv legacy_env = voice_env;
+        legacy_env.fast_midi = false;
+        return render_engine_block(engine, legacy_env, frames, ring, ring_states,
+                                   out_state, temp, pcm_out, mix_ratio,
+                                   output_ratio, master_l, master_r, effects,
+                                   effect_state);
+    }
     std::array<NativeVoiceSlot, 512> slots{};
     std::array<int, 512> indices{};
     size_t count = 0;

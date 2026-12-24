@@ -154,6 +154,8 @@ bool load_engine(PluginState& p) {
         }
         p.engine.set_xg_channel10_melodic_bank_select(
             config.channel10_melodic_bank_select);
+        p.engine.set_allow_extended_pitch_bend(
+            config.allow_extended_pitch_bend);
         p.loaded = true;
         reset_plugin_state(p);
         return true;

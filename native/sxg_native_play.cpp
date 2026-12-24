@@ -427,6 +427,8 @@ int run_playback(const Options& opt) {
     engine.set_polyphony(opt.polyphony);
     engine.set_xg_channel10_melodic_bank_select(
         opt.native_config.channel10_melodic_bank_select);
+    engine.set_allow_extended_pitch_bend(
+        opt.native_config.allow_extended_pitch_bend);
 
     sxg::SmfFile smf;
     std::vector<int64_t> event_frames;

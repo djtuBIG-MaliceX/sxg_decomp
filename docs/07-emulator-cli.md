@@ -232,6 +232,16 @@ against the emulator. The native engine also builds a CLAP synthesizer plugin
 (`native/clap/sxg_clap_plugin.cpp`) with MIDI input and stereo audio output;
 the `extern/clap` submodule supplies the CLAP headers.
 
+`config.ini` `[native]` flags also affect `sxg_native_tool native-render`:
+`fast_midi` (default false) keeps the 512-frame event-drain path unchanged
+and, when true, dispatches MIDI/SysEx events between 4-internal-frame voice
+segments inside 512-frame engine blocks while preserving the 128-frame voice
+control cadence and 512-frame effects/output block. Partial `F0...F7` SysEx
+segments are queued and only processed when the terminating `F7` arrives or on
+an explicit flush. `allow_extended_pitch_bend` (default false) permits RPN 0/0
+pitch-bend sensitivity up to 127 semitones and RPN 0/2 coarse tuning in
+`-64..+63`; when false the existing 24-semitone clamps remain.
+
 ## Native realtime playback CLI
 
 `sxg_native_play` is the multiplatform C++ realtime MIDI playback tool for the

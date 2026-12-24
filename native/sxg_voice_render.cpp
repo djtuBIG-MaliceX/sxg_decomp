@@ -108,6 +108,20 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
     i32 v134 = 0;
 
     do {
+        i32 chunk = 128;
+        bool run_control = true;
+        if (env.segment_remaining != nullptr) {
+            if (*env.segment_remaining <= 0) {
+                *env.segment_remaining = 128;
+            } else {
+                run_control = false;
+            }
+            const i32 remaining = I(a1, 16);
+            chunk = remaining < *env.segment_remaining
+                        ? remaining : *env.segment_remaining;
+            if (chunk <= 0) break;
+        }
+        if (run_control) {
         if ((0x40000u & U(a1, 24)) != 0) goto LABEL_58;
         while (1) {
             v3 = I(a1, 24);
@@ -325,11 +339,12 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
             SF(a1, 216, v76);
             SF(a1, 228, v77);
         }
+        }
         v78 = I(a1, 32);
         v79 = I(a1, 24);
         v80 = I(a1, 40);
-        v81 = -128;
-        v82 = I(a1, 12) + 128;
+        v81 = -chunk;
+        v82 = I(a1, 12) + chunk;
         SI(a1, 12, v82);
         v83 = reinterpret_cast<uint8_t*>(env.output) + 8 * static_cast<int64_t>(v82);
         constexpr i32 sample_bytes = Is16 ? 2 : 1;
@@ -396,7 +411,7 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
 
     LABEL_106:
         v90 = I(a1, 24);
-        v91 = -128;
+        v91 = -chunk;
         if ((v90 & 0x8000000) != 0 && (v90 & 0x8000) != 0) {
             v92 = F(a1, 136);
             v93 = F(a1, 128);
@@ -423,7 +438,7 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
             SF(a1, 136, v92);
         }
         if (I(a1, 108) - 2040 < 0) {
-            v102 = -128;
+            v102 = -chunk;
             v103 = F(a1, 148);
             v104 = F(a1, 160);
             do {
@@ -450,7 +465,7 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
         }
         if ((I(a1, 24) & 0x40000000) != 0) {
             if (I(a1, 104) - 2040 < 0) {
-                v111 = -128;
+                v111 = -chunk;
                 v112 = F(a1, 172);
                 do {
                     v113 = ldf(v83 + 8 * v111 + 8204) * v112 + ldf(v83 + 8 * v111 + 8200);
@@ -468,7 +483,7 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
             }
             if (I(a1, 24) < 0) {
                 if (I(a1, 112) - 2040 < 0) {
-                    v116 = -128;
+                    v116 = -chunk;
                     v117 = F(a1, 184);
                     v118 = F(a1, 196);
                     do {
@@ -496,7 +511,7 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
                     SF(a1, 184, v117);
                 }
                 if (I(a1, 116) - 2040 < 0) {
-                    v125 = -128;
+                    v125 = -chunk;
                     v126 = F(a1, 208);
                     v127 = F(a1, 220);
                     do {
@@ -526,7 +541,13 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
             }
         }
         result = I(a1, 24);
-        v134 = I(a1, 16) - 128;
+        if (env.segment_remaining != nullptr) {
+            *env.segment_remaining -= chunk;
+            if ((result & 0x20000) != 0) {
+                *env.segment_remaining = 0;
+            }
+        }
+        v134 = I(a1, 16) - chunk;
         SI(a1, 16, v134);
     } while ((result & 0x20000) == 0 && v134 != 0);
     return result;

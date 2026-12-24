@@ -107,6 +107,7 @@ void reset_voice(VoiceParamEngine& engine, VoiceParamState* voice) {
         return;
     }
     voice->bytes.fill(0);
+    voice->fast_segment_remaining = 0;
     SI(voice, 284, 134152192);
     SI(voice, 64, 134152192);
     SI(voice, 272, 2);

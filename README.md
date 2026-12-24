@@ -187,12 +187,24 @@ The root example [`config.ini`](config.ini) carries these `[native]` keys:
 | `wave_bank` | `sxgwave4.tbl` | Default wave bank |
 | `waveset` | `4MB` | Fallback bank selection (`2MB`/`4MB`) when explicit bank keys are absent |
 | `channel10_melodic_bank_select` | `false` | Opt in to melodic presets on XG channel 10 via MIDI CC0/32 Bank Select |
+| `fast_midi` | `false` | Opt in to fine-grained event dispatch in `sxg_native_tool native-render`: apply events between 4-internal-frame voice segments inside 512-frame blocks instead of at block boundaries; partial `F0...F7` SysEx is queued until the terminating `F7` or explicit flush |
+| `allow_extended_pitch_bend` | `false` | Allow RPN 0/0 pitch-bend sensitivity and RPN 0/2 coarse tuning outside the default 24-semitone limits (`0..127` and `-64..+63`) |
 
 GM mode always keeps MIDI channel 10 on drums; GS uses the SysEx
 drum-channel/part-mode setting (default channel 10). XG normally keeps the
 default drum part on channel 10 when Bank Select changes its bank; set
 `channel10_melodic_bank_select = true` to restore melodic bank selection on
 channel 10.
+
+`fast_midi` leaves the default 512-frame render/event-drain path unchanged.
+When enabled, `sxg_native_tool native-render` dispatches queued MIDI/SysEx
+events at 4-internal-frame boundaries (about 5 output samples at 44.1 kHz)
+while preserving the voice renderer's 128-frame envelope/LFO control cadence
+and the 512-frame effects/output block. SysEx fragments are reassembled in a
+queue and processed only at the terminating `F7` or on an explicit flush.
+`allow_extended_pitch_bend = true` removes the driver-compatible 24-semitone
+clamp on RPN 0/0 pitch-bend sensitivity and RPN 0/2 coarse tuning; default
+false keeps the existing clamp.
 
 `sxg_original_play` is the 32-bit C++ player that natively maps and executes
 the original `sxgxgwdm.sys` image without Unicorn or Python:

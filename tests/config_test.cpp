@@ -18,4 +18,6 @@ TEST_CASE("repository config.ini loads", "[config]") {
     REQUIRE(config.wave_bank.has_value());
     CHECK(*config.wave_bank == "sxgwave4.tbl");
     CHECK_FALSE(config.channel10_melodic_bank_select);
+    CHECK_FALSE(config.fast_midi);
+    CHECK_FALSE(config.allow_extended_pitch_bend);
 }

@@ -14,6 +14,19 @@ struct NativeConfig {
     // voice. Default false keeps channel 10 on the drum table.
     bool channel10_melodic_bank_select = false;
 
+    // Opt in to fine-grained SMF event dispatch in sxg_native_tool
+    // native-render: events are applied between 4-internal-frame voice
+    // segments inside 512-frame engine blocks instead of at block boundaries.
+    // Default false keeps the driver-style 512-frame event-drain quantum.
+    // Partial F0..F7 SysEx segments are queued and emitted only on the
+    // terminating F7 or an explicit flush.
+    bool fast_midi = false;
+
+    // Opt in to RPN 0/0 pitch-bend sensitivity and RPN 0/2 coarse-tuning
+    // values beyond the default +/-24 semitone clamp. Default false keeps
+    // the driver-compatible clamping.
+    bool allow_extended_pitch_bend = false;
+
     // Optional native defaults:
     //   polyphony = 512
     //   meta_bank = sxgbin41.tbl

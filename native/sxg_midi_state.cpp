@@ -190,9 +190,12 @@ void PartState::apply_registered_parameter() {
     const int msb = static_cast<int>((data_entry >> 7) & 0x7Fu);
     if (rpn_msb >= 0 && rpn_lsb >= 0) {
         if (rpn_lsb == 0) {
-            pitch_bend_range = static_cast<uint8_t>(
-                msb < 0 ? 0 : (msb > 24 ? 24 : msb));
-            xg_raw[0x23] = static_cast<uint8_t>(64 + pitch_bend_range);
+            int range = msb < 0 ? 0 : msb;
+            const int max_range = allow_extended_pitch_bend ? 127 : 24;
+            if (range > max_range) range = max_range;
+            pitch_bend_range = static_cast<uint8_t>(range);
+            const int raw_range = 64 + range;
+            xg_raw[0x23] = static_cast<uint8_t>(raw_range > 127 ? 127 : raw_range);
         } else if (rpn_lsb == 1) {
             const int v = static_cast<int>(data_entry & 0x3FFFu);
             fine_tune_cents = static_cast<int16_t>(
@@ -201,8 +204,13 @@ void PartState::apply_registered_parameter() {
             if (fine_tune_cents > 100) fine_tune_cents = 100;
         } else if (rpn_lsb == 2) {
             int coarse = msb - 64;
-            if (coarse < -24) coarse = -24;
-            if (coarse > 24) coarse = 24;
+            if (allow_extended_pitch_bend) {
+                if (coarse < -64) coarse = -64;
+                if (coarse > 63) coarse = 63;
+            } else {
+                if (coarse < -24) coarse = -24;
+                if (coarse > 24) coarse = 24;
+            }
             coarse_tune_semitones = static_cast<int8_t>(coarse);
         }
     } else if (nrpn_msb >= 0 && nrpn_lsb >= 0 && nrpn_msb == 1) {

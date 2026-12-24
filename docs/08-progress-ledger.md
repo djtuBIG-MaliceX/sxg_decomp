@@ -131,8 +131,8 @@ fully wired into normal playback.
 
 | Parameter | Status | Notes |
 |---|---|---|
-| RPN `00 00` Pitch Bend Sensitivity | DONE | default 2, clamped 0–24 semitones; reset by XG/GM/GM2/GS resets. |
-| RPN `00 01` Fine Tuning / `00 02` Coarse Tuning | DONE | 14-bit fine tune and MIDI coarse tune applied to pitch. |
+| RPN `00 00` Pitch Bend Sensitivity | DONE | default 2, clamped 0–24 semitones unless `allow_extended_pitch_bend=true` (up to 127); reset by XG/GM/GM2/GS resets. |
+| RPN `00 01` Fine Tuning / `00 02` Coarse Tuning | DONE | 14-bit fine tune and MIDI coarse tune applied to pitch; coarse tune is clamped -24..+24 unless `allow_extended_pitch_bend=true` (-64..+63). |
 | RPN `7F 7F` Null | DONE | Selects no registered parameter. |
 | NRPN `01 08/09/0A` Vibrato Rate/Depth/Delay | PARTIAL | Rate/depth applied; delay stored only. |
 | NRPN `01 20/21` Filter Cutoff/Resonance | DONE | Mapped to part brightness/resonance and active filters. |
@@ -259,6 +259,47 @@ channel-9 renders and confirmed with channel-9 NRPN variants:
 - Regression check: `nrpndecay.mid` native/original RMS improved
   `0.956 -> 0.996` and native/VST `0.919 -> 0.958` with envelope correlation
   unchanged at `0.981`.
+
+## Fast MIDI scheduling and extended pitch-bend config (2026-12-24)
+
+- **`fast_midi` (DONE, opt-in):** `sxg_config` parses `fast_midi` (default
+  false). `sxg_native_tool native-render` keeps the exact default 512-frame
+  event-drain path when false; when true, `NativeEngine` renders voices in
+  4-internal-frame segments inside each 512-frame effects/output block and
+  invokes a callback before each segment so `sxg_native_tool` dispatches queued
+  SMF events there. The voice renderer preserves the original 128-frame
+  envelope/LFO control cadence across segments, and `refresh_voice_pitch`
+  updates the live per-sample pitch increment (`field56`) while preserving the
+  active LFO delta. This follows the sw10_plug low-latency approach: keep the
+  phase/effects timebase intact and only reduce control/event latency.
+- **SysEx queue reassembly (DONE):** In `fast_midi` mode, partial `F0...`
+  segments are queued; following `F7` escape segments append continuation bytes
+  and emit only when the packed message contains a terminating `F7` (an empty
+  `F7` escape also terminates). A new `F0` flushes the previous pending buffer
+  and end-of-stream performs an explicit flush. Default mode's direct SysEx
+  dispatch is unchanged.
+- **Validation (`D:/Downloads/transcendental-.mid`):** default 512-frame render
+  is byte-identical before/after (`md5 fbf0ce35da31316293fd0ec0e268109c`);
+  `fast_midi=true` changes timing while preserving the same 7,041,672-frame
+  length. Splitting transcendental's first GM-reset SysEx into partial `F0` +
+  `F7` events yields a byte-identical fast-mode WAV (`md5
+  c4321ce4dee0b758adff67c0020e939d`). On an aligned probe the fast renderer is
+  bit-identical to default, confirming tone/cadence preservation. A square-lead
+  pitch-bend probe (event at frame 4961) moves the audible bend transition from
+  default frame 5647 to fast 5910 versus VST 5881 (original 5734), reducing the
+  event-timing error against VST from ~234 to ~29 samples. On the 30 s
+  transcendental mix, fast mode improves envelope correlation vs VST from
+  0.9694 to 0.9737; the VST itself applies pitch-bend transitions on an
+  internal ~256-frame chunk grid, so spectral-profile similarity is not a
+  strict monotonic measure of event-timing accuracy for dense polyphony.
+- **`allow_extended_pitch_bend` (DONE, opt-in):** `sxg_config` parses
+  `allow_extended_pitch_bend` (default false), wired into `NativeEngine` for
+  `sxg_native_tool`, `sxg_native_play`, and CLAP. When true, RPN 0/0
+  pitch-bend sensitivity can use `0..127`, RPN 0/2 coarse tuning can use
+  `-64..+63`, and XG/GS part pitch-bend range SysEx can also exceed 24
+  semitones; when false all existing 24-semitone clamps remain. Verified with
+  isolated probes: RPN 0/0 range 36 vs default clamp gives peak 2090 Hz vs
+  1045 Hz (2x), and RPN 0/2 coarse +36 gives 2095 Hz vs 1045 Hz (2x).
 
 ## Latest verified update (2026-12-23)
 

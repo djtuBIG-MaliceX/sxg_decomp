@@ -106,11 +106,15 @@ bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
 
 // Render all active primary voices in a VoiceParamEngine, syncing the
 // engine's pending_frames scheduler fields to/from NativeVoiceSlot.
+using RenderEventCallback = void (*)(void* context, int64_t output_frame_offset);
+
 bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_env,
                          int frames, float* ring, float ring_states[4][2],
                          float out_state[2], float* temp, int16_t* pcm_out,
                          int mix_ratio, int output_ratio, int master_l, int master_r,
                          const EffectConfig* effects = nullptr,
-                         dsp::EffectState* effect_state = nullptr);
+                         dsp::EffectState* effect_state = nullptr,
+                         RenderEventCallback callback = nullptr,
+                         void* callback_context = nullptr);
 
 }  // namespace sxg

@@ -114,6 +114,17 @@ public:
     bool xg_channel10_melodic_bank_select() const {
         return xg_channel10_melodic_bank_select_;
     }
+    void set_allow_extended_pitch_bend(bool allow) {
+        allow_extended_pitch_bend_ = allow;
+        for (auto& part : parts_) {
+            part.allow_extended_pitch_bend = allow;
+        }
+    }
+    bool allow_extended_pitch_bend() const {
+        return allow_extended_pitch_bend_;
+    }
+    void set_fast_midi(bool fast) { fast_midi_mode_ = fast; }
+    bool fast_midi() const { return fast_midi_mode_; }
     bool note_on(int channel, int note, int velocity,
                  int bank_msb = 0, int bank_lsb = 0, int program = 0);
     void note_off(int channel, int note);
@@ -152,7 +163,9 @@ public:
     }
 
     bool render_block(int frames, int16_t* pcm, int ratio = 4,
-                      int master_l = 4080, int master_r = 4080);
+                      int master_l = 4080, int master_r = 4080,
+                      RenderEventCallback callback = nullptr,
+                      void* callback_context = nullptr);
 
 private:
     VoiceParamEngine params_{};
@@ -273,6 +286,8 @@ private:
     int applied_chorus_driver_type_ = -1;
     int applied_var_driver_family_ = -1;
     int applied_var_driver_index_ = -1;
+    bool allow_extended_pitch_bend_ = false;
+    bool fast_midi_mode_ = false;
 
     int resolve_part(int midi_channel) const;
     std::vector<int> resolve_parts(int midi_channel) const;

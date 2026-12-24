@@ -2343,7 +2343,8 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
                 case 0x1C: p.release_time = value; break;
                 case 0x23:
                     p.pitch_bend_range = static_cast<uint8_t>(
-                        clamp_val(static_cast<int>(value) - 64, 0, 24));
+                        clamp_val(static_cast<int>(value) - 64, 0,
+                                  p.allow_extended_pitch_bend ? 127 : 24));
                     break;
                 case 0x59: p.xg_raw[0x59] = value & 0x5F; break; // AC1 CC#
                 case 0x60: p.xg_raw[0x60] = value & 0x5F; break; // AC2 CC#
@@ -2573,7 +2574,8 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
             case 0x06: p.xg_raw[0x22] = value; gain_dirty = true; break;
             case 0x10:
                 p.pitch_bend_range = static_cast<uint8_t>(
-                    clamp_val(static_cast<int>(value) - 64, 0, 24));
+                    clamp_val(static_cast<int>(value) - 64, 0,
+                              p.allow_extended_pitch_bend ? 127 : 24));
                 p.xg_raw[0x23] = value;
                 pitch_dirty = true;
                 break;
@@ -3161,6 +3163,7 @@ void NativeEngine::reset_all_parts() {
     for (size_t ch = 0; ch < parts_.size(); ++ch) {
         PartState& p = parts_[ch];
         p.reset_xg();
+        p.allow_extended_pitch_bend = allow_extended_pitch_bend_;
         p.rcv_channel = static_cast<uint8_t>(ch & 0x0F);
         p.element_reserve = 2;
     }
@@ -3364,8 +3367,15 @@ void NativeEngine::refresh_voice_pitch(int channel) {
         const uint16_t word = pitch_word_from_cents(
             static_cast<int>(voice_base_pitch_cents_[static_cast<size_t>(i)]) +
             offset + at_cents + peg_cents);
+        const int32_t old_rate = get_u32(*voice, 60);
+        const int32_t lfo_delta = get_u32(*voice, 56) - old_rate;
+        const int32_t new_rate = pitch_rate_from_word(word, params_.rate_hz);
         put_u32(*voice, 340, word);
-        put_u32(*voice, 60, pitch_rate_from_word(word, params_.rate_hz));
+        put_u32(*voice, 60, static_cast<uint32_t>(new_rate));
+        // Fast MIDI can apply controls between 128-frame voice control
+        // segments; keep the per-sample pitch increment live while preserving
+        // the current sub-segment LFO offset.
+        put_u32(*voice, 56, static_cast<uint32_t>(new_rate + lfo_delta));
     }
 }
 
@@ -4768,7 +4778,9 @@ void NativeEngine::note_off_part(int channel, int note) {
 }
 
 bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
-                                int master_l, int master_r) {
+                                int master_l, int master_r,
+                                RenderEventCallback callback,
+                                void* callback_context) {
     if (frames <= 0 || pcm == nullptr) {
         return true;
     }
@@ -4970,10 +4982,12 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
     // The original driver runs effects at the internal voice clock and uses
     // the output converter to resample 33.075 kHz -> 44.1 kHz (ratio 3).
     const int output_ratio = mix_ratio;
+    VoiceRenderEnv block_env = env_;
+    block_env.fast_midi = fast_midi_mode_;
     const bool silent = render_engine_block(
-        params_, env_, frames, ring_.data(), ring_states_,
+        params_, block_env, frames, ring_.data(), ring_states_,
         out_state_, temp_.data(), pcm, mix_ratio, output_ratio, ml, mr,
-        &effects_, &effect_state_);
+        &effects_, &effect_state_, callback, callback_context);
     for (int i = 0; i < 512; ++i) {
         if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
              (1u << (i & 31))) == 0) continue;

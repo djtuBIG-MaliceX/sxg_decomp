@@ -233,6 +233,22 @@ bool load_native_config(const std::filesystem::path& path, NativeConfig& out,
                             "' (expected true/false or 1/0)");
             }
             parsed.channel10_melodic_bank_select = enabled;
+        } else if (key == "fast_midi") {
+            bool enabled = false;
+            if (!parse_bool(value, enabled)) {
+                return fail("line " + std::to_string(line_number) +
+                            ": invalid value for '" + key +
+                            "' (expected true/false or 1/0)");
+            }
+            parsed.fast_midi = enabled;
+        } else if (key == "allow_extended_pitch_bend") {
+            bool enabled = false;
+            if (!parse_bool(value, enabled)) {
+                return fail("line " + std::to_string(line_number) +
+                            ": invalid value for '" + key +
+                            "' (expected true/false or 1/0)");
+            }
+            parsed.allow_extended_pitch_bend = enabled;
         } else if (key == "polyphony" || key == "poly") {
             long long voices = 0;
             if (!parse_int(value, voices)) {
