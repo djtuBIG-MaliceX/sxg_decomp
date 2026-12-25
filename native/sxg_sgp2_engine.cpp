@@ -288,6 +288,31 @@ int Sgp2Engine::drum_alt_group(const sgp2::Voice& voice_meta,
     return static_cast<int>(metadata_.drum_setup[slot].raw[3] & 0x7Fu);
 }
 
+bool Sgp2Engine::drum_receives_note_off(const sgp2::Voice& voice_meta,
+                                        int note) const {
+    if (voice_meta.field1 == 0) {
+        return true;
+    }
+    constexpr int kFirstDrumNote = 13;
+    constexpr int kDrumNoteCount = 79;
+    const int kit = static_cast<int>(voice_meta.header[6]);
+    const int note_index = clamp_note(note) - kFirstDrumNote;
+    if (kit < 0 || note_index < 0 || note_index >= kDrumNoteCount) {
+        return false;
+    }
+    const size_t slot = static_cast<size_t>(kit) * kDrumNoteCount +
+                        static_cast<size_t>(note_index);
+    if (slot >= metadata_.drum_setup.size()) {
+        return false;
+    }
+    // Section-8 byte +9 is the drum-setup Note Off receive flag. One-shot
+    // percussion entries leave it clear and ignore Note Off (the preset's
+    // built-in envelope decays them naturally); sustaining drum voices such
+    // as roll/whistle set it and release on Note Off, matching the S-YXG50
+    // descriptor bytes 14/15 rule.
+    return metadata_.drum_setup[slot].raw[9] != 0;
+}
+
 // Default XG/GM channel-10 drum policy. Explicit drum/SFX banks (127 XG,
 // 120 GM2/GS, 118, and 126 SFX) are already drum banks; melodic bank changes
 // (including MSB 0) are redirected to XG bank 127 unless config.ini opts in.
@@ -310,8 +335,9 @@ bool Sgp2Engine::normalize_channel10_bank(int channel, int* bank_msb,
 
 Sgp2Engine::Part Sgp2Engine::make_default_part(int channel) const {
     Part p;
+    p.channel = clamp_channel(channel);
     // GM/XG default channel-10 drum bank; other parts default to bank 0.
-    const bool drum_channel = clamp_channel(channel) == 9;
+    const bool drum_channel = p.channel == 9;
     p.bank_msb = p.active_bank_msb = drum_channel ? 0x7F : 0;
     p.bank_lsb = p.active_bank_lsb = 0;
     p.program = 0;
@@ -328,6 +354,21 @@ bool Sgp2Engine::try_resolve_voice(int bank_msb, int bank_lsb, int program,
 
 void Sgp2Engine::resolve_part_patch(Part& part, int bank_msb, int bank_lsb,
                                     int program) {
+    // GS mode (after a GS Reset SysEx): the GS Bank Select MSB is the GS
+    // variation number stored in the SGP2 metadata's bank-119 LSB rows.
+    // GS rhythm parts (channel 10) ignore Bank Select and always address
+    // the GM2/GS drum bank 120/0.
+    if (gs_mode_) {
+        if (part.channel == 9) {
+            bank_msb = 120;
+            bank_lsb = 0;
+        } else {
+            bank_lsb = bank_msb & 0x7F;
+            bank_msb = 119;
+        }
+    } else {
+        normalize_channel10_bank(part.channel, &bank_msb, &bank_lsb);
+    }
     const int msb = bank_msb & 0x7F;
     const int lsb = bank_lsb & 0x7F;
     const int prog = program & 0x7F;
@@ -473,6 +514,7 @@ void Sgp2Engine::reset_controllers() {
 
 void Sgp2Engine::reset() {
     voices_ = {};
+    gs_mode_ = false;
     reset_all_parts();
     next_age_ = 1;
     tick_phase_ = 0;
@@ -1185,9 +1227,11 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     cents += static_cast<double>(signed7(rec.pitch_byte3)) * 1.171875;
     voice->base_ratio = std::pow(2.0, cents / 1200.0);
     voice->pitch_ratio = voice->base_ratio;
-    // Only one-shot percussion ignores Note Off. Stored-loop percussion
-    // (drum roll, whistles, etc.) must enter release on Note Off.
-    voice->ignore_note_off = drum_voice && one_shot;
+    // Drum Note Off follows the section-8 receive flag, not the sample's
+    // loop flag: one-shot kits carry their release envelope in metadata and
+    // ignore Note Off, while sustaining roll/whistle voices release on it.
+    voice->ignore_note_off =
+        drum_voice && !drum_receives_note_off(voice_meta, note);
     voice->choke_group =
         drum_voice ? drum_alt_group(voice_meta, note) : 0;
 
@@ -1767,7 +1811,6 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
     if (bank_lsb >= 0) {
         p.bank_lsb = bank_lsb & 0x7F;
     }
-    normalize_channel10_bank(ch, &p.bank_msb, &p.bank_lsb);
     (void)program;
     // A silent patch committed by program_change stays silent; bank select
     // by itself never re-resolves the sounding voice.
@@ -1903,8 +1946,8 @@ void Sgp2Engine::program_change(int channel, int program) {
     // patch. Invalid drum/configuration combinations use the reference
     // capital-tone fallback slots (see resolve_part_patch). Channel 10
     // stays on the drum bank by default even when CC0/32 selected a melodic
-    // bank; channel10_melodic_bank_select=true opts out.
-    normalize_channel10_bank(ch, &p.bank_msb, &p.bank_lsb);
+    // bank; channel10_melodic_bank_select=true opts out. resolve_part_patch
+    // applies the GS bank-119/120 mapping when GS mode is active.
     resolve_part_patch(p, p.bank_msb, p.bank_lsb, program & 0x7F);
 }
 
@@ -2117,6 +2160,7 @@ void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
         return;
     }
     voices_ = {};
+    gs_mode_ = gs_reset;
     reset_all_parts();
     reset_effect1_parameters();
     effect_.reset_audio_state();

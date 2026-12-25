@@ -498,6 +498,64 @@ TEST_CASE("SGP2 channel 10 keeps its drum bank by default") {
     REQUIRE_FALSE(melodic_engine.note_on(9, 58, 100));
 }
 
+TEST_CASE("SGP2 GS reset maps Bank Select to bank 119 and drums to 120") {
+    auto bytes = make_fallback_metadata();
+    auto le32_at = [&](size_t off) {
+        return static_cast<uint32_t>(bytes[off]) |
+               (static_cast<uint32_t>(bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(bytes[off + 2]) << 16) |
+               (static_cast<uint32_t>(bytes[off + 3]) << 24);
+    };
+    const size_t sec0 = le32_at(0x18 + 0 * 4);
+    const size_t sec1 = le32_at(0x18 + 1 * 4);
+    // GS variation rows live in bank 119 with LSB = GS bank MSB:
+    // 119/0 row 0 (program 5 -> voice 1) and 119/16 row 6 (program 39 ->
+    // voice 5). Existing bank 64/0 tests still use row 6 program 0.
+    bytes[sec0 + 119u * 128u + 0u] = 0;
+    bytes[sec0 + 119u * 128u + 16u] = 6;
+    put_le16(bytes, sec1 + (6u * 128u + 39u) * 2u, 5);
+
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(12000 + 500 * f);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    const auto meta = sxg::sgp2::Metadata::parse(bytes);
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 32);
+    engine.sysex({0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x00,
+                  0x7F, 0x00, 0x41, 0xF7});
+
+    // GS Bank 16 / Program 39 selects bank 119 LSB 16 program 39 (voice 5,
+    // key 55), not the melodic capital tone at key 50.
+    engine.control_change(0, 0, 16);
+    engine.control_change(0, 32, 0);
+    engine.program_change(0, 39);
+    REQUIRE(engine.note_on(0, 55, 100));
+    engine.all_sound_off();
+    REQUIRE_FALSE(engine.note_on(0, 50, 100));
+
+    // GS Bank 5 is unassigned in bank 119, so it falls back to the saved
+    // bank-119 LSB (16 misses program 5) and then bank 119 LSB 0 program 5
+    // (voice 1, key 51).
+    engine.control_change(0, 0, 5);
+    engine.control_change(0, 32, 0);
+    engine.program_change(0, 5);
+    REQUIRE(engine.note_on(0, 51, 100));
+    engine.all_sound_off();
+    REQUIRE_FALSE(engine.note_on(0, 55, 100));
+
+    // GS rhythm channel 10 ignores Bank Select and addresses bank 120/0;
+    // program 25 is drum voice 11 (key 61), not bank 127's voice 9 (key 59).
+    engine.control_change(9, 0, 127);
+    engine.control_change(9, 32, 0);
+    engine.program_change(9, 25);
+    REQUIRE(engine.note_on(9, 61, 100));
+    engine.all_sound_off();
+    REQUIRE_FALSE(engine.note_on(9, 59, 100));
+}
+
 TEST_CASE("SGP2 looping drums release on Note Off and one-shots free slots") {
     auto bytes = make_metadata(true);
     auto le32_at = [&](size_t off) {
@@ -507,6 +565,10 @@ TEST_CASE("SGP2 looping drums release on Note Off and one-shots free slots") {
                (static_cast<uint32_t>(bytes[off + 3]) << 24);
     };
     const size_t sample_off = le32_at(0x18 + 6 * 4);
+    const size_t sec8 = le32_at(0x18 + 8 * 4);
+    // Expand section 8 to 18 kits x 79 notes so kit 0 / note 60 can carry
+    // the drum-setting Note Off receive bit (byte +9).
+    bytes.resize(sec8 + 18u * 79u * 24u, 0);
     std::vector<uint8_t> wave(128, 0);
     for (size_t f = 2; f < 8; ++f) {
         const int16_t value = static_cast<int16_t>(6000 + 400 * f);
@@ -514,9 +576,10 @@ TEST_CASE("SGP2 looping drums release on Note Off and one-shots free slots") {
         wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
     }
 
-    // Clear byte-6 bit 7: a stored-loop drum sample. Note Off must enter
-    // release and retire the voice instead of looping forever.
+    // A stored-loop drum with the Note Off receive flag set releases on
+    // Note Off and retires the voice instead of looping forever.
     bytes[sample_off + 6] = 0x00;
+    bytes[sec8 + (0u * 79u + (60u - 13u)) * 24u + 9u] = 1;
     {
         const auto probe = sxg::sgp2::Metadata::parse(bytes);
         const uint32_t sub_off = probe.param_sub_block(0);
@@ -544,9 +607,10 @@ TEST_CASE("SGP2 looping drums release on Note Off and one-shots free slots") {
         REQUIRE(release_pcm[i] == 0);
     }
 
-    // Set byte-6 bit 7: a one-shot drum sample. Note Off is ignored while
-    // playing, and the voice slot is freed when the sample reaches its end.
+    // A one-shot percussion preset (Note Off receive clear, byte-6 bit 7
+    // set) ignores Note Off while playing and frees its slot at sample end.
     bytes[sample_off + 6] = 0x80;
+    bytes[sec8 + (0u * 79u + (60u - 13u)) * 24u + 9u] = 0;
     const auto oneshot_meta = sxg::sgp2::Metadata::parse(bytes);
     sxg::Sgp2Engine oneshot_engine;
     oneshot_engine.configure(oneshot_meta, wave, 44100, 32);
@@ -568,6 +632,23 @@ TEST_CASE("SGP2 looping drums release on Note Off and one-shots free slots") {
     }
     REQUIRE(audible);
     REQUIRE(oneshot_engine.active_voice_count() == 0);
+
+    // A looping open-hat-style preset with Note Off receive clear ignores
+    // Note Off (the preset envelope/choke group controls it instead).
+    bytes[sample_off + 6] = 0x00;
+    const auto choke_meta = sxg::sgp2::Metadata::parse(bytes);
+    sxg::Sgp2Engine choke_engine;
+    choke_engine.configure(choke_meta, wave, 44100, 32);
+    choke_engine.control_change(9, 91, 0);
+    choke_engine.control_change(9, 93, 0);
+    choke_engine.control_change(9, 0, 127);
+    choke_engine.control_change(9, 32, 0);
+    choke_engine.program_change(9, 0);
+    REQUIRE(choke_engine.note_on(9, 60, 100));
+    choke_engine.note_off(9, 60);
+    std::vector<int16_t> choke_pcm(256 * 2, 0);
+    REQUIRE(choke_engine.render_block(256, choke_pcm.data()));
+    REQUIRE(choke_engine.active_voice_count() == 1);
 }
 
 TEST_CASE("SGP2 steals low-priority released and one-shot-off voices first") {

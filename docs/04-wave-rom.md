@@ -467,7 +467,9 @@ the wave ROM except the trailing signature/tail. For melodic playback the
 reference engine treats the post-anchor region as a loop (the `+6` bit 6 field
 is zero on the GM piano and most shipped samples); percussion samples with
 `byte6 bit 7` set use the one-shot stop-at-end generator, while percussion
-samples with bit 7 clear keep the stored loop. SGP2 does not normalize every
+samples with bit 7 clear keep the stored loop. Note Off behavior is controlled
+by drum-setup section-8 byte `+9` (below), not by byte-6. SGP2 does not
+normalize every
 sample to concert pitch with a global 24 kHz clock. The setup pitch module
 (`sub_10014D20`/`sub_10014F80`) computes a
 cents offset in element+268 from:
@@ -489,10 +491,14 @@ sample offset (-2397 cents) and played an octave and a half flat. The same
 formula matches reference probes for notes 36/38/40/42/46. Playback ratio is
 `2^(cents/1200)` (scaled by output rate / 44.1 kHz). Credited loops use the
 stored post-anchor region (`record+16` frames); `byte6 bit 7` selects the
-one-shot stop-at-end generator. One-shot percussion ignores Note Off and
-retires when its sample reaches the end; stored-loop percussion (drum roll,
-whistles, looping hats) enters release on Note Off and retires after the
-release envelope finishes, freeing its voice slot.
+one-shot stop-at-end generator. Percussion Note Off follows section-8 byte
+`+9`: entries with the bit clear are one-shot drums whose preset envelope
+decays them naturally (or Alt Group choke ends them), so MIDI Note Off is
+ignored; entries with byte `+9` set (e.g. standard-kit notes 26/28/29/71/72,
+drum roll and whistles) enter release on Note Off. Open hi-hat A#2 (note 46)
+ignores Note Off and is stopped by the group-1 hi-hat choke or its preset
+envelope, not by key release. One-shot/decayed voices retire and free their
+slots when their envelope/sample finishes.
 
 ### SGP2 drum setup and Alt Group choke
 
@@ -507,6 +513,14 @@ use the same table: bank 120/0 program 0 (kit 12) has group 1 hats, bank
 120/0 program 48 (kit 8) has no hat group, and notes 80/81 use the group 2
 entry in the standard kit. These rules come from the metadata table, not
 hardcoded MIDI notes.
+
+Section-8 byte `+9` is also the drum-setup Note Off receive flag. Reference
+dry probes of bank 127/0 program 25 show notes 26/28/29/71/72 release on Note
+Off while the remaining kit notes ignore it; the flag matches every probed
+kit (including open hi-hat note 46, which ignores Note Off and relies on the
+group-1 choke). This mirrors the S-YXG50 engine rule where descriptor bytes
+14/15 both zero mark sustaining roll/whistle drums while other drum presets
+are one-shot with a built-in envelope.
 
 Wave decoding differs from S-YXG50 and is two-stage
 (`sub_1004C900` + `sub_10002EF0`):
@@ -569,8 +583,9 @@ sample `signed7(byte1)*100 + (signed7(byte2)*25)/32`, parameter base-block
 `signed7(byte26)*100 + (signed7(byte27)*25)/32`, and `100 * (key - root)`
 for melodic parts. Percussion voices (`voice.field1 != 0`) are selected by
 patch, not channel (bank 127/120 kits and SFX kits play identically on
-channels 0/9/15; one-shot percussion ignores Note Off, stored-loop
-percussion releases on Note Off), and use a fixed pitch key of 60:
+channels 0/9/15; section-8 byte `+9` selects Note Off receive: one-shot
+percussion with the bit clear ignores Note Off, while sustaining roll/whistle
+entries release on Note Off), and use a fixed pitch key of 60:
 `100 * (60 - root)` plus the sample and base-block offsets. For analog kit
 key 46 (`root=46`, sample coarse -24, fine +4, base coarse +4), this yields
 `-597` cents and matches the SGP2.OLD reference centroid/peak; the earlier
@@ -581,6 +596,17 @@ native SGP2 backend keeps channel 10 on the drum bank when Bank Select
 requests a melodic bank (including MSB 0), matching normal native mode;
 `channel10_melodic_bank_select = true` in `config.ini` opts in to melodic
 bank selection. Explicit drum/SFX banks 118/120/126/127 remain available.
+GS Reset (`F0 41 10 42 12 40 00 7F 00 41 F7`) switches the SGP2 patch
+resolver to GS mode: the GS Bank Select MSB (CC0) is the GS variation number
+and is mapped to metadata bank 119 LSB (`bank_map[119][CC0]`), while CC32 is
+ignored for melodic parts. Unassigned GS variation rows use the bank-119
+fallback rules (last resolved LSB, then LSB 0). GS rhythm channel 10 ignores
+Bank Select and always addresses drum bank 120/0. GM, GM2, and XG resets
+return to the normal XG bank mapping. Reference probes: GS bank 16 PC39,
+bank 24 PC4, bank 8 PC62, and bank 1 PC80 are bit-identical to XG bank
+119/16/39, 119/24/4, 119/8/62, and 119/1/80 respectively; GS bank 5 PC82
+falls back to bank 119/0 PC82 (matching XG capital tone), and GS channel-10
+PC24 matches XG bank 120/0 PC24 regardless of CC0 0 or 127.
 Capital-tone fallback follows SGP2.OLD VST probes:
 - Drum banks 118/120/127 ignore the bank LSB and keep per-bank saved program
   slots (initial program 0). An invalid kit program falls back to the last

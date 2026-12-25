@@ -94,6 +94,7 @@ public:
 
 private:
     struct Part {
+        int channel = 0;
         // Pending bank select state (CC0/CC32). Reference SGP2 resolves the
         // active patch only on program change/reset; bank select alone does
         // not switch the sounding voice.
@@ -271,6 +272,8 @@ private:
     bool normalize_channel10_bank(int channel, int* bank_msb,
                                    int* bank_lsb) const;
     int drum_alt_group(const sgp2::Voice& voice_meta, int note) const;
+    bool drum_receives_note_off(const sgp2::Voice& voice_meta,
+                                int note) const;
     Part make_default_part(int channel) const;
     bool try_resolve_voice(int bank_msb, int bank_lsb, int program,
                            uint16_t* voice_index) const;
@@ -301,6 +304,7 @@ private:
     bool ready_ = false;
     bool allow_extended_pitch_bend_ = false;
     bool xg_channel10_melodic_bank_select_ = false;
+    bool gs_mode_ = false;
     uint32_t next_age_ = 1;
     int tick_phase_ = 0;
     // Shared LFO sampled source (sub_100323F0): a 32-bit LFSR pair whose

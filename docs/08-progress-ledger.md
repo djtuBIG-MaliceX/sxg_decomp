@@ -63,15 +63,22 @@ parity.
 
 ### SGP2 stored-loop Note Off, voice retirement, and Alt Group choke (DONE)
 
-- **Stored-loop drum Note Off:** `start_zone_voice` now sets
-  `ignore_note_off = drum_voice && one_shot` instead of all drum voices.
-  Stored-loop percussion (drum roll, whistle, looping hats; `byte6 bit 7`
-  clear) enters release on Note Off and retires after the release envelope;
-  one-shot percussion ignores Note Off and retires at sample end.
+- **Drum Note Off rule (corrected):** `start_zone_voice` sets
+  `ignore_note_off` from metadata section-8 byte `+9` (Note Off receive), not
+  from the sample's byte-6 loop/one-shot flag. Section-8 records with byte
+  `+9` clear are one-shot percussion: their preset envelope decays naturally
+  or Alt Group choke ends them, and MIDI Note Off is ignored. Records with
+  byte `+9` set (analog/standard kit notes 26/28/29/71/72, including drum
+  roll and whistles) enter release on Note Off. Open hi-hat A#2 (note 46)
+  ignores Note Off and is stopped by group-1 hi-hat choke (42/44/46) or its
+  preset envelope. This parallels the S-YXG50 engine rule where descriptor
+  bytes 14/15 both zero mark sustaining roll/whistle drums while other drum
+  presets are one-shot.
 - **Voice-slot release:** Added `active_voice_count()` and tests proving a
-  completed one-shot frees its slot and a released stored-loop drum returns
-  to zero active voices. Real SGP2.OLD probes for notes 29/71/72 (short vs
-  held) and one-shots 36/38/60 now match the reference release trajectories.
+  completed one-shot frees its slot and a released sustaining drum returns
+  to zero active voices. Real SGP2.OLD dry probes of bank 127/0 program 25
+  confirm note 46/36 ignore Note Off while notes 26/28/29/71/72 release;
+  `tests/sgp2_test.cpp` covers both section-8 flag states.
 - **Alt Group choke:** SGP2 metadata section 8 has 18 kit rows × 79 note
   entries (notes 13..91); voice header byte `+6` selects the kit row and
   record byte `+3` is the per-note Alt Group. On Note On in a nonzero group,
@@ -105,8 +112,35 @@ parity.
   oldest-voice fallback, keyed-off one-shot percussion, and stored-loop
   release tails.
 - Final verification: `ctest` 4/4 passes after the final build;
-  `sxg_engine_alloc_tests` 118 assertions / 4 cases, `sxg_sgp2_tests` 466
-  assertions / 17 cases, and `sxg_tests` 11 assertions / 1 case pass.
+  `sxg_engine_alloc_tests` 118 assertions / 4 cases, `sxg_tests`
+  11 assertions / 1 case pass.
+
+### SGP2 GS Reset bank mapping (DONE)
+
+- Root cause of silent valid GS patches (e.g. GunstarHeroes_Intro.mid
+  channel 8 Bank 5 PC82): `Sgp2Engine` treated GS Bank Select MSB as an XG
+  bank MSB, so banks 1/5/8/16/24/26 had no metadata row and committed silent
+  parts.
+- `Sgp2Engine::resolve_part_patch` now tracks a GS mode set by GS Reset:
+  melodic GS parts map CC0 (GS variation) to metadata bank 119 LSB, ignoring
+  CC32; unassigned rows use bank-119 fallback (saved LSB, then LSB 0).
+  GS rhythm channel 10 ignores Bank Select and resolves bank 120/0. GM, GM2,
+  and XG resets clear GS mode and restore XG bank mapping.
+- Reference probes: GS bank 16 PC39 == XG bank119/16/39, bank 24 PC4 ==
+  119/24/4, bank 8 PC62 == 119/8/62, bank 1 PC80 == 119/1/80 (all exact
+  waveform matches in SGP2.OLD); GS bank 5 PC82 falls back to 119/0 capital
+  tone; GS channel-10 PC24 matches bank120/0 PC24 for both CC0 0 and 127.
+- GunstarHeroes_Intro.mid channel isolation (20 s, SGP2.OLD vs native):
+  all 12 active channels now render audible audio (previously channels 6/8/
+  11/12 included silent GS banks); full-track RMS ratio 1.30, per-channel
+  ratios 1.11-1.62 matching the existing SGP2 dry gain calibration residual.
+- Added synthetic GS test covering bank 119 variation resolution, bank-119
+  fallback, and GS rhythm bank 120. `sxg_sgp2_tests` now 475 assertions /
+  18 cases.
+- **Outstanding TODO (2026-12-26):** `Sgp2Engine::control_change` currently
+  has no cases for CC72 (release time), CC73 (attack time), or CC75 (decay
+  time); patches such as Applause do not respond to CC72. Investigate against
+  SGP2.OLD and implement before closing the ledger.
 
 ## 2026-12-26 SGP2 Effect1 reverb/chorus completion
 
