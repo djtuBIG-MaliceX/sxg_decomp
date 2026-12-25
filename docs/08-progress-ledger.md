@@ -137,10 +137,34 @@ parity.
 - Added synthetic GS test covering bank 119 variation resolution, bank-119
   fallback, and GS rhythm bank 120. `sxg_sgp2_tests` now 475 assertions /
   18 cases.
-- **Outstanding TODO (2026-12-26):** `Sgp2Engine::control_change` currently
-  has no cases for CC72 (release time), CC73 (attack time), or CC75 (decay
-  time); patches such as Applause do not respond to CC72. Investigate against
-  SGP2.OLD and implement before closing the ledger.
+### SGP2 CC72/73/75 amplitude envelope controllers (DONE)
+
+- `Sgp2Engine::control_change` now handles CC72 (release time), CC73 (attack
+  time), and CC75 (decay time), with defaults 64 and reset on CC121.
+- Ported the reference SGP2.OLD controller mappings:
+  - CC73 attack index: below 64 adds `64 - cc`; above 64 clamps to the
+    0x10058D80 limit table (`sub_1000B660`). CC73 also caps the decay1 index
+    for melodic voices via `sub_1000B730`.
+  - CC75 decay index: `sub_1000B7E0` / `sub_1000B870` curve using
+    `byte_100636E0[cc] = cc - 64`, `+abs(c)/2` below 64 and
+    `- floor(c*112/128)` above 64, applied to decay2 and release2 indices.
+  - CC72 release index: `sub_1000B940` mapping (below 64 adds `64 - cc` with
+    max 110; above 64 clamps to the 0x10058E00 limit table).
+- Stored sub-block base indices in each voice and refresh active voices when
+  the controllers change, matching the reference live-update path
+  (`sub_1000B1A0`/`sub_1000B460`/`sub_100301D0`/`sub_10030230`).
+- Reference SGP2.OLD Applause (program 126) dry probes across CC72/73/75
+  values 0/32/48/64/80/96/112/127 match native relative envelopes; piano CC75
+  pre/mid probes also track. Added a deterministic SGP2 regression test;
+  `sxg_sgp2_tests` is 488 assertions / 19 cases, ctest 4/4.
+- **Outstanding TODO (2026-12-26):**
+  - GS SysEx classification: non-reset GS effect/parameter SysEx currently
+    triggers the SGP2 GS-reset path; test cases
+    `D:/My Documents/My Music/VG2midi/chiho.mid` and
+    `D:/music/MIDIs/mididi/yun_wan.mid`.
+  - Verify/fix GS playback for `D:/Downloads/MIRROR.MID`.
+  - SGP2 portamento support is absent; implement using the original SGP2
+    engine algorithm analogous to NativeEngine.
 
 ## 2026-12-26 SGP2 Effect1 reverb/chorus completion
 

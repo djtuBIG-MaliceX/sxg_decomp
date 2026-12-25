@@ -117,6 +117,9 @@ private:
         int expression = 127;
         int pan = 64;
         int bend = 8192;
+        int attack_time = 64;       // CC73
+        int decay_time = 64;        // CC75
+        int release_time = 64;      // CC72
         int bend_range_cents = 200;  // RPN 0x00/0x00, default +/-2 semitones
         int coarse_tune_semitones = 0;  // RPN 0x00/0x02 (MSB - 64)
         int fine_tune_cents = 0;        // RPN 0x00/0x01 (14-bit centered)
@@ -165,7 +168,13 @@ private:
         // SGP2 amplitude envelope (element+468..484 built from sub block).
         bool eg_available = false;
         bool eg_releasing = false;
+        bool drum_voice = false;
         int eg_state = 0;
+        int base_attack_index = 0;
+        int base_decay1_index = 1;
+        int base_decay2_index = 1;
+        int base_release_index = 1;
+        int base_release2_index = 0;
         int eg_level = 0;
         int eg_delay = 0x80000;
         int eg_attack_target = 0;
@@ -274,6 +283,12 @@ private:
     int drum_alt_group(const sgp2::Voice& voice_meta, int note) const;
     bool drum_receives_note_off(const sgp2::Voice& voice_meta,
                                 int note) const;
+    static int apply_cc73_attack_index(int base, int cc);
+    static int apply_cc73_decay1_index(int base, int cc, bool drum);
+    static int apply_cc75_index(int base, int cc, bool allow_zero);
+    static int apply_cc72_release_index(int base, int cc, bool drum);
+    void refresh_voice_amp_rates(Voice& voice) const;
+    void refresh_part_amp_rates(int channel);
     Part make_default_part(int channel) const;
     bool try_resolve_voice(int bank_msb, int bank_lsb, int program,
                            uint16_t* voice_index) const;

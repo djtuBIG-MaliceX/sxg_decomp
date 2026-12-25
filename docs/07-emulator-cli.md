@@ -212,7 +212,7 @@ per-layer stereo attenuation, drum-bank playback, 32-voice allocation with
 low-priority stealing of released/keyed-off-one-shot slots, sustain, pitch
 bend, RPN 0/0 pitch-bend range, RPN 0/1 fine tuning, RPN 0/2
 coarse tuning (with `allow_extended_pitch_bend` support), bank/program changes,
-CC7/CC10/CC11/CC74, the SGP2 Effect1 reverb/chorus chain, and GM/GS/XG reset SysEx
+CC7/CC10/CC11/CC72/CC73/CC74/CC75, the SGP2 Effect1 reverb/chorus chain, and GM/GS/XG reset SysEx
 (GM2/GS select channel-10 drum bank MSB 120; GM/XG select 127); CC94 is
 ignored. GS Reset maps the GS Bank Select MSB to metadata bank 119 LSB
 (GS variation rows) and GS rhythm channel 10 to bank 120/0; normal XG mapping

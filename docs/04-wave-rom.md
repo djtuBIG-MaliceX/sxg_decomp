@@ -556,9 +556,11 @@ pair. The native SGP2 backend (`native/sxg_sgp2_engine.*`) implements
 bank/program lookup, zone selection, PCM sample playback, 32-voice polyphony,
 the SGP2 amplitude EG (element+468..484 built from the parameter-tree sub
 block and the reference attack/decay/release rate tables in
-`native/sxg_sgp2_eg_tables.hpp`), exact setup level/pan curves, cubic sample
-interpolation, stored-region looping, byte-6 one-shot selection, sustain,
-  pitch bend, RPN 0/0 pitch-bend sensitivity (CC6/CC38), CC7/10/11/74, the
+`native/sxg_sgp2_eg_tables.hpp`), CC73 attack / CC75 decay / CC72 release
+time controllers (including live active-voice updates using the reference
+0x10058D80 and 0x10058E00 limit tables), exact setup level/pan curves, cubic
+sample interpolation, stored-region looping, byte-6 one-shot selection, sustain,
+  pitch bend, RPN 0/0 pitch-bend sensitivity (CC6/CC38), CC7/10/11/72/73/74/75, the
   reference SGP2 Effect1 reverb (algorithms 1–18) and chorus (algorithms
   1–8 and 12–20) chains, and GM/GS/XG reset SysEx; CC94 is ignored because
   SGP2 Effect3/variation is audio-inert in the reference. XG Effect1 SysEx

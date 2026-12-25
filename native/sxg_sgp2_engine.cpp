@@ -18,6 +18,18 @@ constexpr double kPi = 3.14159265358979323846;
 // Global scaling for the reference level-to-gain lookup, calibrated against
 // the SGP2 reference renderer.
 constexpr double kSgp2SetupGainScale = 4.85;
+// Reference controller time mapping tables (SGP2.OLD 0x10058D80 /
+// 0x10058E00) applied by helper sub_1000B660 / sub_1000B940.
+constexpr uint16_t kSgp2Cc73AttackLimit[64] = {
+    127, 88, 81, 76, 72, 69, 66, 63, 60, 58, 56, 53, 51, 49, 47, 45,
+    43, 42, 40, 39, 37, 36, 34, 33, 32, 31, 29, 28, 27, 26, 25, 24,
+    23, 22, 21, 20, 20, 19, 18, 17, 16, 16, 15, 14, 13, 13, 12, 11,
+    11, 10, 9, 9, 9, 9, 8, 7, 7, 6, 5, 5, 4, 4, 3, 3};
+constexpr uint16_t kSgp2Cc72ReleaseLimit[64] = {
+    127, 90, 89, 87, 85, 83, 82, 80, 79, 77, 76, 75, 74, 73, 72, 72,
+    71, 69, 67, 66, 65, 64, 63, 61, 60, 59, 57, 57, 56, 54, 53, 52,
+    51, 50, 49, 48, 48, 46, 45, 44, 43, 42, 41, 41, 40, 39, 38, 37,
+    36, 36, 35, 34, 33, 33, 32, 32, 31, 30, 29, 28, 27, 27, 26, 26};
 
 // Mirror sub_10035AA0: period index -> phase increment per 64-sample tick.
 uint32_t sgp2_lfo_phase_increment(int period, double sample_rate) {
@@ -288,6 +300,116 @@ int Sgp2Engine::drum_alt_group(const sgp2::Voice& voice_meta,
     return static_cast<int>(metadata_.drum_setup[slot].raw[3] & 0x7Fu);
 }
 
+int Sgp2Engine::apply_cc73_attack_index(int base, int cc) {
+    base = clamp_int(base, 0, 126);
+    cc = clamp_int(cc, 0, 127);
+    if (cc < 64) {
+        return std::clamp(base + (64 - cc), 0, 126);
+    }
+    if (cc > 64) {
+        return std::clamp(
+            std::min(base,
+                     static_cast<int>(kSgp2Cc73AttackLimit[cc - 64])),
+            0, 126);
+    }
+    return base;
+}
+
+int Sgp2Engine::apply_cc73_decay1_index(int base, int cc, bool drum) {
+    base = clamp_int(base, 1, 127);
+    cc = clamp_int(cc, 0, 127);
+    if (!drum && cc > 64) {
+        const int limit = ((128 - cc) / 2) + 4;
+        base = std::min(base, limit);
+    }
+    return std::clamp(base, 1, 127);
+}
+
+int Sgp2Engine::apply_cc75_index(int base, int cc, bool allow_zero) {
+    if (allow_zero && base == 0) {
+        return 0;
+    }
+    if (cc == 64) {
+        return base;
+    }
+    const int c = clamp_int(cc, 0, 127) - 64;
+    int result;
+    if (c < 0) {
+        // C++ truncation toward zero: c=-1 -> 0, c=-2 -> -1, ...
+        result = base - (c / 2);
+    } else {
+        result = base - ((c * 112) / 128);
+    }
+    return clamp_int(result, allow_zero ? 0 : 1, 127);
+}
+
+int Sgp2Engine::apply_cc72_release_index(int base, int cc, bool drum) {
+    base = clamp_int(base, 1, 127);
+    cc = clamp_int(cc, 0, 127);
+    if (drum) {
+        return base;
+    }
+    if (cc < 64) {
+        if (base > 110) {
+            return base;
+        }
+        return std::clamp(std::min(base + (64 - cc), 110), 1, 127);
+    }
+    if (cc > 64) {
+        return std::clamp(
+            std::min(base,
+                     static_cast<int>(kSgp2Cc72ReleaseLimit[cc - 64])),
+            1, 127);
+    }
+    return base;
+}
+
+void Sgp2Engine::refresh_voice_amp_rates(Voice& voice) const {
+    if (!voice.eg_available) {
+        return;
+    }
+    const int ch = clamp_channel(voice.channel);
+    const Part& p = parts_[static_cast<size_t>(ch)];
+    const int attack_index =
+        apply_cc73_attack_index(voice.base_attack_index, p.attack_time);
+    const int decay1_index = apply_cc73_decay1_index(
+        voice.base_decay1_index, p.attack_time, voice.drum_voice);
+    const int decay2_index = apply_cc75_index(
+        voice.base_decay2_index, p.decay_time, false);
+    const int release_index = apply_cc72_release_index(
+        voice.base_release_index, p.release_time, voice.drum_voice);
+    const int release2_index = apply_cc75_index(
+        voice.base_release2_index, p.decay_time, true);
+    const double rate_scale =
+        static_cast<double>(sample_rate_) / 44100.0;
+    auto scaled_rate = [&](uint32_t rate) {
+        return std::max(1, static_cast<int>(std::lround(rate * rate_scale)));
+    };
+    voice.eg_attack_rate =
+        scaled_rate(sgp2::kSgp2AttackRate[attack_index]);
+    voice.eg_decay1_rate =
+        scaled_rate(sgp2::kSgp2DecayRate[decay1_index]);
+    voice.eg_decay2_rate =
+        scaled_rate(sgp2::kSgp2DecayRate[decay2_index]);
+    voice.eg_release_rate =
+        scaled_rate(sgp2::kSgp2ReleaseRate[release_index]);
+    voice.eg_release2_rate =
+        scaled_rate(sgp2::kSgp2DecayRate[release2_index]);
+    voice.eg_decay1_index = decay1_index;
+    voice.eg_decay2_index = decay2_index;
+    voice.eg_release_high = release_index >= 96;
+    voice.eg_release_slope_flag = release_index >= 96;
+}
+
+void Sgp2Engine::refresh_part_amp_rates(int channel) {
+    const int ch = clamp_channel(channel);
+    for (auto& voice : voices_) {
+        if (voice.active && voice.channel == ch) {
+            refresh_voice_amp_rates(voice);
+        }
+    }
+}
+
 bool Sgp2Engine::drum_receives_note_off(const sgp2::Voice& voice_meta,
                                         int note) const {
     if (voice_meta.field1 == 0) {
@@ -504,6 +626,10 @@ void Sgp2Engine::reset_controllers(int channel) {
     p.reverb_send = 40;
     p.chorus_send = 0;
     p.sustain = false;
+    p.attack_time = 64;
+    p.decay_time = 64;
+    p.release_time = 64;
+    refresh_part_amp_rates(ch);
 }
 
 void Sgp2Engine::reset_controllers() {
@@ -1366,10 +1492,6 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     if (sub_off > 0 && sub_off + 11 <= metadata_.bytes.size()) {
         const uint8_t* sub = metadata_.bytes.data() + sub_off;
         const int raw_attack = sub[1];
-        const int attack_index = clamp_int(raw_attack, 0, 126);
-        const int decay1_index = clamp_int(sub[2], 1, 127);
-        const int decay2_index = clamp_int(sub[3], 1, 127);
-        const int release_index = clamp_int(sub[5], 1, 127);
         const int initial_level =
             raw_attack > 127 ? sub[8] : sub[7];
         const double rate_scale =
@@ -1379,32 +1501,23 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
         };
         voice->eg_available = true;
         voice->eg_state = (initial_level == sub[8]) ? 0 : 1;
+        voice->drum_voice = drum_voice;
+        voice->base_attack_index = clamp_int(sub[1], 0, 126);
+        voice->base_decay1_index = clamp_int(sub[2], 1, 127);
+        voice->base_decay2_index = clamp_int(sub[3], 1, 127);
+        voice->base_release_index = clamp_int(sub[5], 1, 127);
+        voice->base_release2_index = clamp_int(sub[4], 0, 127);
         voice->eg_level = initial_level << 12;
         voice->eg_delay = 0x80000;
         voice->eg_attack_target = static_cast<int>(sub[8]) << 12;
         voice->eg_decay_target = static_cast<int>(sub[9]) << 12;
         voice->eg_sustain_target = static_cast<int>(sub[10]) << 12;
-        voice->eg_attack_rate =
-            scaled_rate(sgp2::kSgp2AttackRate[attack_index]);
-        voice->eg_decay1_rate =
-            scaled_rate(sgp2::kSgp2DecayRate[decay1_index]);
-        voice->eg_decay2_rate =
-            scaled_rate(sgp2::kSgp2DecayRate[decay2_index]);
-        voice->eg_release_rate =
-            scaled_rate(sgp2::kSgp2ReleaseRate[release_index]);
-        voice->eg_release2_rate = scaled_rate(
-            sgp2::kSgp2DecayRate[clamp_int(sub[4], 0, 127)]);
         voice->eg_special_rate = scaled_rate(12288u);
         voice->eg_special_state = sub[4] == 0 ? 7 : 6;
-        voice->eg_decay1_index = decay1_index;
-        voice->eg_decay2_index = decay2_index;
-        // sub_10030600/sub_10030740 flags: attack-rate setup always arms the
-        // linear gain slope correction; release indexes >= 96 use state 9.
         voice->eg_attack_slope_flag = true;
-        voice->eg_release_high = release_index >= 96;
-        voice->eg_release_slope_flag = release_index >= 96;
         voice->eg_attack_slope = 0.0;
         voice->eg_attack_intercept = 1.0;
+        refresh_voice_amp_rates(*voice);
         voice->eg_gain_prev = level_to_gain(voice->eg_level);
         voice->eg_gain_curr = voice->eg_gain_prev;
     }
@@ -2059,6 +2172,18 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
             break;
         case 74:
             p.filter_cutoff = v;
+            break;
+        case 72:
+            p.release_time = v;
+            refresh_part_amp_rates(ch);
+            break;
+        case 73:
+            p.attack_time = v;
+            refresh_part_amp_rates(ch);
+            break;
+        case 75:
+            p.decay_time = v;
+            refresh_part_amp_rates(ch);
             break;
         case 91:
             p.reverb_send = v;

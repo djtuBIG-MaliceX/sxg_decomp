@@ -498,6 +498,112 @@ TEST_CASE("SGP2 channel 10 keeps its drum bank by default") {
     REQUIRE_FALSE(melodic_engine.note_on(9, 58, 100));
 }
 
+TEST_CASE("SGP2 CC72/73/75 control amplitude envelope time rates") {
+    auto base_bytes = make_metadata();
+    auto le32_at = [&](size_t off) {
+        return static_cast<uint32_t>(base_bytes[off]) |
+               (static_cast<uint32_t>(base_bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(base_bytes[off + 2]) << 16) |
+               (static_cast<uint32_t>(base_bytes[off + 3]) << 24);
+    };
+    const size_t sample_off = le32_at(0x18 + 6 * 4);
+    const size_t sec8 = le32_at(0x18 + 8 * 4);
+    base_bytes.resize(sec8 + 18u * 79u * 24u, 0);
+    base_bytes[sample_off + 6] = 0x00;  // stored loop so the voice sustains
+    const auto base_meta = sxg::sgp2::Metadata::parse(base_bytes);
+    const size_t sub_off = base_meta.param_sub_block(0);
+    REQUIRE(sub_off != 0);
+    REQUIRE(sub_off + 11 <= base_bytes.size());
+
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(12000);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    auto make_engine = [&](int attack_rate, int decay_rate,
+                           int release_rate, int decay_target,
+                           int sustain_level, int attack_time,
+                           int decay_time, int release_time) {
+        auto bytes = base_bytes;
+        bytes[sub_off + 1] = static_cast<uint8_t>(attack_rate);
+        bytes[sub_off + 2] = static_cast<uint8_t>(decay_rate);
+        bytes[sub_off + 3] = static_cast<uint8_t>(decay_rate);
+        bytes[sub_off + 5] = static_cast<uint8_t>(release_rate);
+        bytes[sub_off + 7] = 255;  // start silent before attack
+        bytes[sub_off + 8] = 0;    // full scale attack target
+        bytes[sub_off + 9] = static_cast<uint8_t>(decay_target);
+        bytes[sub_off + 10] = static_cast<uint8_t>(sustain_level);
+        const auto meta = sxg::sgp2::Metadata::parse(bytes);
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave, 44100, 32);
+        engine.control_change(0, 91, 0);
+        engine.control_change(0, 93, 0);
+        engine.control_change(0, 73, attack_time);
+        engine.control_change(0, 75, decay_time);
+        engine.control_change(0, 72, release_time);
+        return engine;
+    };
+    auto render_rms = [&](sxg::Sgp2Engine& engine, int frames,
+                          bool note_off_first) {
+        if (note_off_first) {
+            engine.note_off(0, 60);
+        }
+        std::vector<int16_t> pcm(static_cast<size_t>(frames) * 2, 0);
+        engine.render_block(frames, pcm.data());
+        double sum = 0.0;
+        for (int16_t v : pcm) {
+            sum += static_cast<double>(v) * v;
+        }
+        return std::sqrt(sum / static_cast<double>(pcm.size()));
+    };
+
+    // CC73=0 produces a fast attack; CC73=127 caps attack rate at 3
+    // (kSgp2Cc73AttackLimit[63]) for a much slower rise.
+    sxg::Sgp2Engine fast_attack =
+        make_engine(50, 60, 60, 0, 0, 0, 64, 64);
+    sxg::Sgp2Engine slow_attack =
+        make_engine(50, 60, 60, 0, 0, 127, 64, 64);
+    REQUIRE(fast_attack.note_on(0, 60, 100));
+    REQUIRE(slow_attack.note_on(0, 60, 100));
+    REQUIRE(render_rms(fast_attack, 256, false) >
+            render_rms(slow_attack, 256, false));
+
+    // CC75=0 shortens the decay (higher rate index) while CC75=127 extends
+    // it; compare energy during the decay stage.
+    sxg::Sgp2Engine fast_decay =
+        make_engine(126, 127, 60, 0, 160, 0, 0, 64);
+    sxg::Sgp2Engine slow_decay =
+        make_engine(126, 127, 60, 0, 160, 0, 127, 64);
+    REQUIRE(fast_decay.note_on(0, 60, 100));
+    REQUIRE(slow_decay.note_on(0, 60, 100));
+    render_rms(fast_decay, 1024, false);
+    render_rms(slow_decay, 1024, false);
+    REQUIRE(render_rms(slow_decay, 512, false) >
+            render_rms(fast_decay, 512, false));
+
+    // CC72=0 has a fast release (index 110 here); CC72=127 maps the release
+    // toward the low index 26 limit, keeping a longer tail after Note Off.
+    sxg::Sgp2Engine fast_release =
+        make_engine(126, 127, 60, 0, 0, 0, 64, 0);
+    sxg::Sgp2Engine slow_release =
+        make_engine(126, 127, 60, 0, 0, 0, 64, 127);
+    REQUIRE(fast_release.note_on(0, 60, 100));
+    REQUIRE(slow_release.note_on(0, 60, 100));
+    render_rms(fast_release, 256, false);
+    render_rms(slow_release, 256, false);
+    REQUIRE(render_rms(slow_release, 1024, true) >
+            render_rms(fast_release, 1024, true));
+
+    // Mid-note CC72 changes refresh the active voice's release rate too.
+    sxg::Sgp2Engine live_release =
+        make_engine(126, 127, 60, 0, 0, 0, 64, 64);
+    REQUIRE(live_release.note_on(0, 60, 100));
+    render_rms(live_release, 256, false);
+    live_release.control_change(0, 72, 127);
+    REQUIRE(render_rms(live_release, 1024, true) > 0.0);
+}
+
 TEST_CASE("SGP2 GS reset maps Bank Select to bank 119 and drums to 120") {
     auto bytes = make_fallback_metadata();
     auto le32_at = [&](size_t off) {
