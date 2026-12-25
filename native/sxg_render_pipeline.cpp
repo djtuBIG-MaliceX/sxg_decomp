@@ -1,4 +1,5 @@
 #include "sxg_render_pipeline.hpp"
+#include "sxg_effect_mode2.hpp"
 
 #include <array>
 #include <cstring>
@@ -69,7 +70,33 @@ int render_voice_to_ring(NativeVoiceSlot& voice, const VoiceRenderEnv& env,
 }
 
 void process_effect_ring(float* ring, int frames, const EffectConfig& effects,
-                         dsp::EffectState& state) {
+                         dsp::EffectState& state,
+                         mode2::Mode2ChainState* mode2_state) {
+    if (mode2_state != nullptr && frames > 0 && (frames % 12) == 0 &&
+        frames <= 1024 && (effects.disable_mask & 1u) == 0) {
+        mode2_state->coeff.disable_mask = effects.disable_mask;
+        auto slice_silent = [&](const float* slice) {
+            const int count = frames * 2;
+            for (int i = 0; i < count; ++i) {
+                if (slice[i] != 0.0f) return false;
+            }
+            return true;
+        };
+        const bool chorus_signal =
+            (effects.disable_mask & 2u) == 0 &&
+            !slice_silent(ring + 4096);
+        const bool variation_signal =
+            (effects.disable_mask & 4u) == 0 &&
+            !slice_silent(ring + 6144);
+        // The ported mode-2 module covers the exact fixed-point reverb kernel
+        // and chain scalars/mixing. Mode-2 chorus and variation kernels are
+        // still separate ports, so use the mode-1 path when those slices
+        // actually carry signal.
+        if (!chorus_signal && !variation_signal) {
+            mode2_state->process_float_ring(ring, frames);
+            return;
+        }
+    }
     dsp::ScopedTruncateRounding fp_guard;
     dsp::scale_dry_slice0(ring, frames, effects.dry_l, effects.dry_r);
     if ((effects.disable_mask & 1u) == 0) {
@@ -108,12 +135,13 @@ void process_effect_ring(float* ring, int frames, const EffectConfig& effects,
 
 bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
                       const VoiceRenderEnv& voice_env, int frames,
-                      float* ring,                       float ring_states[4][2],
-                     float out_state[2], float* temp,
-                     int16_t* pcm_out, int mix_ratio, int output_ratio,
-                     int master_l, int master_r,
+                      float* ring, float ring_states[4][2],
+                      float out_state[2], float* temp,
+                      int16_t* pcm_out, int mix_ratio, int output_ratio,
+                      int master_l, int master_r,
                       const EffectConfig* effects,
-                      dsp::EffectState* effect_state) {
+                      dsp::EffectState* effect_state,
+                      mode2::Mode2ChainState* mode2_state) {
     std::memset(ring, 0, 4 * 2048 * sizeof(float));
     VoiceRenderEnv env = voice_env;
     env.output = ring;
@@ -151,7 +179,8 @@ bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
     if (effects != nullptr) {
         dsp::EffectState local_state;
         process_effect_ring(ring, internal_frames, *effects,
-                            effect_state != nullptr ? *effect_state : local_state);
+                            effect_state != nullptr ? *effect_state : local_state,
+                            mode2_state);
     }
     if (pcm_out != nullptr) {
         std::memset(pcm_out, 0,
@@ -168,7 +197,8 @@ bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_e
                          const EffectConfig* effects,
                          dsp::EffectState* effect_state,
                          RenderEventCallback callback,
-                         void* callback_context) {
+                         void* callback_context,
+                         mode2::Mode2ChainState* mode2_state) {
     if (voice_env.fast_midi) {
         // Fast MIDI keeps the 512-frame effects/output block and its latch
         // cadence, but renders active voices in 4-internal-frame segments so
@@ -247,7 +277,8 @@ bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_e
                 dsp::EffectState local_state;
                 process_effect_ring(ring, total_internal, *effects,
                                     effect_state != nullptr ? *effect_state
-                                                            : local_state);
+                                                            : local_state,
+                                    mode2_state);
             }
             if (pcm_out != nullptr) {
                 std::memset(pcm_out, 0,
@@ -263,7 +294,7 @@ bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_e
         return render_engine_block(engine, legacy_env, frames, ring, ring_states,
                                    out_state, temp, pcm_out, mix_ratio,
                                    output_ratio, master_l, master_r, effects,
-                                   effect_state);
+                                   effect_state, nullptr, nullptr, mode2_state);
     }
     std::array<NativeVoiceSlot, 512> slots{};
     std::array<int, 512> indices{};
@@ -290,7 +321,8 @@ bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_e
     }
     const bool result = render_pcm_block(
         slots.data(), count, voice_env, frames, ring, ring_states, out_state,
-        temp, pcm_out, mix_ratio, output_ratio, master_l, master_r, effects, effect_state);
+        temp, pcm_out, mix_ratio, output_ratio, master_l, master_r, effects,
+        effect_state, mode2_state);
     for (size_t i = 0; i < count; ++i) {
         engine.pending_frames[static_cast<size_t>(indices[i])] =
             slots[i].pending_start;

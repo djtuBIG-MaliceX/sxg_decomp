@@ -1706,6 +1706,7 @@ void kernel_simple_amp(float* ring, int frames, void* ctx) {
 void NativeEngine::reset_effect_dsp() {
     applied_reverb_type_ = -1;
     applied_chorus_type_ = -1;
+    mode2_reset_pending_ = true;
     init_default_reverb_state(reverb_);
     if (!reverb_buffer_.empty()) reverb_.buffer = reverb_buffer_.data();
     chorus_21e4c_ = Effect21e4cState{};
@@ -2146,6 +2147,9 @@ void NativeEngine::update_effect_config() {
     const int effect_rate_code = effect_rate_code_for_internal(params_.rate_hz);
     if (!effect_driver_initialized_ || effect_driver_rate_code_ != effect_rate_code) {
         effect_driver_.reset(effect_rate_code);
+        effect_driver_.start_mode2_smoothing_words();
+        mode2_smooth_frames_until_tick_ = 0;
+        mode2_smooth_schedule_index_ = 0;
         effect_driver_initialized_ = true;
         effect_driver_rate_code_ = effect_rate_code;
         // EffectDriver::reset already arms the driver's default effect types
@@ -2536,6 +2540,50 @@ void NativeEngine::update_effect_config() {
         }
         effects_.disable_mask = mask2;
     }
+    rebuild_mode2_coefficients();
+}
+
+void NativeEngine::rebuild_mode2_coefficients() {
+    if (!effect_driver_initialized_) {
+        mode2_ready_ = false;
+        return;
+    }
+    EffectDriver driver = effect_driver_;
+    mode2::Mode2Coefficients coeff;
+    if (!mode2::seed_from_driver(coeff, driver)) {
+        mode2_ready_ = false;
+        return;
+    }
+    coeff.disable_mask = effects_.disable_mask;
+    const bool reset_state =
+        !mode2_ready_ || mode2_reset_pending_ ||
+        mode2_chain_.coeff.reverb_type != coeff.reverb_type ||
+        mode2_chain_.coeff.sample_rate_code != coeff.sample_rate_code;
+    mode2_chain_.coeff = coeff;
+    mode2_chain_.reverb.coeff = coeff;
+    if (reset_state) {
+        mode2_chain_.reset_state();
+    }
+    mode2_ready_ = true;
+    mode2_reset_pending_ = false;
+}
+
+void NativeEngine::advance_mode2_smoothing(int frames) {
+    if (!mode2_ready_) {
+        mode2_smooth_frames_until_tick_ = 0;
+        return;
+    }
+    bool changed = false;
+    if (mode2_smooth_frames_until_tick_ <= 0) {
+        do {
+            if (effect_driver_.step_mode2_smoothing_words()) changed = true;
+            mode2_smooth_frames_until_tick_ +=
+                eg_tick_schedule_[mode2_smooth_schedule_index_ & 15];
+            ++mode2_smooth_schedule_index_;
+        } while (mode2_smooth_frames_until_tick_ <= 0);
+        if (changed) rebuild_mode2_coefficients();
+    }
+    mode2_smooth_frames_until_tick_ -= frames;
 }
 
 void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, size_t len) {
@@ -2569,6 +2617,7 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
                 break;
             case 0x7D: // Drum Setup Reset
                 drum_setup_.fill(DrumSetupOverride{});
+                drum_setup_shared_.fill(DrumSetupOverride{});
                 break;
             case 0x7E: // XG System On
                 if ((data[0] & 0x7Fu) == 0) {
@@ -3637,6 +3686,7 @@ void NativeEngine::reset_all_parts() {
         resolve_active_patch(ch);
     }
     drum_setup_.fill(DrumSetupOverride{});
+    drum_setup_shared_.fill(DrumSetupOverride{});
     for (auto& map : gs_drum_setup_) {
         map.fill(DrumSetupOverride{});
     }
@@ -4050,10 +4100,19 @@ void NativeEngine::refresh_voice_sends(int channel) {
             cho = static_cast<uint8_t>((static_cast<int>(part.chorus_send) * cho_scale) >> 7);
             var = static_cast<uint8_t>((static_cast<int>(part.variation_send) * var_scale) >> 7);
         }
+        const bool variation_inserted =
+            xg_effects_[2].connection == 0 &&
+            xg_effects_[2].part != 127 &&
+            static_cast<int>(xg_effects_[2].part) == channel;
         if (xg_effects_[2].connection == 0) {
-            var = (xg_effects_[2].part == 127 ||
-                   static_cast<int>(xg_effects_[2].part) != channel) ? 0 : 127;
+            var = variation_inserted ? 127 : 0;
         }
+        // Insertion wiring (Variation Connection 0, selected Variation Part)
+        // replaces the part's direct dry path with the variation slot; the
+        // variation kernel owns the dry/wet balance. Original/VST probe:
+        // variation type 0 on an inserted part is silent instead of dry.
+        put_u32(*voice, 108,
+                static_cast<uint32_t>(variation_inserted ? 2040u : 0u));
         put_u32(*voice, 104, static_cast<uint32_t>(kSendLevel[rev & 0x7F]) * 8u);
         const uint32_t cho_index = voice_is_drum_[static_cast<size_t>(i)] != 0
             ? static_cast<uint32_t>(cho & 0x7F)
@@ -4071,6 +4130,9 @@ const NativeEngine::DrumSetupOverride* NativeEngine::drum_setup_for(int channel,
         if (mode == 2) return &gs_drum_setup_[1][static_cast<size_t>(note)];
         return nullptr;
     }
+    if (voice_mode_ == 1 && channel != 9) {
+        return &drum_setup_shared_[static_cast<size_t>(note)];
+    }
     return &drum_setup_[static_cast<size_t>(note)];
 }
 
@@ -4078,13 +4140,13 @@ void NativeEngine::apply_rpn_nrpn(int channel) {
     // Part-level RPN/NRPN values are applied by PartState. Drum Setup NRPNs
     // use MSB 0x14..0x1F with LSB = drum note number.
     PartState& p = parts_[static_cast<size_t>(channel)];
-    if (channel == 9 && p.nrpn_msb >= 0x14 && p.nrpn_msb <= 0x1F &&
-        p.nrpn_lsb >= 0) {
+    if (p.nrpn_msb >= 0x14 && p.nrpn_msb <= 0x1F && p.nrpn_lsb >= 0) {
         const int note = p.nrpn_lsb & 0x7F;
         const uint8_t value =
             static_cast<uint8_t>((p.data_entry >> 7) & 0x7Fu);
         DrumSetupOverride& d =
-            drum_setup_[static_cast<size_t>(note)];
+            (channel == 9 ? drum_setup_ : drum_setup_shared_)
+                [static_cast<size_t>(note)];
         switch (p.nrpn_msb) {
             case 0x14: d.cutoff = value; d.mask |= 1u << 0; break;
             case 0x15: d.resonance = value; d.mask |= 1u << 1; break;
@@ -4427,6 +4489,7 @@ void NativeEngine::program_change_part(int channel, int program) {
     resolve_active_patch(channel);
     if (p.part_mode != 0 && voice_mode_ != 0) {
         drum_setup_.fill(DrumSetupOverride{});
+        drum_setup_shared_.fill(DrumSetupOverride{});
     }
 }
 
@@ -4576,9 +4639,16 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
     // XG bank MSB 127 selects the XG drum table; banks 120 and 126 select
     // the GM2/GS and SFX drum tables respectively (sub_3AF5F cases 'x'/'~').
     // GS keeps the part-mode drum-channel selection.
+    // XG Part Mode: 0=Normal, nonzero=Drum/Drums1/Drums2. Any nonzero
+    // part mode selects the drum path even on non-default channels (Arizu
+    // channel7/8 probe: original/VST play drums with part_mode 2/4 and
+    // bank 0). Preserve the channel-10 opt-in that allows melodic bank
+    // selection on part index 9 when enabled.
     const bool is_drum = voice_mode_ == 1
-        ? (active_msb == 0x7F || active_msb == 0x78 ||
-           active_msb == 0x7E)
+        ? ((active_msb == 0x7F || active_msb == 0x78 ||
+            active_msb == 0x7E) ||
+           (part.part_mode != 0 &&
+            !(channel == 9 && xg_channel10_melodic_bank_select_)))
         : (part.part_mode != 0);
     SampleRecord drum_record{};
     int drum_pitch_cents = 0;
@@ -5119,14 +5189,17 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         }
         // Variation connection 0 is insertion: only the selected part is
         // routed through slice3 (and CC94 has no effect in that mode).
+        const bool variation_inserted =
+            xg_effects_[2].connection == 0 &&
+            xg_effects_[2].part != 127 &&
+            static_cast<int>(xg_effects_[2].part) == channel;
         if (xg_effects_[2].connection == 0) {
-            if (xg_effects_[2].part == 127 ||
-                static_cast<int>(xg_effects_[2].part) != channel) {
-                var_send = 0;
-            } else {
-                var_send = 127;
-            }
+            var_send = variation_inserted ? 127 : 0;
         }
+        // The inserted part's dry path moves into the variation slot; the
+        // variation kernel performs the dry/wet mix (type 0 is silent).
+        put_u32(*voice, 108,
+                static_cast<uint32_t>(variation_inserted ? 2040u : 0u));
         put_u32(*voice, 104, static_cast<uint32_t>(kSendLevel[rev_send & 0x7Fu]) * 8u);
         // sub_36F41: chorus and variation sends add the pan-dependent
         // compensation byte_4F498[element_pan]; the reverb send does not.
@@ -5491,6 +5564,7 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
         }
     }
     render_frame_ += static_cast<uint64_t>(frames);
+    advance_mode2_smoothing(frames);
     const float block_seconds = output_rate_hz_ > 0
         ? static_cast<float>(frames) / static_cast<float>(output_rate_hz_) : 0.0f;
     // Combine MW / Bend / CAT / AC1 / AC2 variation control depths with the
@@ -5663,7 +5737,8 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
     const bool silent = render_engine_block(
         params_, block_env, frames, ring_.data(), ring_states_,
         out_state_, temp_.data(), pcm, mix_ratio, output_ratio, ml, mr,
-        &effects_, &effect_state_, callback, callback_context);
+        &effects_, &effect_state_, callback, callback_context,
+        mode2_ready_ ? &mode2_chain_ : nullptr);
     for (int i = 0; i < 512; ++i) {
         if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
              (1u << (i & 31))) == 0) continue;

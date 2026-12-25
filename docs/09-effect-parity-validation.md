@@ -83,9 +83,11 @@ native engine:
 Known remaining model limits:
 
 - The original driver's startup coefficient smoothing ramp (about 0.6–1.0 s
-  before effect sends/returns reach their steady-state targets) is not
-  modelled; the native engine jumps directly to steady state. This mainly
-  affects short effect probes and the first second of songs.
+  before effect sends/returns reach their steady-state targets) is now
+  modelled for the mode-2 fixed-point reverb path: ids 2/4/5/7/17 start at
+  `0x3FC` in `word_CEB58` and step four units toward the `word_CB910` target
+  per 432/448-frame drain. The mode-1 x87/float effect path still jumps
+  directly to steady state.
 - Some variation types outside the target/AWM corpus still use stub builders
   (`sxg_effect_driver.cpp` marks them as unimplemented); their kernels are
   not yet parity-validated.
@@ -182,3 +184,91 @@ Summary (median / mean across 33 files):
 - `ELECTRIC` is the clearest remaining envelope mismatch shared by both native
   and original versus VST (native/VST 0.747, original/VST 0.781); it should be
   the first targeted file when revisiting voice/effect envelope timing.
+
+## 2026-12-25 follow-up: MIDI routing, mode-2 reverb, and channel isolation
+
+### Drum Setup NRPN table separation (DONE)
+
+- The driver keeps two drum-setup override tables: MIDI channel 10 (part
+  index 9) owns the default table, while every other XG channel shares one
+  common table. `NativeEngine` now stores `drum_setup_shared_` and
+  `drum_setup_for(channel, note)` selects it for non-9 XG channels.
+- Verified matrix against original/VST: NRPN status `B0/B8/B1/B10` all share
+  one table; `B9` is isolated; XG SysEx Drum Setup `30/31 rr xx` targets only
+  the default channel-9 table. NRPN pitch 30/60/59 shifts F-Zero drums
+  correctly. `tests/engine_alloc_tests.cpp` covers channel separation.
+- `D:/Downloads/fzero-drumtest.mid` (20 s): native RMS `6045` vs original
+  `6068` / VST `6510`; dry spectral cosine `0.971` vs original/VST. Wet-only
+  spectrum remains `0.878` (residual drum-voice/filter timbre; see below).
+
+### XG Part Mode drums on non-default channels (DONE)
+
+- XG multipart `08 08 07 xx` Part Mode values `1..5` now select drum voices
+  on non-9 channels as well; channel 10 still honors the existing
+  `xg_channel10_melodic_bank_select_` opt-in.
+- Isolated Arizu channels 7/8 improved from native/VST RMS/spec
+  `0.766/0.762` and `0.543/0.676` to `1.014/0.977` and `0.923/0.999`.
+
+### Variation insertion dry-path mute (DONE)
+
+- With Variation Connection 0 and a selected Variation Part, the driver
+  removes that part's dry signal from the direct path and routes it only
+  through the variation slot (`voice +108 = 2040`). Type 0 insertion is
+  silent; System/Insertion probes and VST agree.
+- `527.mid` 30 s native/original/VST RMS `1292/1246/1272`; spectral cosine
+  native/original `0.945`, native/VST `0.993` (was `1.56x` RMS with
+  dry+variation doubled before this fix). Arizu 30 s native/original/VST RMS
+  `3121/3220/3517`, spectral cosine native/original `0.987`, native/VST
+  `0.998`.
+
+### Mode-2 (MMX) fixed-point reverb kernel port (DONE for reverb)
+
+- Added `native/sxg_effect_mode2.{hpp,cpp}`: scalar MMX emulation,
+  `sub_21153` chain wrappers (`2F3B1/2F40D/2F469/2F4C5/2F78A/2F60A/2F521`),
+  `sub_2B104` reverb kernel, coefficient pipeline
+  (`21655/21221/21279/27A80/25A0F/25BCC/26136`), and the mode-2 staging/ring
+  layout. The kernel and chain scalars matched Unicorn bit-for-bit on
+  synthetic staging/ring dumps.
+- Integration fixes found during real-driver differential testing:
+  - `sub_17D9B` invokes `sub_21153` in 12-frame chunks, and the
+    `dword_57330` reverb gate stays asserted across silent chunks without
+    advancing the reverb cursor. `Mode2ChainState::process_float_ring` now
+    processes 12-frame chunks with the driver's gate behavior.
+  - `word_CEB58` for ids 2/4/5/7/17 starts at `0x3FC` after reset and steps
+    four units per 432/448-frame drain toward the `word_CB910` target
+    (`0x264/0x380/0x264/0x380/0x300`). `EffectDriver` now models this fade;
+    native time-window wet RMS (0.25 s windows) tracks original/VST:
+    `111/390/644/668/576/470` vs original `117/402/660/684/590/480` and VST
+    `121/410/651/652/558/446`.
+  - The mode-2 dry slice applies the driver's sign inversion
+    (`CC378 * CC3B0` -> `-1` scale). The mode-2 path is used for reverb-only
+    blocks (chorus/variation slices silent); chorus/variation-bearing blocks
+    remain on the mode-1 path until mode-2 chorus/variation kernels are
+    ported.
+- Default Hall 1 wet-only probe (`rev_piano/s59 - s0`): native/original
+  spectral cosine `0.9996`, RMS `111` vs `117` (VST `121`, cosine `0.96`).
+  The mode-2 reverb kernel and fade curves replace the previous static
+  mode-1 approximation for default reverb.
+- `tests/effect_test.cpp` covers the startup word fade and silent-chunk gate.
+
+### Channel-isolated parity scans and remaining residuals
+
+- F-Zero all 12 active channels and ChildrenDreamRemix all 16 channels were
+  rendered isolated with native/VST/original (fresh scan in
+  `.work/channel_parity/*_results.json`). Most spectral cosines are
+  `0.97–0.999`. F-Zero channel 6 shows an original mode-2 vs VST mode-1 voice
+  filter discrepancy (`orig/VST` RMS ~`2.1`); native tracks VST. Residual
+  native/VST RMS deltas remain on F-Zero ch1/ch2/ch5/ch11 (`0.87–0.91`,
+  spectral `0.975–0.986`) and ch10 (`1.05`, `0.975`). F-Zero ch2 spectral
+  parity improved to `0.984` after the Part Mode/NRPN fixes.
+- ChildrenDreamRemix: dry channels match VST (`0.94–0.99` RMS); full-mix
+  deficits remain on Chorus/Variation channels (ch14 full `0.65x` vs dry
+  `0.98x`, ch4 full `0.85x` vs dry `0.98x`, ch11 RMS `0.96`, ch12 `1.13`).
+  Ch2 has a spectral residual (`0.854`), ch3 `0.945`; ch11 improved in RMS
+  from `0.84` to `0.96` after variation/part fixes. These require porting the
+  mode-2 chorus and variation fixed-point kernels; current native mode-2 path
+  deliberately falls back to mode-1 when those sends carry signal.
+- Remaining documented residuals: mode-2 chorus/variation kernels
+  (`sub_2BC98`, `sub_2E650`, etc.), mode-2 voice filter divergence (F-Zero
+  ch6 and low-CC74 harmonica), and secondary effect coefficient bookkeeping
+  (`CC4E8+`).

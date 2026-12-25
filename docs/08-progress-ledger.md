@@ -155,6 +155,34 @@ parity.
   not required: the original driver retains raw 4B bulk payloads rather than
   converting them to live voices.
 
+### Follow-up parity fixes and mode-2 reverb port (2026-12-25)
+
+- **Drum Setup NRPN tables / part mode / variation insertion (DONE):**
+  channel-9 (part index 9) owns the default drum setup table while all other
+  XG channels share `drum_setup_shared_`; XG Part Mode `1..5` selects drums on
+  non-default channels; Variation Connection 0 + selected part mutes that
+  part's direct dry path and routes only through variation. `527.mid` 30 s
+  native/original/VST RMS `1292/1246/1272` (spectral cosine n/o `0.945`,
+  n/v `0.993`), Arizu 30 s `3121/3220/3517` (n/o `0.987`, n/v `0.998`).
+  `fzero-drumtest` 20 s RMS `6045/6068/6510` (dry spec `0.971`).
+- **Mode-2 fixed-point reverb chain (DONE for reverb):** added
+  `native/sxg_effect_mode2.{hpp,cpp}` with scalar MMX arithmetic, `sub_21153`
+  wrappers, `sub_2B104` reverb kernel, coefficient seeding, 12-frame chunk
+  processing, and driver `dword_57330` silence gating. `EffectDriver` now
+  models the startup fade of `word_CEB58` ids 2/4/5/7/17 from `0x3FC` toward
+  `word_CB910` by 4 per 432/448-frame drain. Default Hall 1 wet-only probe:
+  native/original spectral cosine `0.9996`, RMS `111` vs `117` (VST `121`);
+  sustained-note 0.25 s wet windows track original/VST closely. Mode-2 path
+  is selected for reverb-only blocks; chorus/variation-bearing blocks stay on
+  the mode-1 path until the mode-2 chorus/variation kernels are ported.
+- **Tests/verification:** `sxg_effect_tests` now covers the startup word fade
+  and silent-chunk gate; `sxg_engine_alloc_tests` covers shared/default NRPN
+  drum tables. Full `ctest` 4/4 passes after the final build.
+- **Documented residuals:** mode-2 chorus/variation kernels, mode-2 voice
+  filter divergence (F-Zero ch6, low-CC74 harmonica), ChildrenDream full-mix
+  chorus/variation channel deficits, and secondary effect bookkeeping; details
+  and channel-isolated evidence are in `docs/09-effect-parity-validation.md`.
+
 ## S-YXG2006LE / SGP2 support update (2026-12-24)
 
 - **SGP2 metadata parser (DONE):** `native/sxg_sgp2.*` parses `UTG VPRM`

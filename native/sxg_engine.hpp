@@ -8,6 +8,7 @@
 #include "sxg_variation.hpp"
 #include "sxg_effect_kernels.hpp"
 #include "sxg_effect_driver.hpp"
+#include "sxg_effect_mode2.hpp"
 #include "sxg_tables.hpp"
 #include "sxg_voice.hpp"
 #include "sxg_voice_param.hpp"
@@ -171,6 +172,10 @@ public:
     const DrumSetupOverride& drum_setup(int note) const {
         return drum_setup_[static_cast<size_t>(note < 0 ? 0 : (note > 127 ? 127 : note))];
     }
+    const DrumSetupOverride& drum_setup_shared(int note) const {
+        return drum_setup_shared_[static_cast<size_t>(
+            note < 0 ? 0 : (note > 127 ? 127 : note))];
+    }
 
     bool render_block(int frames, int16_t* pcm, int ratio = 4,
                       int master_l = 4080, int master_r = 4080,
@@ -231,6 +236,11 @@ private:
     const Metadata* metadata_ = nullptr;
     std::array<PartState, 16> parts_{};
     std::array<DrumSetupOverride, 128> drum_setup_{};
+    // MIDI channel 10 (part index 9) is the default XG drum part and has its
+    // own drum setup table. Drum-bank patches on all other channels share the
+    // second table (original/VST NRPN probe matrix: ch0/8/10/... share one
+    // table; ch9 is isolated).
+    std::array<DrumSetupOverride, 128> drum_setup_shared_{};
     // GS drum setup maps 1 and 2 (addresses 41 01..08 and 41 11..18).
     std::array<std::array<DrumSetupOverride, 128>, 2> gs_drum_setup_{};
     std::array<int16_t, 512> voice_note_{};
@@ -302,6 +312,11 @@ private:
     int applied_chorus_driver_type_ = -1;
     int applied_var_driver_family_ = -1;
     int applied_var_driver_index_ = -1;
+    mode2::Mode2ChainState mode2_chain_;
+    bool mode2_ready_ = false;
+    bool mode2_reset_pending_ = false;
+    int mode2_smooth_frames_until_tick_ = 0;
+    uint32_t mode2_smooth_schedule_index_ = 0;
     bool allow_extended_pitch_bend_ = false;
     bool fast_midi_mode_ = false;
 
@@ -334,6 +349,8 @@ private:
     void apply_xg_parameter(uint32_t address, const uint8_t* data, size_t len);
     void apply_gs_parameter(uint32_t address, const uint8_t* data, size_t len);
     void update_effect_config();
+    void rebuild_mode2_coefficients();
+    void advance_mode2_smoothing(int frames);
     void refresh_voice_filter(int channel);
     void refresh_voice_envelope(int channel);
     void refresh_voice_gain(int channel);

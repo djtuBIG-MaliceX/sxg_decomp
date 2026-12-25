@@ -51,6 +51,12 @@ public:
     int32_t read_i32(uint32_t addr) const;
     uint16_t get_param(int which, int index) const;
     uint16_t get_applied_word(int id) const;
+    uint16_t get_target_word(int id) const;
+    // Mode-2 fixed-point effect coefficients use the driver's startup fade:
+    // word_CEB58 begins at 0x3FC for ids 2/4/5/7/17 and advances four units
+    // per command-17 drain toward the template target (word_CB910).
+    void start_mode2_smoothing_words();
+    bool step_mode2_smoothing_words();
 
 private:
     std::array<uint8_t, kMemSize> mem_{};

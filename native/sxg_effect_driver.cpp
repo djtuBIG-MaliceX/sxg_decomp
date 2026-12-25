@@ -177,6 +177,44 @@ uint16_t EffectDriver::get_applied_word(int id) const {
     if (id < 0 || id >= 256) return 0;
     return r16(0xCEB58u + 2u * static_cast<uint32_t>(id));
 }
+uint16_t EffectDriver::get_target_word(int id) const {
+    if (id < 0 || id >= 256) return 0;
+    return r16(0xCB910u + 2u * static_cast<uint32_t>(id));
+}
+void EffectDriver::start_mode2_smoothing_words() {
+    struct StartupWord {
+        uint16_t id;
+        uint16_t pre_drain;
+    };
+    static constexpr StartupWord kStartupWords[] = {
+        {2, 0x264}, {4, 0x380}, {5, 0x264}, {7, 0x380}, {17, 0x300},
+    };
+    for (const StartupWord& entry : kStartupWords) {
+        const uint16_t current = get_applied_word(entry.id);
+        if (current == 0 || current == entry.pre_drain) {
+            w16(0xCEB58u + 2u * static_cast<uint32_t>(entry.id), 0x3FC);
+        }
+    }
+}
+bool EffectDriver::step_mode2_smoothing_words() {
+    bool changed = false;
+    for (uint16_t id = 0; id < 256; ++id) {
+        const uint16_t target = get_target_word(id);
+        const uint16_t applied = get_applied_word(id);
+        if (applied == target) continue;
+        uint16_t next = applied;
+        if (applied > target) {
+            next = static_cast<uint16_t>(
+                applied - target <= 4 ? target : applied - 4);
+        } else {
+            next = static_cast<uint16_t>(
+                target - applied <= 4 ? target : applied + 4);
+        }
+        w16(0xCEB58u + 2u * static_cast<uint32_t>(id), next);
+        changed = true;
+    }
+    return changed;
+}
 
 int EffectDriver::sample_rate_code() const { return r8(0xCBB90); }
 uint8_t EffectDriver::reverb_type() const { return r8(0xCB909); }

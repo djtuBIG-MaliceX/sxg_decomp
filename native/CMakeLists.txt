@@ -27,6 +27,7 @@ set(SXG_CORE_SOURCES
     sxg_effect_kernels.cpp
     sxg_voice_param.cpp
     sxg_effect_driver.cpp
+    sxg_effect_mode2.cpp
     sxg_effect_sync.cpp
 )
 

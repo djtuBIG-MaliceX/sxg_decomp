@@ -73,6 +73,36 @@ TEST_CASE("Native polyphony clamps 32..512 and reserves evenly per channel") {
     }
 }
 
+TEST_CASE("Drum Setup NRPNs keep default channel 10 separate from other channels") {
+    ConfiguredEngine fixture;
+    auto& engine = fixture.engine;
+
+    auto nrpn_pitch = [&](int midi_channel, int note, int value) {
+        engine.control_change(midi_channel, 99, 0x18);
+        engine.control_change(midi_channel, 98, note);
+        engine.control_change(midi_channel, 6, value);
+        engine.control_change(midi_channel, 38, 0);
+    };
+    nrpn_pitch(8, 49, 30);
+    CHECK(engine.drum_setup_shared(49).pitch_coarse == 30);
+    CHECK(engine.drum_setup(49).pitch_coarse == 64);
+
+    // A second non-default channel shares the same drum setup table.
+    nrpn_pitch(2, 49, 60);
+    CHECK(engine.drum_setup_shared(49).pitch_coarse == 60);
+    CHECK(engine.drum_setup(49).pitch_coarse == 64);
+
+    // MIDI channel 10 (part index 9) owns the isolated default drum table.
+    nrpn_pitch(9, 49, 59);
+    CHECK(engine.drum_setup(49).pitch_coarse == 59);
+    CHECK(engine.drum_setup_shared(49).pitch_coarse == 60);
+
+    // XG SysEx Drum Setup writes the default part table only.
+    engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x30, 49, 0x00, 0x1E, 0xF7});
+    CHECK(engine.drum_setup(49).pitch_coarse == 30);
+    CHECK(engine.drum_setup_shared(49).pitch_coarse == 60);
+}
+
 TEST_CASE("Released or one-shot-off voices are stolen before reserved active voices") {
     sxg::ParamTables tables = sxg::parse_param_tables(
         sxg::embedded::param_tables, sxg::embedded::param_tables_size);

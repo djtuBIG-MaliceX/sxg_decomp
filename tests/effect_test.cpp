@@ -181,3 +181,33 @@ TEST_CASE("EffectDriver exposes driver parameter clamps and defaults", "[effect]
     driver.set_chorus_type(12);
     CHECK(driver.chorus_type() == 12);
 }
+
+TEST_CASE("Mode-2 reverb startup fade and silent-chunk gate match the driver",
+          "[effect]") {
+    sxg::EffectDriver driver;
+    driver.reset(3);
+    driver.start_mode2_smoothing_words();
+    CHECK(driver.get_applied_word(17) == 0x3FC);
+    for (int i = 0; i < 5; ++i) {
+        CHECK(driver.step_mode2_smoothing_words());
+    }
+    CHECK(driver.get_applied_word(17) == 0x3E8);  // 0x3FC - 5*4
+
+    sxg::mode2::Mode2ChainState chain;
+    sxg::mode2::init_default_hall1(chain);
+    std::vector<float> ring(4u * 2048u, 0.0f);
+
+    // Silent chunks must not invoke the reverb kernel or advance its cursor.
+    chain.process_float_ring(ring.data(), 384);
+    CHECK(chain.reverb.cursor == 0);
+
+    // A nonzero reverb-send chunk starts the kernel; the mode-2 dry slice
+    // carries the driver's sign inversion.
+    ring[0] = 10.0f;
+    ring[1] = 10.0f;
+    ring[2048] = 10.0f;
+    ring[2049] = 10.0f;
+    chain.process_float_ring(ring.data(), 384);
+    CHECK(chain.reverb.cursor != 0);
+    CHECK(ring[0] < 0.0f);
+}

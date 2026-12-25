@@ -15,6 +15,10 @@
 
 namespace sxg {
 
+namespace mode2 {
+struct Mode2ChainState;
+}
+
 struct NativeVoiceSlot {
     // Shared voice state; the parameter writer, voice lifecycle, and
     // renderer all mutate the same 364-byte voice object.
@@ -86,9 +90,12 @@ uint32_t compute_effect_disable_mask(uint32_t cbba8, uint32_t cbbae,
 int render_voice_to_ring(NativeVoiceSlot& voice, const VoiceRenderEnv& env,
                          int frames);
 
-// Apply the sub_20927 effect chain to a rendered ring buffer.
+// Apply the sub_20927 effect chain to a rendered ring buffer. When
+// mode2_state is supplied and no mode-2 chorus/variation kernel is needed for
+// this block, the exact mode-2 fixed-point reverb chain is used.
 void process_effect_ring(float* ring, int frames, const EffectConfig& effects,
-                         dsp::EffectState& state);
+                         dsp::EffectState& state,
+                         mode2::Mode2ChainState* mode2_state = nullptr);
 
 // Render a block of already-scheduled active voices into `ring` (32 KiB,
 // four 0x2000-byte slices), then run the portable mix/output kernels.
@@ -102,7 +109,8 @@ bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
                       int16_t* pcm_out, int mix_ratio, int output_ratio,
                       int master_l, int master_r,
                       const EffectConfig* effects = nullptr,
-                      dsp::EffectState* effect_state = nullptr);
+                      dsp::EffectState* effect_state = nullptr,
+                      mode2::Mode2ChainState* mode2_state = nullptr);
 
 // Render all active primary voices in a VoiceParamEngine, syncing the
 // engine's pending_frames scheduler fields to/from NativeVoiceSlot.
@@ -115,6 +123,7 @@ bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_e
                          const EffectConfig* effects = nullptr,
                          dsp::EffectState* effect_state = nullptr,
                          RenderEventCallback callback = nullptr,
-                         void* callback_context = nullptr);
+                         void* callback_context = nullptr,
+                         mode2::Mode2ChainState* mode2_state = nullptr);
 
 }  // namespace sxg
