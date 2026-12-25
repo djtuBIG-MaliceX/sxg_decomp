@@ -570,6 +570,65 @@ TEST_CASE("SGP2 looping drums release on Note Off and one-shots free slots") {
     REQUIRE(oneshot_engine.active_voice_count() == 0);
 }
 
+TEST_CASE("SGP2 steals low-priority released and one-shot-off voices first") {
+    auto bytes = make_metadata(true);
+    auto le32_at = [&](size_t off) {
+        return static_cast<uint32_t>(bytes[off]) |
+               (static_cast<uint32_t>(bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(bytes[off + 2]) << 16) |
+               (static_cast<uint32_t>(bytes[off + 3]) << 24);
+    };
+    const size_t sample_off = le32_at(0x18 + 6 * 4);
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(7000 + 500 * f);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    auto configure = [&](sxg::Sgp2Engine& engine) {
+        const auto meta = sxg::sgp2::Metadata::parse(bytes);
+        engine.configure(meta, wave, 44100, 2);
+        engine.control_change(9, 91, 0);
+        engine.control_change(9, 93, 0);
+        engine.program_change(9, 0);
+    };
+
+    // With no low-priority voices, the oldest held voice is stolen.
+    bytes[sample_off + 6] = 0x80;  // one-shot
+    sxg::Sgp2Engine oldest_engine;
+    configure(oldest_engine);
+    REQUIRE(oldest_engine.note_on(9, 60, 100));
+    REQUIRE(oldest_engine.note_on(9, 61, 100));
+    REQUIRE(oldest_engine.note_on(9, 62, 100));
+    CHECK(oldest_engine.active_voice_count(9, 60) == 0);
+    CHECK(oldest_engine.active_voice_count(9, 61) == 1);
+    CHECK(oldest_engine.active_voice_count(9, 62) == 1);
+
+    // A keyed-off one-shot keeps its slot low priority and is stolen before
+    // the older held voice.
+    sxg::Sgp2Engine oneshot_engine;
+    configure(oneshot_engine);
+    REQUIRE(oneshot_engine.note_on(9, 60, 100));
+    REQUIRE(oneshot_engine.note_on(9, 61, 100));
+    oneshot_engine.note_off(9, 61);
+    REQUIRE(oneshot_engine.note_on(9, 62, 100));
+    CHECK(oneshot_engine.active_voice_count(9, 60) == 1);
+    CHECK(oneshot_engine.active_voice_count(9, 61) == 0);
+    CHECK(oneshot_engine.active_voice_count(9, 62) == 1);
+
+    // A stored-loop release tail is equally low priority.
+    bytes[sample_off + 6] = 0x00;  // stored loop
+    sxg::Sgp2Engine release_engine;
+    configure(release_engine);
+    REQUIRE(release_engine.note_on(9, 60, 100));
+    REQUIRE(release_engine.note_on(9, 61, 100));
+    release_engine.note_off(9, 61);
+    REQUIRE(release_engine.note_on(9, 62, 100));
+    CHECK(release_engine.active_voice_count(9, 60) == 1);
+    CHECK(release_engine.active_voice_count(9, 61) == 0);
+    CHECK(release_engine.active_voice_count(9, 62) == 1);
+}
+
 TEST_CASE("SGP2 drum alt groups choke hi-hat open/closed/pedal voices") {
     auto bytes = make_metadata(true);
     auto le32_at = [&](size_t off) {

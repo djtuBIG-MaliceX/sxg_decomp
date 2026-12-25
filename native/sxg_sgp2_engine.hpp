@@ -53,6 +53,17 @@ public:
         }
         return count;
     }
+    int active_voice_count(int channel, int note) const {
+        const int ch = clamp_channel(channel);
+        const int n = clamp_note(note);
+        int count = 0;
+        for (const auto& voice : voices_) {
+            if (voice.active && voice.channel == ch && voice.note == n) {
+                ++count;
+            }
+        }
+        return count;
+    }
     int polyphony() const { return polyphony_; }
     int sample_rate() const { return sample_rate_; }
     bool ready() const { return ready_; }
@@ -133,6 +144,7 @@ private:
         bool releasing = false;
         bool sustained = false;
         bool ignore_note_off = false;
+        bool low_priority = false;
         bool loop = false;
         int choke_group = 0;
         int channel = 0;

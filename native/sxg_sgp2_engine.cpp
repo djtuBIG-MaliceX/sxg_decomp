@@ -1010,6 +1010,7 @@ void Sgp2Engine::release_voice(Voice& voice) {
     if (!voice.active || voice.ignore_note_off) {
         return;
     }
+    voice.low_priority = true;
     if (!voice.releasing) {
         voice.releasing = true;
         voice.sustained = false;
@@ -1036,11 +1037,6 @@ void Sgp2Engine::release_voice(Voice& voice) {
 }
 
 Sgp2Engine::Voice* Sgp2Engine::allocate_voice() {
-    for (auto& voice : voices_) {
-        if (!voice.active) {
-            return &voice;
-        }
-    }
     int active_count = 0;
     for (const auto& voice : voices_) {
         if (voice.active) {
@@ -1048,21 +1044,40 @@ Sgp2Engine::Voice* Sgp2Engine::allocate_voice() {
         }
     }
     if (active_count < polyphony_) {
+        for (auto& voice : voices_) {
+            if (!voice.active) {
+                return &voice;
+            }
+        }
         return nullptr;
     }
-    Voice* oldest = nullptr;
-    for (auto& voice : voices_) {
-        if (!voice.active) {
-            continue;
+    auto reclaim = [&](bool low_only) -> Voice* {
+        Voice* candidate = nullptr;
+        for (auto& voice : voices_) {
+            if (!voice.active) {
+                continue;
+            }
+            const bool low = voice.low_priority || voice.releasing ||
+                             voice.eg_releasing;
+            if (low_only && !low) {
+                continue;
+            }
+            if (candidate == nullptr || voice.age < candidate->age) {
+                candidate = &voice;
+            }
         }
-        if (oldest == nullptr || voice.age < oldest->age) {
-            oldest = &voice;
+        if (candidate != nullptr) {
+            *candidate = Voice{};
         }
+        return candidate;
+    };
+    // Consume released tails and keyed-off one-shot percussion first; only
+    // fall back to the oldest held/released-active voice if no low-priority
+    // slot exists.
+    if (Voice* low = reclaim(true); low != nullptr) {
+        return low;
     }
-    if (oldest != nullptr) {
-        *oldest = Voice{};
-    }
-    return oldest;
+    return reclaim(false);
 }
 
 bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
@@ -1827,6 +1842,9 @@ void Sgp2Engine::note_off(int channel, int note) {
             continue;
         }
         if (voice.ignore_note_off) {
+            // One-shot percussion keeps ringing, but its slot is reusable
+            // before held voices when the pool fills.
+            voice.low_priority = true;
             continue;
         }
         if (sustain) {
@@ -1850,6 +1868,10 @@ void Sgp2Engine::all_notes_off(int channel) {
     const int ch = clamp_channel(channel);
     for (auto& voice : voices_) {
         if (voice.active && voice.channel == ch) {
+            if (voice.ignore_note_off) {
+                voice.low_priority = true;
+                continue;
+            }
             release_voice(voice);
         }
     }

@@ -91,9 +91,22 @@ parity.
   remains active with count 1, then retires and drops the count to 0 when its
   sample reaches the end. Existing reservation/low-priority stealing tests
   remain in place.
+
+### SGP2 low-priority voice stealing and polyphony cap (DONE)
+
+- Fixed `Sgp2Engine::allocate_voice` to enforce `polyphony_` before handing out
+  an inactive slot; previously it used all 64 voice objects before applying
+  the configured 32/CLI polyphony limit.
+- Added a `low_priority` voice flag. Release tails are marked low priority;
+  Note Off and All Notes Off mark keyed-off one-shot percussion low priority
+  while preserving its ringing tail. Allocation reclaims the oldest
+  low-priority voice before falling back to the oldest held voice.
+- Added `active_voice_count(channel, note)` diagnostics and tests covering
+  oldest-voice fallback, keyed-off one-shot percussion, and stored-loop
+  release tails.
 - Final verification: `ctest` 4/4 passes after the final build;
-  `sxg_engine_alloc_tests` 118 assertions / 4 cases, `sxg_sgp2_tests` 448
-  assertions / 16 cases, and `sxg_tests` 11 assertions / 1 case pass.
+  `sxg_engine_alloc_tests` 118 assertions / 4 cases, `sxg_sgp2_tests` 466
+  assertions / 17 cases, and `sxg_tests` 11 assertions / 1 case pass.
 
 ## 2026-12-26 SGP2 Effect1 reverb/chorus completion
 
