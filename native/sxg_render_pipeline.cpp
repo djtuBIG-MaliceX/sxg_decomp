@@ -73,7 +73,7 @@ void process_effect_ring(float* ring, int frames, const EffectConfig& effects,
                          dsp::EffectState& state,
                          mode2::Mode2ChainState* mode2_state) {
     if (mode2_state != nullptr && frames > 0 && (frames % 12) == 0 &&
-        frames <= 1024 && (effects.disable_mask & 1u) == 0) {
+        frames <= 1024) {
         mode2_state->coeff.disable_mask = effects.disable_mask;
         auto slice_silent = [&](const float* slice) {
             const int count = frames * 2;
@@ -82,17 +82,18 @@ void process_effect_ring(float* ring, int frames, const EffectConfig& effects,
             }
             return true;
         };
-        const bool chorus_signal =
-            (effects.disable_mask & 2u) == 0 &&
-            !slice_silent(ring + 4096);
-        const bool variation_signal =
-            (effects.disable_mask & 4u) == 0 &&
-            !slice_silent(ring + 6144);
-        // The ported mode-2 module covers the exact fixed-point reverb kernel
-        // and chain scalars/mixing. Mode-2 chorus and variation kernels are
-        // still separate ports, so use the mode-1 path when those slices
-        // actually carry signal.
-        if (!chorus_signal && !variation_signal) {
+        const bool chorus_needs_kernel =
+            (effects.disable_mask & 2u) == 0 && !slice_silent(ring + 4096);
+        const bool variation_needs_kernel =
+            (effects.disable_mask & 4u) == 0 && !slice_silent(ring + 6144);
+        const bool unsupported =
+            (chorus_needs_kernel && mode2_state->chorus_kernel == nullptr) ||
+            (variation_needs_kernel && mode2_state->variation_kernel == nullptr);
+        // The ported mode-2 chain runs fixed-point kernels for every active
+        // effect. Fall back to the mode-1 pipeline only for an effect type
+        // whose mode-2 kernel has not been ported and whose slice carries
+        // signal.
+        if (!unsupported) {
             mode2_state->process_float_ring(ring, frames);
             return;
         }

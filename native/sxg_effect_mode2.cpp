@@ -1,5 +1,9 @@
 #include "sxg_effect_mode2.hpp"
-
+#include "sxg_effect_mode2_chorus.hpp"
+#include "sxg_effect_mode2_setup.hpp"
+#include "sxg_effect_mode2_var0_large.hpp"
+#include "sxg_effect_mode2_var0_small.hpp"
+#include "sxg_effect_mode2_var123.hpp"
 #include "sxg_effect_driver.hpp"
 #include "sxg_effect_tables.inc"
 
@@ -71,6 +75,10 @@ std::uint32_t convert_21279(std::uint16_t a1, std::uint32_t val,
         }
         return result;
     };
+    auto lab21 = [&]() -> std::uint32_t {
+        result = static_cast<std::uint32_t>(result << 6);
+        return result;
+    };
     auto lab61 = [&]() -> std::uint32_t {
         std::uint16_t v15;
         if (static_cast<std::uint16_t>(result) == 512u) {
@@ -93,20 +101,23 @@ std::uint32_t convert_21279(std::uint16_t a1, std::uint32_t val,
         return result;
     };
     auto lab87 = [&]() -> std::uint32_t {
-        const std::uint32_t v7 = static_cast<std::uint32_t>(
-            (2u * static_cast<std::uint32_t>(v18) *
-             static_cast<std::uint32_t>(
-                 static_cast<std::uint16_t>(result))) >> 9);
-        result = static_cast<std::uint32_t>(-static_cast<std::int32_t>(v7));
+        // 2151C: imul eax,[ebp-4]; shl eax,1; sar eax,9; neg eax
+        std::int32_t v = static_cast<std::int32_t>(
+            result * static_cast<std::uint32_t>(v18));
+        v = static_cast<std::int32_t>(
+            static_cast<std::uint32_t>(v) << 1);
+        v >>= 9;
+        result = static_cast<std::uint32_t>(-v);
         return result;
     };
     auto lab25 = [&]() -> std::uint32_t {
-        const std::uint32_t v7 = static_cast<std::uint32_t>(
-            (static_cast<std::uint32_t>(v18) *
-             static_cast<std::uint32_t>(
-                 static_cast<std::uint16_t>(result))) >> 8) &
-            0xFFFFFFFEu;
-        result = static_cast<std::uint32_t>(-static_cast<std::int32_t>(v7));
+        // 2131E: imul eax,[ebp-4]; sar eax,8; and eax,0xFFFFFFFE; neg eax
+        std::int32_t v = static_cast<std::int32_t>(
+            result * static_cast<std::uint32_t>(v18));
+        v >>= 8;
+        const std::uint32_t masked =
+            static_cast<std::uint32_t>(v) & 0xFFFFFFFEu;
+        result = static_cast<std::uint32_t>(-static_cast<std::int32_t>(masked));
         return result;
     };
 
@@ -119,7 +130,7 @@ std::uint32_t convert_21279(std::uint16_t a1, std::uint32_t val,
                 switch (a1) {
                     case 0x8F: case 0x90: case 0x91: case 0x92: case 0x93:
                     case 0x9C: case 0x9D: case 0x9E: case 0x9F: case 0xA0:
-                        return lab19();
+                        return lab21();
                     case 0xA2: case 0xA4: case 0xB0: case 0xB2:
                         result = static_cast<std::uint32_t>(result * 2u);
                         return result;
@@ -180,10 +191,10 @@ std::uint32_t convert_21279(std::uint16_t a1, std::uint32_t val,
         switch (a1) {
             case 0x6D: case 0x70:
                 result = static_cast<std::uint32_t>(result >> 2);
-                return result;
+                return lab19();
             case 0x6E: case 0x6F: case 0x74: case 0x79: case 0x7A:
             case 0x84: case 0x88: case 0x89: case 0x8D: case 0x8E:
-                return lab19();
+                return lab21();
             case 0x71: case 0x72: case 0x7B: case 0x7C: case 0x8A:
             case 0x8B: case 0x8F: case 0x90: {
                 std::uint32_t v16 =
@@ -227,7 +238,7 @@ std::uint32_t convert_21279(std::uint16_t a1, std::uint32_t val,
             case 0xAC: case 0xAD: case 0xAE: case 0xAF: case 0xB2:
             case 0xB3: case 0xB4: case 0xB5: case 0xB6: case 0xB7:
             case 0xB8: case 0xB9: case 0xBA: case 0xBB:
-                return result;
+                return lab19();
             case 0xBC:
                 return lab61();
             default:
@@ -248,11 +259,9 @@ std::uint32_t convert_21279(std::uint16_t a1, std::uint32_t val,
         }
         if (a1 == 87) return lab61();
         if (a1 <= 0x5Fu) return label39();
-        if (a1 > 0x61u) {
-            if (a1 > 0x68u) {
-                if (a1 <= 0x6Au) return lab19();
-            }
-        }
+        if (a1 <= 0x61u) return lab19();
+        if (a1 <= 0x68u) return label39();
+        if (a1 <= 0x6Au) return lab19();
         return label39();
     }
 
@@ -436,7 +445,7 @@ void qword_writer_26136(Mode2Coefficients& c, std::uint32_t id,
         case 0x25: c.set_dword(0xCC518, lo); break;
         case 0x28: c.set_word(0xCC520, lo); break;
         case 0x34:
-            c.set_word(0xCC51A, lo);
+            c.set_word(0xCC51E, lo);
             c.set_word(0xCC51C, lo);
             break;
         case 0x37:
@@ -447,12 +456,12 @@ void qword_writer_26136(Mode2Coefficients& c, std::uint32_t id,
         case 0x3D: c.set_word(0xCC4EE, lo); break;
         case 0x3E: c.set_dword(0xCC4F4, lo); break;
         case 0x3F:
-            c.set_word(0xCC502, lo);
-            c.set_word(0xCC4FA, lo);
+            c.set_word(0xCC506, lo);
+            c.set_word(0xCC4FC, lo);
             break;
         case 0x40:
             c.set_word(0xCC504, lo);
-            c.set_word(0xCC4FC, lo);
+            c.set_word(0xCC4FE, lo);
             break;
         case 0x41: c.set_dword(0xCC50C, lo); break;
         case 0x42: fill_qword_words(c, 0xCC530, lo); break;
@@ -491,10 +500,9 @@ void apply_27A80(Mode2Coefficients& c, std::uint16_t id, std::uint32_t w) {
     qword_writer_25A0F(c, w, id);
     qword_writer_25BCC(c, w, id);
     qword_writer_26136(c, id, w);
-    // The original falls back to sub_263F6/sub_27253 for variation-family 0
-    // ids not handled above; those write CC4E8/CC5D0/etc used by chorus and
-    // variation kernels, not the reverb constants.  They are intentionally
-    // outside this reverb-focused port.
+    // Variation-family 0/2/3 ids >= 0x6D are not handled by the three main
+    // writers; sub_27A80 falls through to the secondary setup tables.
+    apply_secondary_27A80(c, id, w);
 }
 
 // sub_21655: conversion pipeline invoked by sub_282F6.
@@ -780,6 +788,69 @@ void Mode2Coefficients::set_qword(std::uint32_t addr, std::uint64_t v) {
 }
 
 // ---------------------------------------------------------------------------
+// Mode-2 runtime state globals (CC750..CC877).
+// ---------------------------------------------------------------------------
+
+std::uint16_t Mode2RuntimeState::word(std::uint32_t addr) const {
+    if (addr < kStateBase) return 0;
+    const std::uint32_t off = addr - kStateBase;
+    if (off + 2 > state.size()) return 0;
+    return static_cast<std::uint16_t>(state[off]) |
+           (static_cast<std::uint16_t>(state[off + 1]) << 8);
+}
+std::uint32_t Mode2RuntimeState::dword(std::uint32_t addr) const {
+    return static_cast<std::uint32_t>(word(addr)) |
+           (static_cast<std::uint32_t>(word(addr + 2)) << 16);
+}
+std::uint64_t Mode2RuntimeState::qword(std::uint32_t addr) const {
+    return static_cast<std::uint64_t>(dword(addr)) |
+           (static_cast<std::uint64_t>(dword(addr + 4)) << 32);
+}
+std::int32_t Mode2RuntimeState::sword(std::uint32_t addr) const {
+    return static_cast<std::int16_t>(word(addr));
+}
+float Mode2RuntimeState::f32(std::uint32_t addr) const {
+    const std::uint32_t bits = dword(addr);
+    float value = 0.0f;
+    std::memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+void Mode2RuntimeState::set_word(std::uint32_t addr, std::uint16_t v) {
+    if (addr < kStateBase) return;
+    const std::uint32_t off = addr - kStateBase;
+    if (off + 2 > state.size()) return;
+    state[off] = static_cast<std::uint8_t>(v);
+    state[off + 1] = static_cast<std::uint8_t>(v >> 8);
+}
+void Mode2RuntimeState::set_dword(std::uint32_t addr, std::uint32_t v) {
+    set_word(addr, static_cast<std::uint16_t>(v));
+    set_word(addr + 2, static_cast<std::uint16_t>(v >> 16));
+}
+void Mode2RuntimeState::set_qword(std::uint32_t addr, std::uint64_t v) {
+    set_dword(addr, static_cast<std::uint32_t>(v));
+    set_dword(addr + 4, static_cast<std::uint32_t>(v >> 32));
+}
+void Mode2RuntimeState::set_f32(std::uint32_t addr, float v) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    set_dword(addr, bits);
+}
+void Mode2RuntimeState::reset() {
+    state.fill(0);
+    if (chorus_ring.size() != kChorusRingBytes) {
+        chorus_ring.assign(kChorusRingBytes, 0);
+    } else {
+        std::fill(chorus_ring.begin(), chorus_ring.end(), 0);
+    }
+    if (variation_ring.size() != kVariationRingBytes) {
+        variation_ring.assign(kVariationRingBytes, 0);
+    } else {
+        std::fill(variation_ring.begin(), variation_ring.end(), 0);
+    }
+    convert.fill(0.0f);
+}
+
+// ---------------------------------------------------------------------------
 // Coefficient seeding
 // ---------------------------------------------------------------------------
 
@@ -795,10 +866,30 @@ void seed_coefficients(Mode2Coefficients& dst, const Mode2SeedWords& seed) {
     for (int id = 0; id < 256; ++id) {
         dst.tap[static_cast<std::size_t>(id)] = seed.cba90[id];
     }
+    // Template second words are loaded through sub_28320 -> sub_211F9 ->
+    // sub_259AC before the main template words are applied.
+    const std::uint8_t final_family = dst.variation_family;
+    const std::uint8_t final_index = dst.variation_index;
+    for (int id = 0; id < 256; ++id) {
+        const auto uid = static_cast<std::uint16_t>(id);
+        if (secondary_tap_id_valid(dst, uid)) {
+            apply_secondary_tap(dst, uid, seed.cba90[id]);
+        }
+    }
+    dst.variation_family = final_family;
+    dst.variation_index = final_index;
     for (int id = 0; id < 256; ++id) {
         if (seed.applied_cb910[id] == 0) continue;
+        // Replay each sub_282F6 event with the variation family/index that
+        // was active when it occurred.  The startup template load applies
+        // some ids while variation_index is still zero; those conversions do
+        // not run the variation-index-specific secondary writers.
+        dst.variation_family = seed.applied_family[id];
+        dst.variation_index = seed.applied_index[id];
         apply_word(dst, static_cast<std::uint16_t>(id), seed.cb910[id]);
     }
+    dst.variation_family = final_family;
+    dst.variation_index = final_index;
 }
 
 void apply_word(Mode2Coefficients& dst, std::uint16_t id, std::uint16_t word) {
@@ -807,7 +898,44 @@ void apply_word(Mode2Coefficients& dst, std::uint16_t id, std::uint16_t word) {
 
 bool seed_from_driver(Mode2Coefficients& dst, const EffectDriver& driver,
                       const std::array<std::uint8_t, 256>* applied_override) {
-    if (driver.reverb_type() == 0) return false;
+    if (applied_override == nullptr && !driver.effect_events().empty()) {
+        // Replay the exact chronological template/second-word sequence.  The
+        // mode-2 secondary writers modify shared scratch tables, so replaying
+        // only the final per-id words loses intermediate type-change state.
+        Mode2Coefficients coeff;
+        coeff.variation_family = driver.variation_family();
+        coeff.variation_index = driver.variation_index();
+        coeff.reverb_type = driver.reverb_type();
+        coeff.chorus_type = driver.chorus_type();
+        coeff.sample_rate_code =
+            static_cast<std::uint8_t>(driver.sample_rate_code());
+        for (int id = 0; id < 256; ++id) {
+            const std::uint32_t tap =
+                static_cast<std::uint32_t>(
+                    driver.read_i32(0xCBEB8u + 4u * static_cast<std::uint32_t>(id))) &
+                0xFFFFu;
+            coeff.tap[static_cast<std::size_t>(id)] = tap;
+        }
+        const std::uint8_t final_family = coeff.variation_family;
+        const std::uint8_t final_index = coeff.variation_index;
+        for (const EffectDriver::EffectWordEvent& ev : driver.effect_events()) {
+            coeff.variation_family = ev.family;
+            coeff.variation_index = ev.index;
+            if (ev.kind == 0) {
+                apply_21655(coeff, ev.id, ev.word);
+            } else if (ev.kind == 1) {
+                if (secondary_tap_id_valid(coeff, ev.id)) {
+                    apply_secondary_tap(coeff, ev.id, ev.word);
+                }
+            }
+        }
+        coeff.variation_family = final_family;
+        coeff.variation_index = final_index;
+        coeff.disable_mask =
+            static_cast<std::uint32_t>(driver.read_i32(0xCBBA4) & 0xFFFFFFFFu);
+        dst = coeff;
+        return true;
+    }
     Mode2SeedWords seed;
     seed.reverb_type = driver.reverb_type();
     seed.chorus_type = driver.chorus_type();
@@ -827,12 +955,18 @@ bool seed_from_driver(Mode2Coefficients& dst, const EffectDriver& driver,
             0xFFFFu;
         seed.cba90[static_cast<std::size_t>(id)] =
             static_cast<std::uint16_t>(tap);
+        seed.applied_family[static_cast<std::size_t>(id)] =
+            driver.was_word_applied(id) ? driver.applied_family(id)
+                                       : seed.variation_family;
+        seed.applied_index[static_cast<std::size_t>(id)] =
+            driver.was_word_applied(id) ? driver.applied_index(id)
+                                       : seed.variation_index;
         if (applied_override != nullptr) {
             seed.applied_cb910[static_cast<std::size_t>(id)] =
                 (*applied_override)[static_cast<std::size_t>(id)];
         } else {
             seed.applied_cb910[static_cast<std::size_t>(id)] =
-                applied != 0 ? 1 : 0;
+                driver.was_word_applied(id) ? 1 : 0;
         }
     }
     seed_coefficients(dst, seed);
@@ -857,7 +991,13 @@ void default_hall1_seed_words(Mode2SeedWords& seed) {
                 driver.read_i32(0xCBEB8u + 4u * static_cast<std::uint32_t>(id)) &
                 0xFFFF);
         seed.applied_cb910[static_cast<std::size_t>(id)] =
-            applied != 0 ? 1 : 0;
+            driver.was_word_applied(id) ? 1 : 0;
+        seed.applied_family[static_cast<std::size_t>(id)] =
+            driver.was_word_applied(id) ? driver.applied_family(id)
+                                       : seed.variation_family;
+        seed.applied_index[static_cast<std::size_t>(id)] =
+            driver.was_word_applied(id) ? driver.applied_index(id)
+                                       : seed.variation_index;
     }
     // The original driver has applied 0x3FC to ids 2, 4, 5, 7 and 17 by the
     // time the first render block drains (sub_208AF subcmd 20).  The native
@@ -866,6 +1006,10 @@ void default_hall1_seed_words(Mode2SeedWords& seed) {
     for (int id : {2, 4, 5, 7, 17}) {
         seed.cb910[static_cast<std::size_t>(id)] = 0x3FC;
         seed.applied_cb910[static_cast<std::size_t>(id)] = 1;
+        seed.applied_family[static_cast<std::size_t>(id)] =
+            seed.variation_family;
+        seed.applied_index[static_cast<std::size_t>(id)] =
+            seed.variation_index;
     }
 }
 
@@ -1174,6 +1318,7 @@ void render_mode2_chain(Mode2ChainState& state, std::int16_t* slices,
 void Mode2ChainState::reset_state() {
     reverb.coeff = coeff;
     reverb.reset_state();
+    runtime.reset();
     // Driver startup gate words (dword_57330/57334/57338) are all 1:
     // silent chunks do not invoke the kernels or advance the reverb cursor
     // until the first nonzero input chunk arrives.
@@ -1221,6 +1366,111 @@ void Mode2ChainState::process_float_ring(float* ring, int frames) {
             dst[i] = static_cast<float>(src[i]);
         }
     }
+}
+
+bool select_mode2_chorus_kernel(Mode2ChainState& state, int chorus_type) {
+    state.chorus_kernel = nullptr;
+    state.chorus_context = nullptr;
+    switch (chorus_type) {
+        case 1:
+        case 2:
+        case 3:
+        case 7:
+        case 8:
+        case 0x0C:
+        case 0x0E:
+        case 0x0F:
+        case 0x10:
+        case 0x11:
+        case 0x12:
+        case 0x13:
+        case 0x14:
+            state.chorus_kernel = &render_mode2_chorus_2bc98;
+            state.chorus_context = &state;
+            return true;
+        case 4:
+        case 5:
+        case 6:
+        case 0x0D:
+            state.chorus_kernel = &render_mode2_chorus_2b824;
+            state.chorus_context = &state;
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool select_mode2_variation_kernel(Mode2ChainState& state, int family,
+                                   int index) {
+    state.variation_kernel = nullptr;
+    state.variation_context = nullptr;
+    mode2::Mode2SliceKernel kernel = nullptr;
+    if (family == 0) {
+        switch (index) {
+            case 1:
+                kernel = &render_mode2_var_2e650;
+                break;
+            case 2:
+            case 3:
+            case 4:
+            case 8:
+            case 9:
+            case 0x14:
+            case 0x16:
+                kernel = &render_mode2_var_2e260;
+                break;
+            case 5:
+            case 6:
+            case 7:
+            case 0x15:
+                kernel = &render_mode2_var_2ddd4;
+                break;
+            case 0x0A:
+                kernel = &render_mode2_var_2d684;
+                break;
+            case 0x0B:
+                kernel = &render_mode2_var_2cf40;
+                break;
+            case 0x0C:
+            case 0x0D:
+                kernel = &render_mode2_var_2c7fc;
+                break;
+            case 0x0E:
+            case 0x0F:
+            case 0x10:
+            case 0x11:
+                kernel = &render_mode2_var_2c2e0;
+                break;
+            case 0x13:
+                kernel = &render_mode2_var_2c070;
+                break;
+            default:
+                break;
+        }
+    } else if (family == 1) {
+        if (index == 1 || index == 2) {
+            kernel = &render_mode2_var_23a94;
+        }
+    } else if (family == 2) {
+        if (index >= 1 && index <= 4) {
+            kernel = &render_mode2_var_23ac8;
+        } else if (index >= 5 && index <= 7) {
+            kernel = &render_mode2_var_2e72c;
+        } else if (index == 8) {
+            kernel = &render_mode2_var_2ea1c;
+        }
+    } else if (family == 3) {
+        if ((index >= 1 && index <= 8) ||
+            (index >= 0x0A && index <= 0x0C)) {
+            kernel = &render_mode2_var_2ec20;
+        } else if (index == 9) {
+            kernel = &render_mode2_var_23afc;
+        }
+    }
+    if (kernel == nullptr) return false;
+    state.variation_kernel = kernel;
+    state.variation_context = &state;
+    return true;
 }
 
 void init_default_hall1(Mode2ChainState& state) {

@@ -1954,6 +1954,19 @@ void xg_variation_internal_type(uint8_t msb, uint8_t lsb, uint8_t& family,
     }
 }
 
+void mode2_float_23a94(int16_t* buffer, float* chunk, int frames, void* ctx) {
+    render_effect_23a94(buffer, chunk, frames,
+                        *static_cast<Effect23b30State*>(ctx));
+}
+void mode2_float_23ac8(int16_t* buffer, float* chunk, int frames, void* ctx) {
+    render_effect_23ac8(buffer, chunk, frames,
+                        *static_cast<Effect23fa6State*>(ctx));
+}
+void mode2_float_23afc(int16_t* buffer, float* chunk, int frames, void* ctx) {
+    render_effect_23afc(buffer, chunk, frames,
+                        *static_cast<Variation24de3State*>(ctx));
+}
+
 int effect_rate_code_for_internal(int internal_rate_hz) {
     switch (internal_rate_hz) {
         case 44100: return 0;
@@ -2170,6 +2183,9 @@ void NativeEngine::update_effect_config() {
         applied_chorus_driver_type_ = cho_type;
         for (int i = 0; i < 16; ++i) cho.params[i] = effect_driver_.get_param(1, i);
     }
+    // Original byte_F4543: XG chorus type MSB 0x43 uses the alternate
+    // variation routing offset (21 instead of 37).
+    effect_driver_.set_routing_43_mode((cho.type_msb & 0x7Fu) == 0x43u);
     for (int i = 0; i < 16; ++i) {
         const uint16_t target = static_cast<uint16_t>(cho.params[i] & 0x7FFFu);
         if (target != effect_driver_.get_param(1, i)) {
@@ -2541,6 +2557,27 @@ void NativeEngine::update_effect_config() {
         effects_.disable_mask = mask2;
     }
     rebuild_mode2_coefficients();
+    if (mode2_ready_) {
+        mode2::select_mode2_chorus_kernel(mode2_chain_,
+                                          cho_on ? cho_type : 0);
+        mode2_chain_.float_variation_kernel = nullptr;
+        mode2_chain_.float_variation_context = nullptr;
+        if (var_on) {
+            if (var_family == 1 && (var_index == 1 || var_index == 2)) {
+                mode2_chain_.float_variation_kernel = &mode2_float_23a94;
+                mode2_chain_.float_variation_context = &var_23b30_;
+            } else if (var_family == 2 && var_index >= 1 &&
+                       var_index <= 4) {
+                mode2_chain_.float_variation_kernel = &mode2_float_23ac8;
+                mode2_chain_.float_variation_context = &var_23fa6_;
+            } else if (var_family == 3 && var_index == 9) {
+                mode2_chain_.float_variation_kernel = &mode2_float_23afc;
+                mode2_chain_.float_variation_context = &var_24de3_;
+            }
+        }
+        mode2::select_mode2_variation_kernel(
+            mode2_chain_, var_on ? var_family : 0, var_on ? var_index : 0);
+    }
 }
 
 void NativeEngine::rebuild_mode2_coefficients() {
@@ -2624,6 +2661,14 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
                     all_notes_off();
                     reset_all_parts();
                     reset_xg_effects();
+                    // The original XG System On handler resets the
+                    // variation effect to the XG default Delay type
+                    // (family 0, internal index 0x0E), unlike the normal
+                    // driver startup state (index 1).
+                    xg_effects_[2].type_msb = 0x05;
+                    xg_effects_[2].type_lsb = 0;
+                    xg_effects_[2].var_family = 0;
+                    xg_effects_[2].var_index = 0x0E;
                     update_effect_config();
                 }
                 break;
@@ -2631,6 +2676,10 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
                 all_notes_off();
                 reset_all_parts();
                 reset_xg_effects();
+                xg_effects_[2].type_msb = 0x05;
+                xg_effects_[2].type_lsb = 0;
+                xg_effects_[2].var_family = 0;
+                xg_effects_[2].var_index = 0x0E;
                 update_effect_config();
                 break;
             default:
@@ -3142,6 +3191,16 @@ void NativeEngine::sysex(const std::vector<uint8_t>& bytes) {
             gm_mode_ = false;
             reset_all_parts();
             reset_xg_effects();
+            xg_effects_[2].type_msb = 0x05;
+            xg_effects_[2].type_lsb = 0;
+            xg_effects_[2].var_family = 0;
+            xg_effects_[2].var_index = 0x0E;
+            update_effect_config();
+            // Original XG reset reloads the rate-dependent mix defaults and
+            // reverb edit parameter 12 (the driver constructor starts with
+            // the 22.05 kHz mix value 496 and param 12 = 50).
+            effect_driver_.refresh_rate_mix_defaults();
+            xg_effects_[0].params[12] = 0x34;
             update_effect_config();
             break;
         case SysExKind::MasterVolume:

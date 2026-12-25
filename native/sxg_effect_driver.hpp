@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace sxg {
 
@@ -52,6 +53,34 @@ public:
     uint16_t get_param(int which, int index) const;
     uint16_t get_applied_word(int id) const;
     uint16_t get_target_word(int id) const;
+    // True if sub_282F6 has ever applied a template word to this id, even if
+    // the applied word is zero.  Mode-2 fixed-point coefficients still get
+    // converted from zero template words.
+    struct EffectWordEvent {
+        std::uint16_t id = 0;
+        std::uint16_t word = 0;
+        std::uint8_t kind = 0;   // 0 = sub_282F6 word, 1 = sub_28320 tap
+        std::uint8_t family = 0;
+        std::uint8_t index = 0;
+    };
+    const std::vector<EffectWordEvent>& effect_events() const {
+        return effect_events_;
+    }
+    // Original engine effect reset path reloads the rate-dependent mix
+    // defaults (sub_1e980(3)) and refreshes the wet/dry balance targets
+    // (sub_1f2bb) at the current sample-rate code.
+    void refresh_rate_mix_defaults();
+    // Original engine routing mode byte_F4543: 1 when the XG chorus type
+    // MSB is 0x43 (otherwise 0); switches the variation->chorus routing
+    // offset from 37 to 21.
+    void set_routing_43_mode(bool enabled);
+    // sub_1F2BB: update wet/dry mix complement for effect 0/1/2 and apply it
+    // through sub_282F6 under the current effect family/index.
+    void refresh_mix_balance(int which);
+    void reset_mix_balance(int which);
+    bool was_word_applied(int id) const;
+    uint8_t applied_family(int id) const;
+    uint8_t applied_index(int id) const;
     // Mode-2 fixed-point effect coefficients use the driver's startup fade:
     // word_CEB58 begins at 0x3FC for ids 2/4/5/7/17 and advances four units
     // per command-17 drain toward the template target (word_CB910).
@@ -60,6 +89,12 @@ public:
 
 private:
     std::array<uint8_t, kMemSize> mem_{};
+    std::array<uint8_t, 256> applied_mask_{};
+    std::array<uint8_t, 256> applied_family_{};
+    std::array<uint8_t, 256> applied_index_{};
+    bool routing_43_mode_ = false;
+    bool resetting_ = false;
+    std::vector<EffectWordEvent> effect_events_{};
 
     // XG-level effect-3 routing shadows (CF1A0..CF1A2, CF1BF..CF1C3).
     uint8_t shadow_chorus_return_ = 64;

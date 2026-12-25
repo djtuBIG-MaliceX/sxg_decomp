@@ -177,6 +177,18 @@ uint16_t EffectDriver::get_applied_word(int id) const {
     if (id < 0 || id >= 256) return 0;
     return r16(0xCEB58u + 2u * static_cast<uint32_t>(id));
 }
+bool EffectDriver::was_word_applied(int id) const {
+    if (id < 0 || id >= 256) return false;
+    return applied_mask_[static_cast<std::size_t>(id)] != 0;
+}
+uint8_t EffectDriver::applied_family(int id) const {
+    if (id < 0 || id >= 256) return 0;
+    return applied_family_[static_cast<std::size_t>(id)];
+}
+uint8_t EffectDriver::applied_index(int id) const {
+    if (id < 0 || id >= 256) return 0;
+    return applied_index_[static_cast<std::size_t>(id)];
+}
 uint16_t EffectDriver::get_target_word(int id) const {
     if (id < 0 || id >= 256) return 0;
     return r16(0xCB910u + 2u * static_cast<uint32_t>(id));
@@ -192,13 +204,19 @@ void EffectDriver::start_mode2_smoothing_words() {
     for (const StartupWord& entry : kStartupWords) {
         const uint16_t current = get_applied_word(entry.id);
         if (current == 0 || current == entry.pre_drain) {
+            effect_events_.push_back(EffectWordEvent{
+                entry.id, 0x3FC, 0, r8(0xCB908), r8(0xCB90B)});
             w16(0xCEB58u + 2u * static_cast<uint32_t>(entry.id), 0x3FC);
         }
     }
 }
 bool EffectDriver::step_mode2_smoothing_words() {
+    // Only the startup routing words fade from 0x3FC toward their template
+    // targets.  All other word updates (parameter/type/route changes) are
+    // applied immediately through sub_282F6 and must not be slewed here.
+    static constexpr uint16_t kStartupFadeIds[] = {2, 4, 5, 7, 17};
     bool changed = false;
-    for (uint16_t id = 0; id < 256; ++id) {
+    for (uint16_t id : kStartupFadeIds) {
         const uint16_t target = get_target_word(id);
         const uint16_t applied = get_applied_word(id);
         if (applied == target) continue;
@@ -210,6 +228,8 @@ bool EffectDriver::step_mode2_smoothing_words() {
             next = static_cast<uint16_t>(
                 target - applied <= 4 ? target : applied + 4);
         }
+        effect_events_.push_back(EffectWordEvent{
+            id, next, 0, r8(0xCB908), r8(0xCB90B)});
         w16(0xCEB58u + 2u * static_cast<uint32_t>(id), next);
         changed = true;
     }
@@ -239,6 +259,12 @@ void EffectDriver::set_param_word(int which, int index, uint16_t value) {
 
 void EffectDriver::reset(int sample_rate_code) {
     mem_.fill(0);
+    routing_43_mode_ = false;
+    resetting_ = true;
+    effect_events_.clear();
+    applied_mask_.fill(0);
+    applied_family_.fill(0);
+    applied_index_.fill(0);
     shadow_chorus_return_ = 64;
     shadow_chorus_pan_ = 64;
     shadow_chorus_send_reverb_ = 0;
@@ -284,11 +310,51 @@ void EffectDriver::reset(int sample_rate_code) {
         3, 4, 6, 7, 14, 15, 18, 19, 20, 21, 23, 24, 71, 72, 83, 84
     };
     f243(static_cast<int>(sizeof(kRoutingIds)), kRoutingIds);
+    resetting_ = false;
 }
 
 void EffectDriver::set_sample_rate_code(int code) {
     if (code < 0 || code > 3) return;
     w8(0xCBB90, static_cast<uint8_t>(code));
+}
+
+void EffectDriver::set_routing_43_mode(bool enabled) {
+    if (routing_43_mode_ == enabled) return;
+    routing_43_mode_ = enabled;
+    apply_connection_routing_targets();
+}
+
+void EffectDriver::refresh_rate_mix_defaults() {
+    e980(3);
+    for (int which = 0; which < 3; ++which) reset_mix_balance(which);
+    // XG System On clears the variation connection routing applied words
+    // before the active mix complements are restored.
+    f282f6(24, 0);
+    f282f6(15, 0);
+    for (int which = 0; which < 3; ++which) refresh_mix_balance(which);
+}
+
+void EffectDriver::reset_mix_balance(int which) {
+    static constexpr uint8_t kMixIds[3] = {11, 87, 188};
+    if (which < 0 || which >= 3) return;
+    w16(kWordCB910 + 2u * static_cast<std::uint32_t>(kMixIds[which]), 0);
+    f282f6(kMixIds[which], 0);
+}
+
+void EffectDriver::refresh_mix_balance(int which) {
+    static constexpr uint8_t kMixIds[3] = {11, 87, 188};
+    static constexpr uint8_t kCompIds[3] = {12, 88, 189};
+    if (which < 0 || which >= 3) return;
+    const bool active =
+        which == 0 ? r8(0xCB909) != 0
+                   : (which == 1 ? r8(0xCB90A) != 0
+                                 : !(r8(0xCB908) == 0 && r8(0xCB90B) == 0));
+    const std::uint16_t word = active
+        ? static_cast<std::uint16_t>(
+              512u - r16(kWordCB910 + 2u * static_cast<std::uint32_t>(kCompIds[which])))
+        : 0;
+    w16(kWordCB910 + 2u * static_cast<std::uint32_t>(kMixIds[which]), word);
+    f282f6(kMixIds[which], word);
 }
 
 void EffectDriver::reset_dsp_state(int which) {
@@ -560,11 +626,20 @@ void EffectDriver::f20cf3(uint16_t id, uint16_t word) {
 }
 
 void EffectDriver::f282f6(uint16_t id, uint16_t word) {
+    effect_events_.push_back(EffectWordEvent{
+        id, word, 0, r8(0xCB908), r8(0xCB90B)});
     w16(0xCEB58u + 2u * static_cast<uint32_t>(id), word);
+    if (id < 256) {
+        applied_mask_[id] = 1;
+        applied_family_[id] = r8(0xCB908);
+        applied_index_[id] = r8(0xCB90B);
+    }
     f21106(id, word);
 }
 
 void EffectDriver::f28320(uint16_t id, uint16_t word) {
+    effect_events_.push_back(EffectWordEvent{
+        id, word, 1, r8(0xCB908), r8(0xCB90B)});
     f20cf3(id, word);
 }
 
@@ -969,7 +1044,7 @@ void EffectDriver::apply_connection_routing_targets() {
     const int ret = routing_atten(shadow_variation_return_);
     const int send_rev = routing_atten(shadow_variation_send_reverb_);
     const int send_cho = routing_atten(shadow_variation_send_chorus_);
-    const int chorus_offset = 37;  // XG/insert-mode offset (F4543 == 0)
+    const int chorus_offset = routing_43_mode_ ? 21 : 37;
     f282f6(24, static_cast<uint16_t>(routing_gain(ret + v1)));
     f282f6(15, static_cast<uint16_t>(routing_gain(ret + v0)));
     f282f6(20, static_cast<uint16_t>(routing_gain(send_rev + 24 + v1)));
@@ -1016,6 +1091,7 @@ void EffectDriver::set_effect3_param(int index, int value) {
             f243(static_cast<int>(sizeof(kDirectConnectIds)), kDirectConnectIds);
         }
         apply_connection_routing_targets();
+        if (index == 9) refresh_mix_balance(2);
     } else {
         e1fd(index);
     }
@@ -3682,6 +3758,7 @@ void EffectDriver::set_reverb_type(int internal_type) {
     e631(0);
     rebuild(0, 255);
     f363(0);
+    if (!resetting_) refresh_mix_balance(0);
     // f363(0) applies the reverb template to the reverb return taps from the
     // current template words; recompute the pan/return taps for this type.
     e1fd(0);
@@ -3695,6 +3772,7 @@ void EffectDriver::set_chorus_type(int internal_type) {
     e631(1);
     rebuild(1, 255);
     f363(1);
+    if (!resetting_) refresh_mix_balance(1);
     // Types using the long stereo chorus delay kernel need the driver's
     // base delay offsets (CBA90[19,20,25,26] -> CBEB8) reset alongside the
     // builder.
@@ -3704,13 +3782,19 @@ void EffectDriver::set_chorus_type(int internal_type) {
         w16(0xCBA90u + 2u * 20, 0x48);
         w16(0xCBA90u + 2u * 25, 0x1047);
         w16(0xCBA90u + 2u * 26, 0x0000);
-        w32(0xCBEB8u + 4u * 19, 0x47);
-        w32(0xCBEB8u + 4u * 20, 0x48);
-        w32(0xCBEB8u + 4u * 25, 0x1047);
-        w32(0xCBEB8u + 4u * 26, 0x0000);
+        f28320(19, 0x47);
+        f28320(20, 0x48);
+        f28320(25, 0x1047);
+        f28320(26, 0x0000);
     }
 }
 void EffectDriver::set_variation_type(int family, int index) {
+    if (!resetting_ &&
+        (r8(0xCB908) != family || r8(0xCB90B) != index)) {
+        // The original engine closes out the previous variation type's mix
+        // target before switching to the new family/index.
+        reset_mix_balance(2);
+    }
     w8(0xCB908, static_cast<uint8_t>(family));
     w8(0xCB90B, static_cast<uint8_t>(index));
     reset_dsp_state(2);
@@ -3718,6 +3802,7 @@ void EffectDriver::set_variation_type(int family, int index) {
     e631(2);
     rebuild(2, 255);
     f363(2);
+    if (!resetting_) refresh_mix_balance(2);
 }
 
 void EffectDriver::set_reverb_param(int index, int value) {

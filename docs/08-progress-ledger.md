@@ -155,6 +155,36 @@ parity.
   not required: the original driver retains raw 4B bulk payloads rather than
   converting them to live voices.
 
+### Mode-2 chorus/variation full-chain completion (2026-12-25)
+
+- **Mode-2 fixed-point kernels (DONE):** ported chorus `2BC98/2B824`,
+  family-0 variation kernels `2E650/2E260/2DDD4/2C070/2C2E0/2C7FC/2CF40/2D684`,
+  and family-1/2/3 kernels `2E72C/2EA1C/2EC20` plus
+  `23A94/23AC8/23AFC` float-state bridges. Direct Unicorn differential tests
+  are byte-exact for output slices, delay rings, and `CC750..CC877` state.
+  `select_mode2_chorus_kernel`/`select_mode2_variation_kernel` implement the
+  exact `sub_1632B` mapping and the full mode-2 chain is now active.
+- **Coefficient/event bookkeeping (DONE):** ported `sxg_effect_mode2_setup.cpp`
+  (`256C8/256F8/2578E/25844/258F8/259AC/263F6/2677A/26CD8/27253`) with
+  30,205 Unicorn cases / 0 mismatches; fixed `convert_21279`,
+  `qword_writer_26136` id `0x34`, chronological `sub_282F6`/`sub_28320`
+  event replay with active family/index, startup fade restricted to ids
+  2/4/5/7/17, XG reset default variation Delay (`family0/0x0E`), mix-balance
+  refresh (`sub_1F2BB`), connection routing clears, and `byte_F4543` chorus
+  type `0x43` routing offset. Default Hall1 coefficients `CC4E8..CC748`
+  match emulator exactly.
+- **Verification:** F-Zero 30 s native/original `0.980/0.974/0.995`,
+  native/VST `0.950/0.955/0.996`; 29 Yaponskaya 30 s median native/original
+  `0.992/0.959/0.992` (mean `0.997/0.953/0.988`, spectral mean up from
+  `0.953`), native/VST median `0.941/0.949/0.984` with expected
+  original-mode2/VST-mode1 divergence on `527`/`Okisama`/`Ancient Moon`.
+  Arizu native/original `1.054/0.988/0.997`; 527 `0.862/0.964/0.958`.
+  `ctest` 4/4 passes with new dispatch/full-chain tests.
+- **Residuals:** mode-2 voice filter divergence (F-Zero ch6, low-CC74
+  harmonica), isolated chorus `0x0D` load RMS sensitivity (spectral cosine
+  `0.995`), and residual level/spectral differences where original mode2 and
+  VST mode1 genuinely diverge.
+
 ### Follow-up parity fixes and mode-2 reverb port (2026-12-25)
 
 - **Drum Setup NRPN tables / part mode / variation insertion (DONE):**
@@ -172,9 +202,8 @@ parity.
   models the startup fade of `word_CEB58` ids 2/4/5/7/17 from `0x3FC` toward
   `word_CB910` by 4 per 432/448-frame drain. Default Hall 1 wet-only probe:
   native/original spectral cosine `0.9996`, RMS `111` vs `117` (VST `121`);
-  sustained-note 0.25 s wet windows track original/VST closely. Mode-2 path
-  is selected for reverb-only blocks; chorus/variation-bearing blocks stay on
-  the mode-1 path until the mode-2 chorus/variation kernels are ported.
+  sustained-note 0.25 s wet windows track original/VST closely. The mode-2
+  path now runs the complete chorus/variation/reverb chain.
 - **Tests/verification:** `sxg_effect_tests` now covers the startup word fade
   and silent-chunk gate; `sxg_engine_alloc_tests` covers shared/default NRPN
   drum tables. Full `ctest` 4/4 passes after the final build.
@@ -185,10 +214,10 @@ parity.
   `0.975/0.958/0.988`. `527`, `Arizu`, and `Robo No Koi` are tracked in the
   effect validation note; Robo matches the original closely
   (`0.988/0.991/0.947`).
-- **Documented residuals:** mode-2 chorus/variation kernels, mode-2 voice
-  filter divergence (F-Zero ch6, low-CC74 harmonica), ChildrenDream full-mix
-  chorus/variation channel deficits, and secondary effect bookkeeping; details
-  and channel-isolated evidence are in `docs/09-effect-parity-validation.md`.
+- **Documented residuals:** mode-2 voice filter divergence (F-Zero ch6,
+  low-CC74 harmonica), isolated chorus `0x0D` / 527 level residuals, and
+  original-mode2 vs VST-mode1 effect divergence; details and channel-isolated
+  evidence are in `docs/09-effect-parity-validation.md`.
 
 ## S-YXG2006LE / SGP2 support update (2026-12-24)
 
@@ -1080,7 +1109,7 @@ This section supersedes older status cells below where they conflict.
 | Mode-1 resampling/output kernels | DONE | `native/sxg_dsp.{hpp,cpp}` |
 | Effect ring wrapper/scaler/mix kernels | DONE | `native/sxg_dsp.cpp`, `native/sxg_render_pipeline.cpp`; differential-tested with null kernels |
 | Reverb kernel `sub_216F4` | DONE (kernel), PARTIAL (configuration) | `native/sxg_reverb.{hpp,cpp}`; default state initialized in `NativeEngine::configure`; default reverb is wired in `sxg_engine.cpp` |
-| Alternate XG effect kernels from `sub_1632B` | PORTED, UNWIRED | `native/sxg_variation.{hpp,cpp}`, `native/sxg_effect_kernels.{hpp,cpp}`; individual kernels differential-tested, but not selected or invoked by `NativeEngine` |
+| Alternate XG effect kernels from `sub_1632B` | PORTED, WIRED (mode-2) | `native/sxg_variation.{hpp,cpp}`, `native/sxg_effect_kernels.{hpp,cpp}`, and the mode-2 fixed-point kernels in `native/sxg_effect_mode2_*.cpp`; selected by `select_mode2_chorus_kernel`/`select_mode2_variation_kernel` for the full mode-2 chain |
 | Native players/CLI/CLAP plumbing | DONE | `sxg_native_play`, `sxg_native_tool`, `sxg_plugin_clap.clap` build; live MIDI, file playback, WAV logging, waveOut prefill |
 | Native pitch mapping | DONE for tested melodic path | output-rate pitch divisor fixed; program-0/note-60 peak `262 Hz` matches reference |
 | Native XG drum mapping | PARTIAL | section-4 kit lookup and descriptor pitch/sample fields in `sxg_engine.cpp`; drum-36 reference correlation `0.924`; dynamic drum envelope/filter fields still need matching |

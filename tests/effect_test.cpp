@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "sxg_effect_driver.hpp"
+#include "sxg_effect_mode2.hpp"
 #include "sxg_engine.hpp"
 
 #include <cstdint>
@@ -210,4 +211,83 @@ TEST_CASE("Mode-2 reverb startup fade and silent-chunk gate match the driver",
     chain.process_float_ring(ring.data(), 384);
     CHECK(chain.reverb.cursor != 0);
     CHECK(ring[0] < 0.0f);
+}
+
+TEST_CASE("Mode-2 chorus and variation dispatch covers all ported kernels",
+          "[effect]") {
+    sxg::mode2::Mode2ChainState chain;
+    sxg::mode2::init_default_hall1(chain);
+
+    for (int type : {1, 2, 3, 7, 8, 0x0C, 0x0E, 0x0F, 0x10, 0x11, 0x12,
+                     0x13, 0x14}) {
+        CHECK(sxg::mode2::select_mode2_chorus_kernel(chain, type));
+        CHECK(chain.chorus_kernel != nullptr);
+    }
+    for (int type : {4, 5, 6, 0x0D}) {
+        CHECK(sxg::mode2::select_mode2_chorus_kernel(chain, type));
+        CHECK(chain.chorus_kernel != nullptr);
+    }
+    CHECK_FALSE(sxg::mode2::select_mode2_chorus_kernel(chain, 0));
+    CHECK_FALSE(sxg::mode2::select_mode2_chorus_kernel(chain, 9));
+
+    struct VariationCase {
+        int family;
+        int index;
+    };
+    const VariationCase variation_cases[] = {
+        {0, 1}, {0, 2}, {0, 3}, {0, 4}, {0, 5}, {0, 6}, {0, 7}, {0, 8},
+        {0, 9}, {0, 0x0A}, {0, 0x0B}, {0, 0x0C}, {0, 0x0D}, {0, 0x0E},
+        {0, 0x0F}, {0, 0x10}, {0, 0x11}, {0, 0x13}, {0, 0x14}, {0, 0x15},
+        {0, 0x16}, {1, 1}, {1, 2}, {2, 1}, {2, 2}, {2, 3}, {2, 4},
+        {2, 5}, {2, 6}, {2, 7}, {2, 8}, {3, 1}, {3, 2}, {3, 3}, {3, 4},
+        {3, 5}, {3, 6}, {3, 7}, {3, 8}, {3, 9}, {3, 0x0A}, {3, 0x0B},
+        {3, 0x0C},
+    };
+    for (const auto& c : variation_cases) {
+        CHECK(sxg::mode2::select_mode2_variation_kernel(chain, c.family,
+                                                       c.index));
+        CHECK(chain.variation_kernel != nullptr);
+    }
+    CHECK_FALSE(sxg::mode2::select_mode2_variation_kernel(chain, 0, 0));
+    CHECK_FALSE(sxg::mode2::select_mode2_variation_kernel(chain, 1, 3));
+    CHECK_FALSE(sxg::mode2::select_mode2_variation_kernel(chain, 2, 9));
+    CHECK_FALSE(sxg::mode2::select_mode2_variation_kernel(chain, 3, 0x0D));
+}
+
+TEST_CASE("Mode-2 full chain runs ported chorus and variation kernels",
+          "[effect]") {
+    sxg::EffectDriver driver;
+    driver.reset(3);
+    driver.set_chorus_type(8);
+    driver.set_variation_type(0, 2);
+    sxg::mode2::Mode2ChainState chain;
+    REQUIRE(sxg::mode2::seed_from_driver(chain.coeff, driver));
+    chain.coeff.disable_mask = 0;
+    CHECK(sxg::mode2::select_mode2_chorus_kernel(chain, 8));
+    CHECK(sxg::mode2::select_mode2_variation_kernel(chain, 0, 2));
+    chain.reset_state();
+
+    std::vector<float> ring(4u * 2048u, 0.0f);
+    for (int i = 0; i < 24; ++i) {
+        const float v = (i & 1) ? 500.0f : -500.0f;
+        ring[4096u + static_cast<size_t>(i)] = v;
+        ring[6144u + static_cast<size_t>(i)] = v * 0.5f;
+    }
+    chain.process_float_ring(ring.data(), 12);
+    bool chorus_ring_used = false;
+    for (std::uint8_t b : chain.runtime.chorus_ring) {
+        if (b != 0) {
+            chorus_ring_used = true;
+            break;
+        }
+    }
+    bool variation_ring_used = false;
+    for (std::uint8_t b : chain.runtime.variation_ring) {
+        if (b != 0) {
+            variation_ring_used = true;
+            break;
+        }
+    }
+    CHECK(chorus_ring_used);
+    CHECK(variation_ring_used);
 }

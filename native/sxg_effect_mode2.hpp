@@ -20,6 +20,7 @@
 
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace sxg {
 
@@ -234,19 +235,62 @@ inline void store_le16(void* ptr, std::int16_t v) {
     b[1] = static_cast<std::uint8_t>(u >> 8);
 }
 
+inline std::uint8_t* mode2_slice_bytes(std::int16_t* slices, int index) {
+    return reinterpret_cast<std::uint8_t*>(slices) +
+           static_cast<std::size_t>(index) * 0x2000u;
+}
+inline std::int16_t* mode2_slice_i16(std::int16_t* slices, int index) {
+    return slices + static_cast<std::size_t>(index) * 4096u;
+}
+inline bool mode2_slice_silent(const std::uint8_t* slice, int frames) {
+    int remaining = frames;
+    const std::uint8_t* p = slice;
+    for (;;) {
+        const M64 a = load_le64(p);
+        const M64 b = load_le64(p + 8);
+        const M64 v = mm_por(a, b);
+        if (mm_cvtsi64_si32(mm_por(v, mm_psrlqi(v, 32))) != 0) {
+            return false;
+        }
+        p += 16;
+        const bool done = remaining <= 4;
+        remaining -= 4;
+        if (done) return true;
+    }
+}
+
+inline M64 mode2_mul_qword_fixed(M64 x, M64 coeff) {
+    const M64 lo = mm_pmullw(x, coeff);
+    const M64 hi = mm_pmulhw(x, coeff);
+    return mm_packssdw(mm_psradi(mm_punpcklwd(lo, hi), 9),
+                       mm_psradi(mm_punpckhwd(lo, hi), 9));
+}
+inline M64 mode2_add_collapsed_scaled(M64 dst, M64 src, M64 coeff) {
+    const M64 v = mode2_mul_qword_fixed(src, coeff);
+    const M64 mask = mm_psrldi(~static_cast<M64>(0), 16);
+    return mm_paddsw(mm_paddsw(mm_pand(v, mask), dst),
+                     mm_psrldi(v, 16));
+}
+
 // ---------------------------------------------------------------------------
 // Coefficient memory (driver globals CC370..CC600 and dword_CBEB8[]).
 // ---------------------------------------------------------------------------
 struct Mode2Coefficients {
-    // Raw byte image of the driver's qword coefficients starting at CC370
-    // (covers CC370..CC5FF, including CC378..CC4E4 used by sub_2B104 and the
-    // CC4E8..CC580 tables written by sub_26136).
+    // Raw byte image of the driver's fixed-point coefficient globals starting
+    // at CC370.  This covers CC378..CC4E4 (reverb), CC4E8..CC748 (chorus,
+    // variation, and secondary delay/gate tables) used by sub_21153.
     static constexpr std::uint32_t kGlobalsBase = 0xCC370;
-    static constexpr std::uint32_t kGlobalsSize = 0x290;
+    static constexpr std::uint32_t kGlobalsSize = 0x3E0;
     std::array<std::uint8_t, kGlobalsSize> globals{};
 
     // dword_CBEB8[id] tap/offset table (32-bit entries at CBEB8 + 4*id).
     std::array<std::uint32_t, 256> tap{};
+
+    // Secondary delay-window scratch (driver CE894..CE920); maintained by
+    // sub_2578E/sub_25844/sub_258F8 as sub_28320 applies template tap words.
+    std::array<std::int32_t, 6> tap_group_a{};
+    std::array<std::int32_t, 6> tap_group_b{};
+    std::array<std::int32_t, 6> tap_group_c{};
 
     // Driver configuration needed by the coefficient pipeline.
     std::uint8_t reverb_type = 1;       // byte_CB909
@@ -264,11 +308,47 @@ struct Mode2Coefficients {
     void set_qword(std::uint32_t addr, std::uint64_t v);
 };
 
+// Runtime globals CC750..CC877 plus the driver's mode-2 delay rings and the
+// CC878 float conversion scratch buffer.  These are not coefficients: they
+// persist across coefficient rebuilds and are cleared only on effect reset.
+struct Mode2RuntimeState {
+    static constexpr std::uint32_t kStateBase = 0xCC750;
+    static constexpr std::size_t kStateBytes = 0x128;  // CC750..CC877
+    static constexpr std::size_t kChorusRingBytes = 0x8000;    // CBB9C
+    static constexpr std::size_t kVariationRingBytes = 0x20000; // CBBA0
+    static constexpr std::size_t kConvertFloats = 2048;
+
+    std::array<std::uint8_t, kStateBytes> state{};
+    // Rings live on the heap because Mode2ChainState is embedded in
+    // NativeEngine, which frontends and tests often place on the stack.
+    std::vector<std::uint8_t> chorus_ring =
+        std::vector<std::uint8_t>(kChorusRingBytes, 0);
+    std::vector<std::uint8_t> variation_ring =
+        std::vector<std::uint8_t>(kVariationRingBytes, 0);
+    std::array<float, kConvertFloats> convert{};
+
+    std::uint16_t word(std::uint32_t addr) const;
+    std::uint32_t dword(std::uint32_t addr) const;
+    std::uint64_t qword(std::uint32_t addr) const;
+    std::int32_t sword(std::uint32_t addr) const;
+    float f32(std::uint32_t addr) const;
+    void set_word(std::uint32_t addr, std::uint16_t v);
+    void set_dword(std::uint32_t addr, std::uint32_t v);
+    void set_qword(std::uint32_t addr, std::uint64_t v);
+    void set_f32(std::uint32_t addr, float v);
+    void reset();
+};
+
 // Driver words used to seed the fixed-point coefficient image.
 struct Mode2SeedWords {
     std::array<std::uint16_t, 256> cb910{};  // word_CB910[] template words
     std::array<std::uint16_t, 256> cba90{};  // word_CBA90[] template words
     std::array<std::uint8_t, 256> applied_cb910{};  // 1 = run sub_21655
+    // Variation family/index active when sub_282F6 last applied this id.
+    // The original conversion runs at application time; template loads
+    // before the default variation selection use index 0.
+    std::array<std::uint8_t, 256> applied_family{};
+    std::array<std::uint8_t, 256> applied_index{};
     std::uint8_t variation_family = 0;
     std::uint8_t variation_index = 1;
     std::uint8_t reverb_type = 1;
@@ -341,10 +421,15 @@ struct Mode2ReverbState {
 // supply ported fixed-point kernels; nullptr means the original nullsub.
 // ---------------------------------------------------------------------------
 using Mode2SliceKernel = void (*)(std::int16_t* slices, int frames, void* ctx);
+// S16<->float bridge used by the mode-2 family-1/2/3 variation wrappers
+// (sub_23A94/23AC8/23AFC, which call the shared x87 variation kernels).
+using Mode2FloatVariationKernel =
+    void (*)(std::int16_t* buffer, float* chunk, int frames, void* ctx);
 
 struct Mode2ChainState {
     Mode2Coefficients coeff;
     Mode2ReverbState reverb;
+    Mode2RuntimeState runtime;
 
     // dword_57334 (chorus active gate) and dword_57338 (variation gate).
     bool chorus_gate = false;
@@ -354,6 +439,8 @@ struct Mode2ChainState {
     void* chorus_context = nullptr;
     Mode2SliceKernel variation_kernel = nullptr;  // off_5732C
     void* variation_context = nullptr;
+    Mode2FloatVariationKernel float_variation_kernel = nullptr;
+    void* float_variation_context = nullptr;
 
     // Reusable int16 staging buffer: four 0x2000-byte slices.
     static constexpr int kSliceSamples = 4096;  // int16 per 0x2000-byte slice
@@ -379,6 +466,13 @@ void render_mode2_chain(Mode2ChainState& state, std::int16_t* slices, int frames
 
 // Convenience: seed default Hall1 coefficients into a chain state.
 void init_default_hall1(Mode2ChainState& state);
+
+// Selects the chorus/variation kernel pointers from sub_1632B.  Returns
+// false if the requested type has no ported fixed-point kernel, in which case
+// callers should use the mode-1 effect path for that block.
+bool select_mode2_chorus_kernel(Mode2ChainState& state, int chorus_type);
+bool select_mode2_variation_kernel(Mode2ChainState& state, int family,
+                                   int index);
 
 }  // namespace mode2
 }  // namespace sxg

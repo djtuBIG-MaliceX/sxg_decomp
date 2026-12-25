@@ -228,7 +228,7 @@ Summary (median / mean across 33 files):
   `Robo No Koi` matches original closely (`n/o 0.988/0.991/0.947`); its VST
   level residual (`n/v 0.798`) is the pre-existing original-vs-VST delta.
 
-### Mode-2 (MMX) fixed-point reverb kernel port (DONE for reverb)
+### Mode-2 (MMX) fixed-point effect chain port (DONE for full chain)
 
 - Added `native/sxg_effect_mode2.{hpp,cpp}`: scalar MMX emulation,
   `sub_21153` chain wrappers (`2F3B1/2F40D/2F469/2F4C5/2F78A/2F60A/2F521`),
@@ -248,10 +248,10 @@ Summary (median / mean across 33 files):
     `111/390/644/668/576/470` vs original `117/402/660/684/590/480` and VST
     `121/410/651/652/558/446`.
   - The mode-2 dry slice applies the driver's sign inversion
-    (`CC378 * CC3B0` -> `-1` scale). The mode-2 path is used for reverb-only
-    blocks (chorus/variation slices silent); chorus/variation-bearing blocks
-    remain on the mode-1 path until mode-2 chorus/variation kernels are
-    ported.
+    (`CC378 * CC3B0` -> `-1` scale). The mode-2 path now runs the complete
+    chorus, variation, and reverb fixed-point chain with the ported kernels
+    and only falls back to mode-1 for an unported kernel whose slice has
+    signal.
 - Default Hall 1 wet-only probe (`rev_piano/s59 - s0`): native/original
   spectral cosine `0.9996`, RMS `111` vs `117` (VST `121`, cosine `0.96`).
   The mode-2 reverb kernel and fade curves replace the previous static
@@ -273,9 +273,71 @@ Summary (median / mean across 33 files):
   `0.98x`, ch4 full `0.85x` vs dry `0.98x`, ch11 RMS `0.96`, ch12 `1.13`).
   Ch2 has a spectral residual (`0.854`), ch3 `0.945`; ch11 improved in RMS
   from `0.84` to `0.96` after variation/part fixes. These require porting the
-  mode-2 chorus and variation fixed-point kernels; current native mode-2 path
-  deliberately falls back to mode-1 when those sends carry signal.
-- Remaining documented residuals: mode-2 chorus/variation kernels
-  (`sub_2BC98`, `sub_2E650`, etc.), mode-2 voice filter divergence (F-Zero
-  ch6 and low-CC74 harmonica), and secondary effect coefficient bookkeeping
-  (`CC4E8+`).
+  mode-2 chorus and variation fixed-point kernels, which are now ported below.
+- Remaining documented residuals: mode-2 voice filter divergence (F-Zero
+  ch6 and low-CC74 harmonica), the `527.mid`
+  level residual, and VST mode-1-vs-original-mode-2 effect divergence on a
+  few tracks (e.g. `527` original/VST spectral `0.944`). Mode-2
+  chorus/variation kernels and secondary coefficient bookkeeping are now
+  ported and verified below.
+
+### Mode-2 chorus/variation kernels and coefficient bookkeeping (2026-12-25)
+
+- **Kernels ported:** `native/sxg_effect_mode2_chorus.{hpp,cpp}` contains
+  exact scalar-MMX ports of `sub_2BC98` and `sub_2B824`;
+  `native/sxg_effect_mode2_var0_small.{hpp,cpp}` covers `2E650/2E260/2DDD4`;
+  `native/sxg_effect_mode2_var0_large.{hpp,cpp}` covers
+  `2C070/2C2E0/2C7FC/2CF40/2D684`;
+  `native/sxg_effect_mode2_var123.{hpp,cpp}` covers `2E72C/2EA1C/2EC20` and
+  the `23A94/23AC8/23AFC` int16<->float bridges for the shared x87 variation
+  states. All fixed-point kernels were differential-tested directly against
+  the Unicorn driver with byte-exact staging, delay-ring, and CC750..CC877
+  state dumps across multiple chunks, edge frames, and wrap-around cursors.
+- **Dispatch:** `select_mode2_chorus_kernel` / `select_mode2_variation_kernel`
+  implement the `sub_1632B` table exactly; `Mode2RuntimeState` holds the
+  chorus (`CBB9C`) and variation (`CBBA0`) rings plus `CC750..CC877` and the
+  `CC878` float scratch buffer. Rings are heap-backed so `NativeEngine`
+  remains safe to allocate on the stack.
+- **Coefficient pipeline fixes found during integration:**
+  - Secondary setup `native/sxg_effect_mode2_setup.cpp` ports
+    `256C8/256F8/2578E/25844/258F8/259AC/263F6/2677A/26CD8/27253`; verified
+    over 30,205 emulator differential cases with 0 mismatches.
+  - `convert_21279` now matches the original jump-table/fallthrough and
+    signed arithmetic semantics; `26136` case `0x34` writes `CC51E` (not
+    `CC51A`); all default Hall1 coefficients `CC4E8..CC748` match the
+    emulator byte-for-byte.
+  - `EffectDriver` now records the chronological `sub_282F6`/`sub_28320`
+    event stream and replays it with the family/index active at each event,
+    including startup smoothing updates for ids 2/4/5/7/17, XG reset
+    mix-balance (sub_1F2BB) resets/complements, variation connection routing
+    clears, and the `byte_F4543` chorus-MSB `0x43` routing offset
+    (`21` instead of `37`). Smoothing is limited to the five startup IDs.
+  - XG System On now selects the original XG default variation type
+    (`family 0, index 0x0E`, Delay) and reloads the rate-dependent mix
+    defaults and reverb edit parameter 12 (`52`/`0x34`), matching the
+    original XG reset path.
+- **Full-chain verification evidence:**
+  - F-Zero effect SysEx probe coefficient globals match the emulator
+    byte-for-byte (only unrelated aliases `CC370/CC372/CC376` differ in
+    unused word reads); F-Zero full 30 s: native/original
+    `0.980/0.974/0.995`, native/VST `0.950/0.955/0.996`.
+  - 29 Yaponskaya 30 s sweep
+    (`.work/mode2full/yaponskaya_final.json`, compared with
+    `.work/final_parity/metrics.json`): native/original median
+    `0.992/0.959/0.992`, mean `0.997/0.953/0.988` (old
+    `0.975/0.958/0.988` median, `0.974/0.948/0.953` mean), with large
+    spec gains on `Okisama` (`0.550 -> 0.997`), `527` (`0.945 -> 0.975`),
+    `Ancient Moon` (`0.651 -> 0.998`), `KAISEKI RYOURI` (`0.893 -> 0.991`),
+    and `FIRST FLIGHT` (`0.935 -> 0.987`). Native/VST median is
+    `0.941/0.949/0.984`; the lower VST spec on tracks like `527`/`Okisama`
+    reflects original-mode2 vs VST-mode1 divergence (original/VST `527`
+    spectral `0.944`).
+  - `Arizu No Moerukami` native/original `1.054/0.988/0.997`; `527.mid`
+    `0.862/0.964/0.958` (original/VST `0.980/0.964/0.944`). Isolated
+    default startup probes (`rev_only`, `cho_only`, `var_only`) match
+    original RMS within `1.005-1.007` and spectral cosine `1.000`.
+  - Isolated XG chorus type `42/08` (`internal 0x0D`) shows RMS ratio
+    `~0.884` with spectral cosine `0.995`; its feedback/voice-phase
+    sensitivity is shared by the original/VST divergence on the same probe
+    (window RMS `0.76-1.21`), while spectral shape and coefficient globals
+    match. Remaining residual tracked here rather than hidden.

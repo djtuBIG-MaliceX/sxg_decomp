@@ -227,8 +227,10 @@ for low CC74 settings. The original-driver player keeps the driver's native
 mode 2 by default on modern hosts; `SXG_CPU_MODE=1` forces the x87 path for A/B
 comparison. Filter EG levels and times continue to come from the driver's
 patch data plus live CC/NRPN state. The native engine now also ports the
-mode-2 fixed-point effect chain/reverb (`sxg_effect_mode2.cpp`) and selects it
-for reverb-only blocks; chorus/variation mode-2 kernels remain unported.
+mode-2 fixed-point effect chain (`sxg_effect_mode2.cpp`,
+`sxg_effect_mode2_setup.cpp`, `sxg_effect_mode2_chorus.cpp`, and the
+`sxg_effect_mode2_var*.cpp` kernels) and runs the full chorus/variation/reverb
+chain for aligned blocks.
 
 `sub_16226` installs the selected kernels:
 

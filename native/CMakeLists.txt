@@ -28,6 +28,11 @@ set(SXG_CORE_SOURCES
     sxg_voice_param.cpp
     sxg_effect_driver.cpp
     sxg_effect_mode2.cpp
+    sxg_effect_mode2_chorus.cpp
+    sxg_effect_mode2_setup.cpp
+    sxg_effect_mode2_var0_large.cpp
+    sxg_effect_mode2_var0_small.cpp
+    sxg_effect_mode2_var123.cpp
     sxg_effect_sync.cpp
 )
 
