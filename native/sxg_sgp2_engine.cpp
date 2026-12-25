@@ -31,6 +31,23 @@ constexpr uint16_t kSgp2Cc72ReleaseLimit[64] = {
     51, 50, 49, 48, 48, 46, 45, 44, 43, 42, 41, 41, 40, 39, 38, 37,
     36, 36, 35, 34, 33, 33, 32, 32, 31, 30, 29, 28, 27, 27, 26, 26};
 
+// SGP2 portamento speed table. SGP2 part+99 stores CC5 and sub_10016740
+// returns speed = 127 - CC5; this 128-entry provider table (offset +0x58 in
+// the S-YXG2006LE parameter object) gives the pitch transition step in
+// fixed units per 64-sample engine tick. One fixed unit is 75/4096 cents
+// (sub_10014D20), so cents/sec = table[127 - CC5] * 75/4096 *
+// sample_rate/64. Probe-verified against SGP2.OLD for CC5 4..126.
+constexpr uint32_t kSgp2PortamentoRateTable[128] = {
+    1, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16,
+    17, 19, 20, 22, 23, 25, 26, 28, 30, 32, 34, 36, 38, 40, 42, 44,
+    46, 49, 51, 54, 56, 59, 62, 65, 67, 70, 73, 77, 80, 83, 86, 90,
+    93, 97, 100, 104, 108, 112, 115, 119, 123, 128, 132, 136, 140, 145, 149, 153,
+    158, 168, 173, 178, 184, 190, 196, 202, 209, 216, 224, 232, 240, 249, 258, 268,
+    278, 289, 301, 313, 326, 340, 355, 370, 387, 405, 424, 444, 465, 489, 514, 540,
+    569, 600, 634, 670, 710, 753, 799, 850, 906, 968, 1036, 1111, 1194, 1288, 1392, 1509,
+    1642, 1794, 1965, 2166, 2401, 2679, 3000, 3396, 3897, 4507, 5313, 6383, 7992, 10451, 15096, 47554,
+};
+
 // Mirror sub_10035AA0: period index -> phase increment per 64-sample tick.
 uint32_t sgp2_lfo_phase_increment(int period, double sample_rate) {
     int code = 0;
@@ -642,6 +659,7 @@ void Sgp2Engine::reset_controllers(int channel) {
     p.reverb_send = 40;
     p.chorus_send = 0;
     p.sustain = false;
+    p.portamento = false;
     p.attack_time = 64;
     p.decay_time = 64;
     p.release_time = 64;
@@ -746,7 +764,7 @@ void Sgp2Engine::apply_part_gains(int channel) {
 }
 
 void Sgp2Engine::update_voice_pitch(Voice& voice, double bend_semitones) {
-    double semitones = bend_semitones;
+    double semitones = bend_semitones + voice.portamento_remaining_cents / 100.0;
     if (voice.channel >= 0 && voice.channel < kPartCount) {
         const Part& p = parts_[static_cast<size_t>(voice.channel)];
         semitones += static_cast<double>(p.coarse_tune_semitones) +
@@ -1403,6 +1421,20 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     }
     voice->base_ratio = std::pow(2.0, cents / 1200.0);
     voice->pitch_ratio = voice->base_ratio;
+    voice->portamento_active = false;
+    voice->portamento_remaining_cents = 0.0;
+    if (!drum_voice) {
+        // SGP2 portamento starts a new voice at the previous real Note On
+        // key and glides linearly in cents to the played key. CC65 >= 64
+        // enables it (sub_100267E0); CC5 selects the speed (sub_10016740).
+        const Part& part = parts_[static_cast<size_t>(voice->channel)];
+        if (part.portamento && part.portamento_source_note >= 0 &&
+            part.portamento_source_note != note) {
+            voice->portamento_active = true;
+            voice->portamento_remaining_cents =
+                static_cast<double>(part.portamento_source_note - note) * 100.0;
+        }
+    }
     voice->ignore_note_off = drum_voice && !receives_note_off;
     voice->choke_group = drum_voice ? choke_group : 0;
 
@@ -2049,6 +2081,9 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
             break;
         }
     }
+    // SGP2 tracks the last real Note On as the portamento source even when
+    // that note has already been released (poly and mono probes agree).
+    p.portamento_source_note = n;
     return started;
 }
 
@@ -2199,6 +2234,11 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
         case 101:
             p.rpn_msb = v;
             break;
+        case 5:
+            // SGP2 part+99 is the CC5 portamento time; sub_10016740 reads
+            // speed = 127 - part[99].
+            p.portamento_time = v;
+            break;
         case 7:
             p.volume = v;
             apply_part_gains(ch);
@@ -2213,6 +2253,15 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
             break;
         case 32:
             p.bank_lsb = v;
+            break;
+        case 65:
+            // SGP2 sub_100267E0 stores a boolean threshold (>= 64).
+            p.portamento = v >= 64;
+            break;
+        case 84:
+            // SGP2 CC84 resets the portamento source; the next Note On jumps
+            // to its target pitch instead of gliding (probe-verified).
+            p.portamento_source_note = -1;
             break;
         case 64:
             p.sustain = v >= 64;
@@ -2366,6 +2415,23 @@ void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
                     }
                     return;
                 }
+                if (hi == 0x40 && (mid & 0xF0) == 0x20) {
+                    static constexpr uint8_t kGsPartToChannel[16] = {
+                        9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15};
+                    const int ch = kGsPartToChannel[mid & 0x0F];
+                    if (lo == 0x10) {
+                        // GS Bend Pitch Control (40 2n 10): value 64 is
+                        // zero bend range, 76 is the 12-semitone range used
+                        // by MIRROR.MID. The default cap matches SGP2's
+                        // 0..24 semitone limit; allow_extended_pitch_bend
+                        // raises it to 127 semitones like the XG/RPN paths.
+                        parts_[static_cast<size_t>(ch)].bend_range_cents =
+                            clamp_int(value - 64, 0,
+                                      allow_extended_pitch_bend_ ? 127 : 24) *
+                            100;
+                    }
+                    return;
+                }
                 if (hi == 0x41) {
                     // GS Drum Setup: 41 mP rr, map=(m>>4)&1, parameter=P,
                     // note=rr. Default GS rhythm part uses map 0.
@@ -2419,7 +2485,8 @@ void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
             return;
         }
         // XG parameter change: F0 43 1n 4C hh mm ll dd... F7.  Address
-        // 02 01 00..7F is the Effect1 block; apply type and parameter edits.
+        // 02 01 00..7F is the Effect1 block; address 08 nn 23 is the
+        // multipart Bend Pitch Control parameter.
         if (bytes.size() >= 9 && bytes[1] == 0x43 && bytes[3] == 0x4C) {
             const int hh = bytes[4];
             const int mm = bytes[5];
@@ -2431,6 +2498,17 @@ void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
                     effect_.write_xg_byte(static_cast<int>(off),
                                           bytes[i] & 0x7Fu,
                                           effect1_params_.data());
+                }
+            } else if (hh == 0x08) {
+                const int ch = mm & 0x0F;
+                for (size_t i = 7, off = static_cast<size_t>(ll);
+                     i < data_end && off < 0x80; ++i, ++off) {
+                    if (off == 0x23) {
+                        parts_[static_cast<size_t>(ch)].bend_range_cents =
+                            clamp_int((bytes[i] & 0x7F) - 64, 0,
+                                      allow_extended_pitch_bend_ ? 127 : 24) *
+                            100;
+                    }
                 }
             }
         }
@@ -2844,6 +2922,24 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
                 voice.filter_gate =
                     voice.filter_start_counter <
                     voice.filter_start_target;
+                if (voice.portamento_active) {
+                    const Part& vp =
+                        parts_[static_cast<size_t>(voice.channel)];
+                    const int speed = 127 - std::clamp(
+                        vp.portamento_time, 0, 127);
+                    const double step =
+                        static_cast<double>(
+                            kSgp2PortamentoRateTable[static_cast<size_t>(speed)]) *
+                        75.0 / 4096.0;
+                    if (std::abs(voice.portamento_remaining_cents) <= step) {
+                        voice.portamento_remaining_cents = 0.0;
+                        voice.portamento_active = false;
+                    } else {
+                        voice.portamento_remaining_cents +=
+                            voice.portamento_remaining_cents < 0.0
+                                ? step : -step;
+                    }
+                }
                 update_lfo_tick(voice);
                 update_pitch_eg_tick(voice);
                 const Part& vp =

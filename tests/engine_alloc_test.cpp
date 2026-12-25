@@ -150,6 +150,34 @@ TEST_CASE("Drum Setup NRPNs keep default channel 10 separate from other channels
     CHECK(engine.drum_setup_shared(49).pitch_coarse == 60);
 }
 
+TEST_CASE("NativeEngine XG/GS pitch bend SysEx honor allow_extended_pitch_bend") {
+    ConfiguredEngine fixture;
+    auto& engine = fixture.engine;
+    auto gs_bend = [](uint8_t value) {
+        return std::vector<uint8_t>{0xF0, 0x41, 0x10, 0x42, 0x12,
+                                    0x40, 0x24, 0x10, value, 0x00, 0xF7};
+    };
+    auto xg_bend = [](uint8_t value) {
+        return std::vector<uint8_t>{0xF0, 0x43, 0x10, 0x4C, 0x08,
+                                    0x03, 0x23, value, 0x00, 0xF7};
+    };
+    engine.set_allow_extended_pitch_bend(false);
+    engine.sysex(gs_bend(127));
+    CHECK(engine.part(3).pitch_bend_range == 24);
+    engine.sysex(xg_bend(127));
+    CHECK(engine.part(3).pitch_bend_range == 24);
+    engine.set_allow_extended_pitch_bend(true);
+    engine.sysex(gs_bend(127));
+    CHECK(engine.part(3).pitch_bend_range == 63);
+    engine.sysex(xg_bend(127));
+    CHECK(engine.part(3).pitch_bend_range == 63);
+    engine.set_allow_extended_pitch_bend(false);
+    engine.sysex(gs_bend(76));
+    CHECK(engine.part(3).pitch_bend_range == 12);
+    engine.sysex(xg_bend(76));
+    CHECK(engine.part(3).pitch_bend_range == 12);
+}
+
 TEST_CASE("NativeEngine one-shot drum voices retire and free active slots") {
     sxg::ParamTables params = sxg::parse_param_tables(
         sxg::embedded::param_tables, sxg::embedded::param_tables_size);

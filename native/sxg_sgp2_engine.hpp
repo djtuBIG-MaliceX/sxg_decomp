@@ -142,6 +142,9 @@ private:
         int chorus_send = 0;
         bool sustain = false;
         int gs_part_mode = 0;  // GS 40 1P 15: 0 melodic, 1 Map1, 2 Map2
+        bool portamento = false;        // CC65 (>= 64), SGP2 part+98
+        int portamento_time = 0;        // CC5, SGP2 part+99
+        int portamento_source_note = -1;  // last real Note On key
     };
 
     struct Voice {
@@ -251,6 +254,8 @@ private:
         int lfo_fade_target = 0;
         bool lfo_wave8_latch = false;
         double lfo_wave8_sample = 0.0;
+        bool portamento_active = false;
+        double portamento_remaining_cents = 0.0;
         bool pitch_eg_available = false;
         int pitch_eg_state = 0;
         int pitch_eg_level = 0;

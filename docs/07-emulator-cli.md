@@ -212,13 +212,18 @@ per-layer stereo attenuation, drum-bank playback, 32-voice allocation with
 low-priority stealing of released/keyed-off-one-shot slots, sustain, pitch
 bend, RPN 0/0 pitch-bend range, RPN 0/1 fine tuning, RPN 0/2
 coarse tuning (with `allow_extended_pitch_bend` support), bank/program changes,
-CC7/CC10/CC11/CC72/CC73/CC74/CC75, the SGP2 Effect1 reverb/chorus chain, and GM/GS/XG reset SysEx
+CC5/CC65 portamento (CC84 resets the source), CC7/CC10/CC11/CC72/CC73/CC74/CC75,
+the SGP2 Effect1 reverb/chorus chain, and GM/GS/XG reset SysEx
 (GM2/GS select channel-10 drum bank MSB 120; GM/XG select 127); CC94 is
 ignored. GS Reset maps the GS Bank Select MSB to metadata bank 119 LSB
-(GS variation rows) and GS rhythm channel 10 to bank 120/0; normal XG mapping
-returns on GM/GM2/XG reset. Channel 10 keeps the drum bank when MIDI Bank
-Select requests a melodic bank unless `channel10_melodic_bank_select = true`
-in `config.ini`.
+(GS variation rows) and GS rhythm channel 10 to bank 120/0. GS Bend Pitch
+Control `40 2n 10` and XG multipart Bend Pitch Control `08 nn 23` set the
+part bend range to `value - 64` semitones (default clamp 0..24;
+`allow_extended_pitch_bend = true` in `config.ini` raises the clamp to 127
+for RPN, XG SysEx, and GS SysEx in both engines). MIRROR.MID uses value 76
+= 12 semitones. Normal XG mapping returns on GM/GM2/XG reset. Channel 10
+keeps the drum bank when MIDI Bank Select requests a melodic bank unless
+`channel10_melodic_bank_select = true` in `config.ini`.
 Both S-YXG50/SXG-Create-NF and SGP2 wave inputs are loaded through
 the canonical `bank::WaveBank` representation (`native/sxg_wave_bank.*`). The
 SGP2 filter cutoff is ported (deep descriptor + key/velocity curves) with a

@@ -378,6 +378,167 @@ TEST_CASE("SGP2 native engine handles sustain pedal and pitch bend") {
                         [](int16_t v) { return v == 0; }));
 }
 
+TEST_CASE("SGP2 GS bend pitch control sets part bend range") {
+    auto bytes = make_metadata();
+    const uint32_t sec0 = 0x40;
+    const uint32_t sec1 = sec0 + 0x4000;
+    // GS reset maps melodic parts to bank 119; point row 119/0 program 0
+    // at the same voice as bank 0/0 so the test exercises GS mode.
+    bytes[sec0 + 119u * 128u] = 0;
+    put_le16(bytes, sec1, 0);
+    const auto meta = sxg::sgp2::Metadata::parse(bytes);
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(12000 + 700 * f);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    auto render = [&](bool use_gs) {
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave, 44100, 32);
+        engine.sysex({0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x00,
+                      0x7F, 0x00, 0x41, 0xF7});
+        if (use_gs) {
+            // 40 24 10 4C: channel 3 (part 4) bend range = 76 - 64 = 12.
+            engine.sysex({0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x24,
+                          0x10, 0x4C, 0x00, 0xF7});
+        } else {
+            engine.control_change(3, 101, 0);
+            engine.control_change(3, 100, 0);
+            engine.control_change(3, 6, 12);
+            engine.control_change(3, 38, 0);
+        }
+        engine.control_change(3, 91, 0);
+        engine.control_change(3, 93, 0);
+        engine.program_change(3, 0);
+        REQUIRE(engine.note_on(3, 60, 100));
+        engine.pitch_bend(3, 0x7F, 0x7F);
+        std::vector<int16_t> pcm(32 * 2, 0);
+        REQUIRE(engine.render_block(32, pcm.data()));
+        return pcm;
+    };
+    const auto gs_pcm = render(true);
+    const auto rpn_pcm = render(false);
+    REQUIRE(gs_pcm == rpn_pcm);
+}
+
+TEST_CASE("SGP2 XG/GS pitch bend SysEx honor allow_extended_pitch_bend") {
+    auto bytes = make_metadata();
+    const uint32_t sec0 = 0x40;
+    const uint32_t sec1 = sec0 + 0x4000;
+    bytes[sec0 + 119u * 128u] = 0;
+    put_le16(bytes, sec1, 0);
+    const auto meta = sxg::sgp2::Metadata::parse(bytes);
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(12000 + 700 * f);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    // kind: 0 = RPN bend sensitivity, 1 = GS 40 24 10, 2 = XG 08 03 23.
+    auto render = [&](int kind, bool extended, int value) {
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave, 44100, 32);
+        if (extended) {
+            engine.set_allow_extended_pitch_bend(true);
+        }
+        engine.sysex({0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x00,
+                      0x7F, 0x00, 0x41, 0xF7});
+        if (kind == 1) {
+            engine.sysex({0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x24,
+                          0x10, static_cast<uint8_t>(value), 0x00, 0xF7});
+        } else if (kind == 2) {
+            engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x08, 0x03, 0x23,
+                          static_cast<uint8_t>(value), 0x00, 0xF7});
+        } else {
+            engine.control_change(3, 101, 0);
+            engine.control_change(3, 100, 0);
+            engine.control_change(3, 6, value);
+            engine.control_change(3, 38, 0);
+        }
+        engine.control_change(3, 91, 0);
+        engine.control_change(3, 93, 0);
+        engine.program_change(3, 0);
+        REQUIRE(engine.note_on(3, 60, 100));
+        engine.pitch_bend(3, 0x7F, 0x7F);
+        std::vector<int16_t> pcm(32 * 2, 0);
+        REQUIRE(engine.render_block(32, pcm.data()));
+        return pcm;
+    };
+    // GS/XG value 76 = 12 semitones; within both limits.
+    REQUIRE(render(1, false, 76) == render(0, false, 12));
+    REQUIRE(render(2, false, 76) == render(0, false, 12));
+    // Value 127 requests 63 semitones: default clamps to 24, extended allows 63.
+    REQUIRE(render(1, false, 127) == render(0, false, 24));
+    REQUIRE(render(2, false, 127) == render(0, false, 24));
+    REQUIRE(render(1, true, 127) == render(0, true, 63));
+    REQUIRE(render(2, true, 127) == render(0, true, 63));
+}
+
+TEST_CASE("SGP2 CC5/CC65 portamento glides from the previous note") {
+    auto bytes = make_metadata();
+    auto le32_at = [&](size_t off) {
+        return static_cast<uint32_t>(bytes[off]) |
+               (static_cast<uint32_t>(bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(bytes[off + 2]) << 16) |
+               (static_cast<uint32_t>(bytes[off + 3]) << 24);
+    };
+    const size_t sample_off = le32_at(0x18 + 6 * 4);
+    bytes[sample_off + 6] = 0x00;  // loop the sample
+    put_le32(bytes, sample_off + 16, 32);  // 32-frame loop
+    const auto meta = sxg::sgp2::Metadata::parse(bytes);
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 36; ++f) {
+        const double phase = 2.0 * 3.14159265358979323846 *
+                             static_cast<double>((f - 2) % 32) / 32.0;
+        const int16_t value =
+            static_cast<int16_t>(12000.0 * std::sin(phase));
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    auto render = [&](bool enabled, bool cc84) {
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave, 44100, 32);
+        engine.control_change(0, 91, 0);
+        engine.control_change(0, 93, 0);
+        if (enabled) {
+            engine.control_change(0, 65, 127);
+            engine.control_change(0, 5, 32);
+        }
+        REQUIRE(engine.note_on(0, 48, 100));
+        engine.all_sound_off();
+        if (cc84) {
+            engine.control_change(0, 84, 60);
+        }
+        REQUIRE(engine.note_on(0, 60, 100));
+        std::vector<int16_t> pcm(12288 * 2, 0);
+        REQUIRE(engine.render_block(12288, pcm.data()));
+        return pcm;
+    };
+    auto crossings = [](const std::vector<int16_t>& pcm, int start, int len) {
+        int count = 0;
+        for (int i = start + 1; i < start + len; ++i) {
+            const int cu = pcm[static_cast<size_t>(i) * 2];
+            const int prev = pcm[static_cast<size_t>(i - 1) * 2];
+            if (prev < 0 && cu >= 0) {
+                ++count;
+            }
+        }
+        return count;
+    };
+    const auto gliding = render(true, false);
+    const auto direct = render(false, false);
+    const auto reset_source = render(true, true);
+    const int glide_early = crossings(gliding, 256, 1024);
+    const int direct_early = crossings(direct, 256, 1024);
+    REQUIRE(glide_early * 3 < direct_early * 2);
+    REQUIRE(crossings(reset_source, 256, 1024) + 2 >= direct_early);
+    // CC5=32 (speed 95) reaches the target within ~0.18 s (7800 frames).
+    const int glide_late = crossings(gliding, 10000, 1024);
+    const int direct_late = crossings(direct, 10000, 1024);
+    REQUIRE(std::abs(glide_late - direct_late) <= 4);
+}
+
 TEST_CASE("SGP2 canonical wave bank feeds the engine and preserves sample metadata") {
     const auto meta = sxg::sgp2::Metadata::parse(make_metadata());
     std::vector<uint8_t> wave(64, 0);

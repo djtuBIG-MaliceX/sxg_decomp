@@ -180,7 +180,43 @@ parity.
   overrides; `sxg_sgp2_tests` is 500 assertions / 21 cases, ctest 4/4.
 - **Residual/TODO (2026-12-26):** GS effect parameter blocks `40 01 30..3F`
   are now treated as non-reset but are not yet mapped into SGP2 Effect1
-  macro/character parameters; SGP2 portamento support remains absent.
+  macro/character parameters; other GS part/modulation blocks remain
+  ignored.
+
+### SGP2 portamento and GS Bend Pitch Control (DONE)
+
+- SGP2 portamento derived from the original engine: CC65 (>= 64) stores the
+  boolean enable at part+98 (`sub_100267E0`), CC5 stores the time at part+99,
+  `sub_10016740` returns speed `127 - part[99]`, and CC84 resets the
+  portamento source (`sub_1002546` case 84; reference probes show the next
+  note jumps directly). Every melodic voice starts at the previous real Note
+  On key even after Note Off and glides linearly in cents to the played key.
+- The portamento rate table is the 128-entry SGP2 parameter-provider table
+  (provider+0x58, dumped from SGP2.OLD); one entry is a fixed-pitch step per
+  64-sample engine tick, with fixed pitch unit 75/4096 cents
+  (`sub_10014D20`), so `cents/sec = table[127 - CC5] * 75/4096 *
+  sample_rate/64`. Reference pitch-curve probes at CC5 32/64/96 match native
+  slopes within ~1% (only a constant ~one-block event-timing offset remains);
+  CC5 4..124 spans ~85,000..16 cents/sec and CC5 127/0 are effectively
+  minimal/instant.
+- GS Bend Pitch Control `40 2n 10` (MIRROR.MID sets `40 22..27 10 4C`)
+  implemented with the GS part-to-channel table: bend range =
+  `clamp(value - 64, 0, 24)` semitones. Reference probes: channel-3 max
+  pitch bend is +201 cents by default, +1200 cents after `40 24 10 4C`, and
+  0 cents after value 64; `40 22 10 4C` correctly leaves channel 3 unchanged,
+  and `40 01 10` is ignored by SGP2.OLD. The `sxg_sgp2_tests` regression
+  compares GS value 76 with RPN bend sensitivity 12 and gets bit-identical
+  PCM.
+- Extended pitch bend range: both `NativeEngine` and `Sgp2Engine` now apply
+  `allow_extended_pitch_bend` consistently to all three range sources: RPN
+  0/0, XG multipart `08 nn 23`, and GS `40 2n 10`. Without the flag the
+  semantic clamp is 0..24 semitones (XG reference probe `08 03 23 7F` gives
+  +2400 cents); with the flag the clamp rises to 127 semitones (value 127
+  gives 63 semitones). Reference probe `08 03 23 4C` gives +1200 cents.
+  Added regression coverage in `tests/sgp2_test.cpp` (GS/XG SysEx PCM equals
+  the matching RPN range in both modes) and `tests/engine_alloc_test.cpp`
+  (both SysEx paths in NativeEngine); `sxg_sgp2_tests` is 547 assertions /
+  24 cases, `sxg_engine_alloc_tests` is 124 assertions / 5 cases, ctest 4/4.
 
 ## 2026-12-26 SGP2 Effect1 reverb/chorus completion
 

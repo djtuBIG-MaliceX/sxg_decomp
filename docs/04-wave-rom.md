@@ -617,8 +617,27 @@ do not reset voices. GS master volume (`40 00 04`) uses the reference
 quadratic level response; GS part volume/pan (`40 1P 19/1C`) update part gain;
 GS Drum Setup (`41 mP rr`) overrides drum pitch (centered at note 60), level,
 alt group/choke, pan, reverb/chorus sends, and Note Off/On receive for the
-selected Map1/Map2. Other GS part/effect blocks are non-reset messages; GS
-effect macro/character mapping into SGP2 Effect1 remains a residual item.
+selected Map1/Map2. GS Bend Pitch Control (`40 2n 10`) uses the same GS
+part-to-channel table and sets the part bend range to
+`clamp(value - 64, 0, 24)` semitones by default (value 64 = zero range,
+76 = 12 semitones). The same default clamp and `value - 64` mapping apply
+to XG multipart Bend Pitch Control (`08 nn 23`); the `allow_extended_pitch_bend`
+config setting raises the upper limit to 127 semitones for RPN, XG SysEx,
+and GS SysEx in both `NativeEngine` and `Sgp2Engine`. MIRROR.MID sends
+`40 22 10 4C` through `40 27 10 4C` for its melodic parts and pitch-bends
+channels 3/4; reference probes confirmed channel-3 max bend moves from +201
+cents (default) to +1200 cents after `40 24 10 4C`, while value 64 gives
+0 cents and `40 22 10 4C` leaves channel 3 at the default (the GS system
+block `40 01 10` is ignored by SGP2.OLD; XG `08 03 23 4C` gives +1200 cents
+and `08 03 23 7F` clamps to +2400 cents / 24 semitones without the extended
+flag). GS portamento uses CC65 (>= 64 enables it, SGP2 part+98), CC5
+(part+99 time), and CC84 (clears the portamento source so the next Note On
+jumps directly). Each new melodic voice starts at the previous real Note On
+key and glides linearly in cents to the played key; the speed table is
+indexed by `127 - CC5`, and each 64-sample engine tick advances
+`table[speed] * 75 / 4096` cents. Other GS part/effect blocks are non-reset
+messages; GS effect macro/character mapping into SGP2 Effect1 remains a
+residual item.
 Capital-tone fallback follows SGP2.OLD VST probes:
 - Drum banks 118/120/127 ignore the bank LSB and keep per-bank saved program
   slots (initial program 0). An invalid kit program falls back to the last
