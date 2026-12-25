@@ -178,6 +178,13 @@ parity.
 - **Tests/verification:** `sxg_effect_tests` now covers the startup word fade
   and silent-chunk gate; `sxg_engine_alloc_tests` covers shared/default NRPN
   drum tables. Full `ctest` 4/4 passes after the final build.
+- **Full 30 s parity sweep (`.work/final_parity/metrics.json`):** F-Zero
+  native/VST `0.950/0.956/0.996`, native/original `0.979/0.974/0.996`
+  (RMS/env/spec). All 29 Yaponskaya MIDIs: median native/VST
+  `0.923/0.950/0.991`, mean `0.929/0.926/0.978`; median native/original
+  `0.975/0.958/0.988`. `527`, `Arizu`, and `Robo No Koi` are tracked in the
+  effect validation note; Robo matches the original closely
+  (`0.988/0.991/0.947`).
 - **Documented residuals:** mode-2 chorus/variation kernels, mode-2 voice
   filter divergence (F-Zero ch6, low-CC74 harmonica), ChildrenDream full-mix
   chorus/variation channel deficits, and secondary effect bookkeeping; details

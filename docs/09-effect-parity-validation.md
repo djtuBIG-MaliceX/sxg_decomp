@@ -220,6 +220,13 @@ Summary (median / mean across 33 files):
   dry+variation doubled before this fix). Arizu 30 s native/original/VST RMS
   `3121/3220/3517`, spectral cosine native/original `0.987`, native/VST
   `0.998`.
+- Full 30 s sweep after these fixes (`.work/final_parity/metrics.json`):
+  F-Zero native/VST `0.950/0.956/0.996` and native/original
+  `0.979/0.974/0.996` (RMS/env/spec). All 29 Yaponskaya MIDIs: median
+  native/VST `0.923/0.950/0.991`, mean `0.929/0.926/0.978`; median
+  native/original `0.975/0.958/0.988`, mean `0.974/0.948/0.953`.
+  `Robo No Koi` matches original closely (`n/o 0.988/0.991/0.947`); its VST
+  level residual (`n/v 0.798`) is the pre-existing original-vs-VST delta.
 
 ### Mode-2 (MMX) fixed-point reverb kernel port (DONE for reverb)
 
