@@ -123,10 +123,15 @@ private:
         int bend_range_cents = 200;  // RPN 0x00/0x00, default +/-2 semitones
         int coarse_tune_semitones = 0;  // RPN 0x00/0x02 (MSB - 64)
         int fine_tune_cents = 0;        // RPN 0x00/0x01 (14-bit centered)
-        int rpn_msb = 0x7F;          // 0x7F/0x7F = null
-        int rpn_lsb = 0x7F;
-        int data_entry_msb = 0;      // CC6 latch for active RPN
-        int data_entry_lsb = 0;      // CC38 latch for active RPN
+        // -1 means the selector nibble is cleared. Receiving an RPN or NRPN
+        // selector byte clears the other selector so CC6/38 cannot apply a
+        // stale RPN/NRPN; both nibbles must be populated again.
+        int rpn_msb = -1;
+        int rpn_lsb = -1;
+        int nrpn_msb = -1;
+        int nrpn_lsb = -1;
+        int data_entry_msb = 0;      // CC6 latch for active RPN/NRPN
+        int data_entry_lsb = 0;      // CC38 latch for active RPN/NRPN
         int modulation = 0;
         // Part modulation curve values used by the SGP2 LFO setup
         // (partCtx+5140 curve types 3/4/5). CC1 drives curve 3 (pitch).

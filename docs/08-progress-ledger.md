@@ -218,6 +218,21 @@ parity.
   (both SysEx paths in NativeEngine); `sxg_sgp2_tests` is 547 assertions /
   24 cases, `sxg_engine_alloc_tests` is 124 assertions / 5 cases, ctest 4/4.
 
+### SGP2 RPN/NRPN selector mutual cancellation (DONE)
+
+- `Sgp2Engine` Part RPN/NRPN selector nibbles now use `-1` for cleared state
+  and track NRPN MSB/LSB alongside RPN. Receiving CC98/99 clears any active
+  RPN selector; receiving CC100/101 clears any active NRPN selector. CC6/38/
+  96/97 apply RPN 0/0/1/2 only when both RPN nibbles are populated, so data
+  entry intended for an NRPN effect cannot update a stale RPN 0/0 pitch-bend
+  range. CC121 Reset All Controllers still retains selector/data-entry state;
+  GM/GS/XG resets rebuild default part state.
+- Added `tests/sgp2_test.cpp` coverage for full and partial NRPN selection
+  after RPN 0/0, incomplete RPN selection, and switching from NRPN back to
+  RPN. `sxg_sgp2_tests` is 563 assertions / 25 cases; ctest 4/4.
+- **Residual:** NRPN parameter dispatch (CC98/99 effect mapping) is not yet
+  implemented in `Sgp2Engine`; only selector arming/cancellation is tracked.
+
 ## 2026-12-26 SGP2 Effect1 reverb/chorus completion
 
 ### SGP2 Effect1 algorithms, live parameters, and routing (DONE)

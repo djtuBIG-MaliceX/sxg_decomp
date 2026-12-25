@@ -733,11 +733,16 @@ tuning are implemented (CC101/100 select, CC6/38 data entry, CC96/97
 increment/decrement). RPN 0/0 uses MSB semitones (default clamp 0..24, opt-in
 `allow_extended_pitch_bend` up to 127); RPN 0/2 uses MSB centered at 64 with
 the same opt-in clamp (-24..+24 default, -64..+63 extended); RPN 0/1 uses the
-14-bit centered fine value. Reference verification: RPN=12 with max bend gave
-C5 (523 Hz) in both engines, and RPN 0/2 MSB 76 gave 523 Hz, MSB 100 gave
-1045 Hz (reference clamps to +24 semitones; native default matches). The config
-flag is wired into `Sgp2Engine` from `sxg_native_play`, `PluginInstance`, and
-`sxg_native_tool`.
+14-bit centered fine value. RPN and NRPN selector arming mutually cancels
+(CC98/99 clears any active RPN selector and CC100/101 clears any active NRPN
+selector), and CC6/38/96/97 apply RPN parameters only when both RPN nibbles
+are populated. This prevents data entry intended for an NRPN effect from
+updating a stale RPN 0/0 pitch-bend range. Reference verification: RPN=12
+with max bend gave C5 (523 Hz) in both engines, and RPN 0/2 MSB 76 gave
+523 Hz, MSB 100 gave 1045 Hz (reference clamps to +24 semitones; native
+default matches). NRPN parameter dispatch itself is not implemented in
+`Sgp2Engine` yet. The config flag is wired into `Sgp2Engine` from
+`sxg_native_play`, `PluginInstance`, and `sxg_native_tool`.
 
 Filter setup ports the normal low-pass cutoff (`sub_10011530` /
 `sub_10011A90` / `sub_10011AE0` / `sub_10011B20`): deep block `+44` holds one

@@ -627,6 +627,83 @@ TEST_CASE("SGP2 RPN pitch bend sensitivity changes the bend range") {
     REQUIRE(d1 != d2);
 }
 
+TEST_CASE("SGP2 RPN and NRPN selectors mutually cancel arming") {
+    auto bytes = make_metadata();
+    auto le32_at = [&](size_t off) {
+        return static_cast<uint32_t>(bytes[off]) |
+               (static_cast<uint32_t>(bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(bytes[off + 2]) << 16) |
+               (static_cast<uint32_t>(bytes[off + 3]) << 24);
+    };
+    const size_t sample_off = le32_at(0x18 + 6 * 4);
+    bytes[sample_off + 6] = 0x00;  // loop the sample
+    put_le32(bytes, sample_off + 16, 32);  // 32-frame loop
+    const auto meta = sxg::sgp2::Metadata::parse(bytes);
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 36; ++f) {
+        const double phase = 2.0 * 3.14159265358979323846 *
+                             static_cast<double>((f - 2) % 32) / 32.0;
+        const int16_t value =
+            static_cast<int16_t>(12000.0 * std::sin(phase));
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    auto render = [&](auto setup) {
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave, 44100, 32);
+        setup(engine);
+        engine.pitch_bend(0, 0x7F, 0x7F);
+        REQUIRE(engine.note_on(0, 60, 100));
+        std::vector<int16_t> pcm(256 * 2, 0);
+        REQUIRE(engine.render_block(256, pcm.data()));
+        return pcm;
+    };
+    auto arm_rpn = [](sxg::Sgp2Engine& engine, int msb, int lsb) {
+        engine.control_change(0, 101, msb);
+        engine.control_change(0, 100, lsb);
+    };
+    auto write_rpn_range = [&](sxg::Sgp2Engine& engine, int range) {
+        arm_rpn(engine, 0, 0);
+        engine.control_change(0, 6, range);
+        engine.control_change(0, 38, 0);
+    };
+    const auto baseline = render([&](sxg::Sgp2Engine& engine) {
+        write_rpn_range(engine, 12);
+    });
+    // A complete NRPN selection must clear RPN 0/0 so the next CC6/CC38
+    // (intended for the NRPN effect) cannot change pitch-bend sensitivity.
+    const auto after_full_nrpn = render([&](sxg::Sgp2Engine& engine) {
+        write_rpn_range(engine, 12);
+        engine.control_change(0, 99, 1);
+        engine.control_change(0, 98, 0x64);
+        engine.control_change(0, 6, 127);
+        engine.control_change(0, 38, 0);
+    });
+    REQUIRE(after_full_nrpn == baseline);
+    // The first NRPN selector byte alone clears the RPN selector.
+    const auto after_partial_nrpn = render([&](sxg::Sgp2Engine& engine) {
+        write_rpn_range(engine, 12);
+        engine.control_change(0, 99, 1);
+        engine.control_change(0, 6, 127);
+    });
+    REQUIRE(after_partial_nrpn == baseline);
+    // A fresh RPN MSB without its LSB must not arm RPN 0/0.
+    const auto default_render = render([](sxg::Sgp2Engine&) {});
+    const auto incomplete_rpn = render([&](sxg::Sgp2Engine& engine) {
+        engine.control_change(0, 101, 0);
+        engine.control_change(0, 6, 127);
+    });
+    REQUIRE(incomplete_rpn == default_render);
+    // Switching from NRPN back to a complete RPN pair re-arms RPN 0/0.
+    const auto rearmed_rpn = render([&](sxg::Sgp2Engine& engine) {
+        engine.control_change(0, 99, 1);
+        engine.control_change(0, 98, 0x64);
+        engine.control_change(0, 6, 127);
+        write_rpn_range(engine, 12);
+    });
+    REQUIRE(rearmed_rpn == baseline);
+}
+
 TEST_CASE("SGP2 channel 10 keeps its drum bank by default") {
     const auto meta = sxg::sgp2::Metadata::parse(make_fallback_metadata());
     std::vector<uint8_t> wave(128, 0);

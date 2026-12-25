@@ -2170,26 +2170,28 @@ void Sgp2Engine::apply_registered_parameter(int channel) {
     Part& p = parts_[static_cast<size_t>(ch)];
     const int msb = p.data_entry_msb;
     const int lsb = p.data_entry_lsb;
-    if (p.rpn_msb == 0 && p.rpn_lsb == 0) {
-        // RPN 0/0 pitch-bend sensitivity uses Data Entry MSB as semitones.
-        const int max_range = allow_extended_pitch_bend_ ? 127 : 24;
-        p.bend_range_cents = clamp_int(msb, 0, max_range) * 100;
-    } else if (p.rpn_msb == 0 && p.rpn_lsb == 1) {
-        // RPN 0/1 fine tuning: 14-bit centered at 8192 = -100..+100 cents.
-        const int raw = (msb << 7) | lsb;
-        int cents = ((raw - 8192) * 100) / 8192;
-        cents = clamp_int(cents, -100, 100);
-        p.fine_tune_cents = cents;
-    } else if (p.rpn_msb == 0 && p.rpn_lsb == 2) {
-        // RPN 0/2 coarse tuning: MSB centered at 64; the extended config flag
-        // raises the driver-compatible +/-24 semitone clamp to -64..+63.
-        int coarse = msb - 64;
-        if (allow_extended_pitch_bend_) {
-            coarse = clamp_int(coarse, -64, 63);
-        } else {
-            coarse = clamp_int(coarse, -24, 24);
+    if (p.rpn_msb >= 0 && p.rpn_lsb >= 0) {
+        if (p.rpn_msb == 0 && p.rpn_lsb == 0) {
+            // RPN 0/0 pitch-bend sensitivity uses Data Entry MSB as semitones.
+            const int max_range = allow_extended_pitch_bend_ ? 127 : 24;
+            p.bend_range_cents = clamp_int(msb, 0, max_range) * 100;
+        } else if (p.rpn_msb == 0 && p.rpn_lsb == 1) {
+            // RPN 0/1 fine tuning: 14-bit centered at 8192 = -100..+100 cents.
+            const int raw = (msb << 7) | lsb;
+            int cents = ((raw - 8192) * 100) / 8192;
+            cents = clamp_int(cents, -100, 100);
+            p.fine_tune_cents = cents;
+        } else if (p.rpn_msb == 0 && p.rpn_lsb == 2) {
+            // RPN 0/2 coarse tuning: MSB centered at 64; the extended config flag
+            // raises the driver-compatible +/-24 semitone clamp to -64..+63.
+            int coarse = msb - 64;
+            if (allow_extended_pitch_bend_) {
+                coarse = clamp_int(coarse, -64, 63);
+            } else {
+                coarse = clamp_int(coarse, -24, 24);
+            }
+            p.coarse_tune_semitones = coarse;
         }
-        p.coarse_tune_semitones = coarse;
     }
 }
 
@@ -2228,10 +2230,32 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
             apply_registered_parameter(ch);
             break;
         }
+        case 98:
+            if (p.rpn_msb >= 0 || p.rpn_lsb >= 0) {
+                p.rpn_msb = p.rpn_lsb = -1;
+                p.nrpn_msb = p.nrpn_lsb = -1;
+            }
+            p.nrpn_lsb = v;
+            break;
+        case 99:
+            if (p.rpn_msb >= 0 || p.rpn_lsb >= 0) {
+                p.rpn_msb = p.rpn_lsb = -1;
+                p.nrpn_msb = p.nrpn_lsb = -1;
+            }
+            p.nrpn_msb = v;
+            break;
         case 100:
+            if (p.nrpn_msb >= 0 || p.nrpn_lsb >= 0) {
+                p.nrpn_msb = p.nrpn_lsb = -1;
+                p.rpn_msb = p.rpn_lsb = -1;
+            }
             p.rpn_lsb = v;
             break;
         case 101:
+            if (p.nrpn_msb >= 0 || p.nrpn_lsb >= 0) {
+                p.nrpn_msb = p.nrpn_lsb = -1;
+                p.rpn_msb = p.rpn_lsb = -1;
+            }
             p.rpn_msb = v;
             break;
         case 5:
