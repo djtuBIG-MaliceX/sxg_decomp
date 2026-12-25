@@ -427,44 +427,50 @@ block-aligned events for mode-2 parity probes.
 
 Reference oracle: `sxg_vst_play --vst "…/SGP2.OLD" --offline --rate 44100
 --block 512 --poly 32 --quantize`; native: `sxg_native_play` with
-`sxgbnw6l.tbl` / `sxgdat6l.tbl`. Probes are 0.5 s renders of a block-aligned
-note through CC91 (reverb) or CC93 (chorus), with the other send disabled.
-Metrics are spectral cosine (mean-of-channels magnitude spectrum) and
-native/reference RMS; the native dry baseline is `1103/908 = 1.215x`
-reference from the same probe harness.
+`sxgbnw6l.tbl` / `sxgdat6l.tbl`. Probes are 0.5 s renders through CC91
+(reverb) or CC93 (chorus), with the other send disabled. The sweep probes
+place the note at tick 48 (reference quantizes it to a block boundary); a
+second block-aligned set places it at tick 0. Metrics are spectral cosine
+(mean-of-channels magnitude spectrum) and native/reference RMS; the native
+dry baseline is `1103/908 = 1.215x` reference from the same probe harness.
+Additional state-level verification dumps `SGP2.OLD` helper A/B, renderer
+P/Q, delay, cursor, and LFO phase fields and compares them against
+`Sgp2Effect`; after the fixes below they agree except for unused helper
+A24/B62 and kernel scratch P slots.
 
 ### Reverb algorithms 1–18
 
 All 17 XG-reachable reverb IDs (1–10 and 12–18; the reference type maps do
 not select internal ID 11, whose kernel paths are still retained) were
 rendered with the type written before the note (XG address `02 01 00`
-MSB/LSB pair). Results after the EFA0 shift-mask and F450 mode-18/19
-Q-branch fixes:
+MSB/LSB pair). The final pass corrected the F450 mode-0/1 Q lookup (frequency
+tables use `kFilterQ[q]` directly; only modes 3/18/19 use the below-64 curve),
+renderer conversion/smoothing precision, EEC0 magic-multiply arithmetic and
+exact A7/A8/A9 curves, and the chorus B94=1 delay base; reverb kernel math is
+single-precision like the reference SIMD path.
 
-| Type group | Spectral cosine | RMS native/reference |
+| Reverb set | Spectral cosine | RMS native/reference |
 |---|---:|---:|
-| 1, 2, 4, 5, 6, 9, 10, 12, 13, 15, 16, 17 | `0.988–0.993` | `1.193–1.271` |
-| 3, 7, 14 | `0.986–0.987` | `1.267–1.314` |
-| 8, 18 | `0.983` | `1.336` |
+| All reachable types | `0.988–0.993` | `1.191–1.242` |
 
 Type 8 and 18 render identically in both reference and native (shared
-reference algorithm mapping); the small remaining level excess on 8/18 is
-documented as a residual rather than hidden by per-type gain trimming.
+reference algorithm mapping). The former level offsets on types 3/7/8/14/18
+were removed by the F450 mode-0/1 fix (for example type 8 moved from
+`0.983/1.336` to `0.993/1.218`).
 
 ### Chorus algorithms 1–8 and 12–20
 
 Chorus sweeps use `02 01 20` type writes and CC93 only; all 17 supported
 internal chorus IDs are covered:
 
-| Type group | Spectral cosine | RMS native/reference |
+| Chorus set | Spectral cosine | RMS native/reference |
 |---|---:|---:|
-| 1–8, 12–20 (all) | `0.988–0.995` | `1.130–1.255` |
-| c13 exception | `0.995` | `1.130` |
-| c2/c5 after F450 fix | `0.992` | `1.236` |
+| All reachable IDs 1–8, 12–20 | `0.988–0.995` | `1.217–1.255` |
 
-For comparison, c2/c5 before the Q-branch fix were `0.981/1.483` and
-`0.971/1.550`; correcting the mode-18/19 below-64 coefficient branch brought
-both to spectral `0.992` and `1.236x`, matching the dry baseline spread.
+Fixing the B94=1 branch in `3E680`/`3E960` (delay base 4096 instead of
+B27) brought c13 from `0.995/1.130` to `0.995/1.230` and c8 from
+`0.990/1.226` to `0.992/1.222`. Fixing the F450 mode-18/19 below-64 branch
+brought c2/c5 from `0.981/1.483` and `0.971/1.550` to `0.992/1.236`.
 
 ### Live routing and parameter edits
 
@@ -472,6 +478,7 @@ Pre-note XG parameter/routing edits (SGP2 Effect1 addresses; all 0.5 s):
 
 | Probe | Spectral | RMS native/reference |
 |---|---:|---:|
+| Reverb param1 (offset 3) = 64 | `0.988` | `1.242` |
 | Reverb param3 (offset 5) = 64 | `0.992` | `1.215` |
 | Chorus param6 (offset 40) = 64 | `0.990` | `1.246` |
 | Chorus param8 (offset 42) = 32 | `0.991` | `1.245` |
@@ -480,20 +487,27 @@ Pre-note XG parameter/routing edits (SGP2 Effect1 addresses; all 0.5 s):
 | Chorus return (offset 44) = 0 / 127 | `0.990 / 0.992` | `1.220 / 1.257` |
 | Chorus pan (offset 45) = 0 / 127 | `0.987 / 0.990` | `1.239 / 1.253` |
 | Chorus send-to-reverb (offset 46) = 0 / 127 | `0.990 / 0.981` | `1.246 / 1.259` |
-| Mid-note type change reverb 1→8 | `0.959` | `1.399` |
+| Mid-note type change reverb 1→8 | timing caveat | timing caveat |
 
 Mid-note parameter edits at non-block-boundary ticks show lower overall
 spectral agreement (`0.92–0.97` on a 0.5 s note) because the reference
 `--quantize` player dispatches events at 512-frame block boundaries while
 native dispatches them at the exact event sample; pre-note edits (table
-above) isolate mapping and match. This is the same event-timing caveat noted
-for Phaser1 mode 2, not a coefficient difference.
+above) isolate mapping. This is the same event-timing caveat noted for
+Phaser1 mode 2, not a coefficient difference.
 
 ### Residuals
 
-- Reverb types 8/18 (`~1.34x` dry baseline) and 7 (`~1.31x`) retain a small
-  level offset; spectral shape matches.
-- Chorus c13 (`1.13x`) is slightly below the dry baseline level.
-- F450 frequency tables are extracted for 44.1 kHz, the SGP2 parity target.
+- Remaining wet/dry level scatter is within roughly ±2–3% around the native
+  dry baseline (`1.191–1.275x` absolute), with spectral cosine `0.981–0.995`;
+  state-level dumps confirm the helper/manager/renderer parameters match the
+  reference. The residual is dominated by the pre-existing SGP2 voice/synth
+  waveform difference (dry baseline spectral cosine `0.991`), not effect
+  coefficient mapping.
+- F450 frequency tables are now extracted for all reference rates (11025,
+  22050, 33075, 44100, 48000, 96000); 44.1 kHz is the verified SGP2 parity
+  target. The native SGP2 synth path is not calibrated for other rates.
 - Effect3/variation (`02 01 40..5F` and its routing offsets) remains
-  parsed/ignored because the reference render path is audio-inert for it.
+  parsed/ignored because the reference render path is audio-inert for it;
+  direct probes of offsets 86–90 and 112–117 confirm zero audio effect in
+  `SGP2.OLD`.

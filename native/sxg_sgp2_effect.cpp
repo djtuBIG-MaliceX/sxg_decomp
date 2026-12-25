@@ -119,19 +119,19 @@ Sgp2Effect::Sgp2Effect(int sample_rate) : sample_rate_(sample_rate) {
     r_rate_v3_ = sample_rate <= 44100 ? 1.0f : r_sample_rate_v2_;
     r_inv_v2_ = 1.0f / r_sample_rate_v2_;
     r_v2_2048_ = r_sample_rate_v2_ * 2048.0f;
-    float base = 0.984375f;
+    double base = 0.984375;
     switch (sample_rate) {
-        case 44100: base = 0.984375f; break;
-        case 48000: base = 0.9863281f; break;
-        case 88200: base = 0.98046875f; break;
-        case 96000: base = 0.9941406f; break;
-        case 22050: base = 0.9375f; break;
-        case 11025: base = 0.96875f; break;
-        default: base = 0.984375f; break;
+        case 44100: base = 0.984375; break;
+        case 48000: base = 0.986328125; break;
+        case 88200: base = 0.98046875; break;
+        case 96000: base = 0.994140625; break;
+        case 22050: base = 0.9375; break;
+        case 11025: base = 0.96875; break;
+        default: base = 0.984375; break;
     }
-    float smooth = 1.0f;
+    double smooth = 1.0;
     for (int i = 0; i < 64; ++i) smooth *= base;
-    r_smooth_ = smooth;
+    r_smooth_ = static_cast<float>(smooth);
     // sub_10046F00: P[0] = {0,1,1,1}.
     set_pf(0, 0.0f);
     set_pf(4, 1.0f);
@@ -191,28 +191,27 @@ int Sgp2Effect::f400(int value) const {
 }
 
 void Sgp2Effect::f450(int mode, int value, int q_index, const uint8_t* ids) {
-    // 44.1 kHz frequency table; other rates are represented by the same
-    // normalized lookup tables in the reference but the engine normally
-    // runs at 44.1 kHz for SGP2 parity.
-    float freq = ed::kFilterFreq[std::clamp(q_index >= 0 ? value : 0, 0, 127)];
-    (void)freq;
-    // First parameter a4 in the reference is the index into the frequency
-    // table (helper B word passed by the caller).
-    float f = ed::kFilterFreq[std::clamp(value, 0, 127)];
-    float qv = 0.0f;
-    if (q_index < 64) {
-        int idx = 64 - q_index;
-        qv = ed::kFilterQBelow[std::clamp(idx, 0, 64)];
-    } else {
-        qv = ed::kFilterQ[std::clamp(q_index, 0, 127)];
+    // First parameter a4 in the reference is the index into the
+    // sample-rate-specific frequency table (helper B word passed by caller).
+    const float* freq_table = ed::kFilterFreq;
+    switch (sample_rate_) {
+        case 11025: freq_table = ed::kFilterFreq11025; break;
+        case 22050: freq_table = ed::kFilterFreq22050; break;
+        case 33075: freq_table = ed::kFilterFreq33075; break;
+        case 48000: freq_table = ed::kFilterFreq48000; break;
+        case 96000: freq_table = ed::kFilterFreq96000; break;
+        default: freq_table = ed::kFilterFreq; break;
     }
+    float f = freq_table[std::clamp(value, 0, 61)];
     float v107 = 0.0f, v11 = 0.0f, v84 = 0.0f;
     if (mode == 0) {
+        const float qv = ed::kFilterQ[std::clamp(q_index, 0, 127)];
         float denom = f + 1.0f;
         v107 = qv * f / denom;
         v11 = v107;
         v84 = (1.0f - f) / denom;
     } else if (mode == 1) {
+        const float qv = ed::kFilterQ[std::clamp(q_index, 0, 127)];
         float denom = f + 1.0f;
         float x = qv / denom;
         v107 = x;
@@ -319,18 +318,22 @@ void Sgp2Effect::renderer_set_a(int id, uint16_t value) {
     renderer_update_p(id);
 }
 void Sgp2Effect::renderer_convert(int id, int conv, int value) {
-    float q = 0.0f;
+    double q = 0.0;
     if (conv == 2) {
         int hi = (value & 0x3FF) >> 7;
         int lo = value & 0x7F;
-        if (hi == 7) q = 0.0078125f * static_cast<float>(lo);
-        else q = static_cast<float>(1 << hi) * 0.00000023841858f * static_cast<float>(lo);
+        if (hi == 7) q = 0.0078125 * static_cast<double>(lo);
+        else {
+            q = static_cast<double>(1 << hi) *
+                static_cast<double>(0.00000023841858f) *
+                static_cast<double>(lo);
+        }
     } else {
         int s = sign_extend_10(value);
-        q = static_cast<float>(s) * 0.001953125f;
-        if (conv == 1) q *= 4.0f;
+        q = static_cast<double>(s) * 0.001953125;
+        if (conv == 1) q *= 4.0;
     }
-    Q_[id] = q;
+    Q_[id] = static_cast<float>(q);
 }
 void Sgp2Effect::renderer_set_b(int id, uint16_t value) {
     if (id >= 64 || ed::kDelayTable[id] == 0xFF) return;
@@ -339,7 +342,7 @@ void Sgp2Effect::renderer_set_b(int id, uint16_t value) {
         case 0: case 1: case 2: case 3: case 4: case 5: case 6: case 7:
         case 8: case 9: case 11: case 12: case 13: case 14:
         case 16: case 17: case 18: case 19:
-        case 21: case 22: case 23: case 24: case 25: case 26: case 27:
+        case 21: case 22: case 23: case 24: case 25: case 27:
         case 28: case 29: case 30: case 31: case 32: case 33: case 34:
         case 35: case 63:
             delay_[id] = static_cast<int>(static_cast<float>(value) * r_rate_v3_);
@@ -479,18 +482,28 @@ void Sgp2Effect::helper_eec0(int a2, int a3, int a4, const uint8_t* ids) {
                  : (static_cast<int>(v6) - 56);
     int a = std::clamp(a2, 0, 127);
     uint8_t curve = ed::kAmpCurve[a];
-    // byte_100951A7[a] / byte_100951A9[a] live inside kAmpCurvePrev
-    // (base 0x100951A6).
+    // byte_100951A7[a] (memory before A8) and byte_100951A9[a].
     uint8_t prev = ed::kAmpCurvePrev[std::min(a + 1, 127)];
-    uint8_t next = ed::kAmpCurvePrev[std::min(a + 3, 127)];
+    uint8_t next = ed::kAmpCurveNext[a];
+    auto slope = [&](int diff) {
+        // Exact magic-multiply arithmetic from sub_1003EEC0:
+        // (int)((uint64)(1717986919 * a3 * diff) >> 32) >> 2.
+        int64_t prod = 1717986919LL * static_cast<int64_t>(a3) *
+                       static_cast<int64_t>(diff);
+        int32_t hi = static_cast<int32_t>(
+            static_cast<uint64_t>(prod) >> 32);
+        int q = hi / 4;
+        if (hi < 0 && hi % 4 != 0) --q;
+        return q;
+    };
     uint8_t v9 = 0;
     if (a3 < 0) {
         if (a2 != 0) {
-            int q = (a3 * (static_cast<int>(curve) - static_cast<int>(prev))) / 10;
+            int q = slope(static_cast<int>(curve) - static_cast<int>(prev));
             v9 = static_cast<uint8_t>(static_cast<int>(curve) + (q < 0 ? 1 : 0) + q);
         }
     } else {
-        int q = (a3 * (static_cast<int>(next) - static_cast<int>(curve))) / 10;
+        int q = slope(static_cast<int>(next) - static_cast<int>(curve));
         v9 = static_cast<uint8_t>(static_cast<int>(curve) + (q < 0 ? 1 : 0) + q);
     }
     uint8_t v11 = static_cast<uint8_t>(static_cast<int>(v9) + v7);
@@ -963,8 +976,8 @@ void Sgp2Effect::applier_3e680(int index) {
             B(20) = static_cast<uint16_t>(v5 + v4 + 66);
             if (B(94) == 1) {
                 A(80) = 0;
-                int v = (32768 - 24576 - 1) / 2 + 1;
-                B(22) = static_cast<uint16_t>(v);
+                v5 = (32768 - 24576 - 1) / 2 + 1;
+                B(22) = static_cast<uint16_t>(v5);
             } else {
                 A(80) = 512;
                 B(22) = 0;
@@ -1026,8 +1039,8 @@ void Sgp2Effect::applier_3e960(int index) {
             B(10) = static_cast<uint16_t>(v8 + v7 + 2);
             if (B(94) == 1) {
                 A(80) = 0;
-                int v = (32768 - 24576 - 1) / 2 + 1;
-                B(22) = static_cast<uint16_t>(v);
+                v8 = (32768 - 24576 - 1) / 2 + 1;
+                B(22) = static_cast<uint16_t>(v8);
             } else {
                 A(80) = 512;
                 B(22) = 0;
@@ -1306,7 +1319,7 @@ void Sgp2Effect::write_xg_byte(int offset, uint8_t value, uint8_t* xg_block) {
 // ---------------------------------------------------------------------------
 void Sgp2Effect::reverb_kernel(const double* input, double* out_l,
                                double* out_r) {
-    auto c = [&](int id) -> double { return static_cast<double>(pf(16 * id)); };
+    auto c = [&](int id) -> float { return pf(16 * id); };
     auto d = [&](int byte_off) -> uint32_t {
         int idx = (byte_off - 100) / 4;
         int samples = (idx >= 0 && idx < static_cast<int>(delay_.size()))
@@ -1314,17 +1327,18 @@ void Sgp2Effect::reverb_kernel(const double* input, double* out_l,
                           : 0;
         return 4u * (static_cast<uint32_t>(samples) & ~3u);
     };
-    // sub_10046F40 prefilter (P45..P50).
-    const double p45 = pf(16 * 45), p46 = pf(16 * 46), p47 = pf(16 * 47);
-    const double p48 = pf(16 * 48), p49 = pf(16 * 49), p50 = pf(16 * 50);
-    double sl[64];
+    // sub_10046F40 prefilter (P45..P50), all single-precision as in the
+    // reference SIMD kernel.
+    const float p45 = pf(16 * 45), p46 = pf(16 * 46), p47 = pf(16 * 47);
+    const float p48 = pf(16 * 48), p49 = pf(16 * 49), p50 = pf(16 * 50);
+    float sl[64];
     for (int i = 0; i < 64; ++i) {
-        double x = input[i];
-        double y1 = x * p46 + r_rev_pf_x_ * p45 + r_rev_pf_y1_ * p47;
-        double y2 = y1 * p49 + r_rev_pf_y1_ * p48 + r_rev_pf_y2_ * p50;
-        r_rev_pf_x_ = static_cast<float>(x);
-        r_rev_pf_y1_ = static_cast<float>(y1);
-        r_rev_pf_y2_ = static_cast<float>(y2);
+        float x = static_cast<float>(input[i]);
+        float y1 = x * p46 + r_rev_pf_x_ * p45 + r_rev_pf_y1_ * p47;
+        float y2 = y1 * p49 + r_rev_pf_y1_ * p48 + r_rev_pf_y2_ * p50;
+        r_rev_pf_x_ = x;
+        r_rev_pf_y1_ = y1;
+        r_rev_pf_y2_ = y2;
         sl[i] = y2;
     }
     const uint32_t mask = 0x7FFFCu;
@@ -1332,30 +1346,30 @@ void Sgp2Effect::reverb_kernel(const double* input, double* out_l,
     auto ring_index = [&](uint32_t del) -> uint32_t {
         return ((pos + del) & mask) >> 2;
     };
-    auto load = [&](int field, double o[4]) {
+    auto load = [&](int field, float o[4]) {
         uint32_t i = ring_index(d(field));
         for (int k = 0; k < 4; ++k) o[k] = reverb_ring_[(i + k) & 0x1FFFFu];
     };
-    auto store = [&](int field, const double v[4]) {
+    auto store = [&](int field, const float v[4]) {
         uint32_t i = ring_index(d(field));
         for (int k = 0; k < 4; ++k)
-            reverb_ring_[(i + k) & 0x1FFFFu] = static_cast<float>(v[k]);
+            reverb_ring_[(i + k) & 0x1FFFFu] = v[k];
     };
-    auto add4 = [](const double a[4], const double b[4], const double c2[4],
-                   const double d2[4], double o[4]) {
+    auto add4 = [](const float a[4], const float b[4], const float c2[4],
+                   const float d2[4], float o[4]) {
         for (int i = 0; i < 4; ++i) o[i] = a[i] + b[i] + c2[i] + d2[i];
     };
-    auto prev_lane = [](const double cur[4], float* hist, double o[4]) {
+    auto prev_lane = [](const float cur[4], float* hist, float o[4]) {
         o[0] = *hist; o[1] = cur[0]; o[2] = cur[1]; o[3] = cur[2];
-        *hist = static_cast<float>(cur[3]);
+        *hist = cur[3];
     };
-    double a[4], b[4], c2[4], d2[4], e[4], r132[4], r144[4], r148[4];
-    double r152[4], r172[4], r192[4], r212[4], r220[4], r228[4], r352[4];
+    float a[4], b[4], c2[4], d2[4], e[4], r132[4], r144[4], r148[4];
+    float r152[4], r172[4], r192[4], r212[4], r220[4], r228[4], r352[4];
     for (int grp = 0; grp < 16; ++grp) {
-        double in[4];
+        float in[4];
         for (int k = 0; k < 4; ++k) in[k] = sl[grp * 4 + k];
         load(352, r352); load(132, r132);
-        double sum[4], t30[4], t33[4];
+        float t30[4], t33[4];
         load(100, a); load(104, b); load(108, c2); load(112, d2);
         add4(a, b, c2, d2, e);
         for (int k = 0; k < 4; ++k) t30[k] = r352[k] * c(27) + e[k] * c(28);
@@ -1364,21 +1378,23 @@ void Sgp2Effect::reverb_kernel(const double* input, double* out_l,
         for (int k = 0; k < 4; ++k) t33[k] = r352[k] * c(32) + e[k] * c(33);
         load(144, r144); load(152, r152);
         load(172, r172); load(192, r192);
-        double t40[4], t41[4];
+        float t40[4], t41[4];
         for (int k = 0; k < 4; ++k) t40[k] = r132[k] * c(44) + r144[k] * c(43);
         for (int k = 0; k < 4; ++k) t41[k] = t40[k] * c(59) + r152[k] * c(58);
         for (int k = 0; k < 4; ++k) {
-            out_l[grp * 4 + k] = t30[k] * c(72) + r172[k] * c(71);
-            out_r[grp * 4 + k] = t33[k] * c(84) + r192[k] * c(83);
+            out_l[grp * 4 + k] =
+                static_cast<double>(t30[k] * c(72) + r172[k] * c(71));
+            out_r[grp * 4 + k] =
+                static_cast<double>(t33[k] * c(84) + r192[k] * c(83));
         }
         load(148, r148); load(212, r212); load(220, r220); load(228, r228);
-        double p148[4], p212[4], p220[4], p228[4];
+        float p148[4], p212[4], p220[4], p228[4];
         prev_lane(r148, &r_rev_hist_[0], p148);
         prev_lane(r212, &r_rev_hist_[1], p212);
         prev_lane(r220, &r_rev_hist_[2], p220);
         prev_lane(r228, &r_rev_hist_[3], p228);
-        double s224[4], s232[4], s236[4], s240[4];
-        double s164[4], s184[4], s196[4], s216[4], s168[4];
+        float s224[4], s232[4], s236[4], s240[4];
+        float s164[4], s184[4], s196[4], s216[4], s168[4];
         for (int k = 0; k < 4; ++k) {
             s224[k] = t41[k] * c(91) + r148[k] * c(90) + p148[k] * c(89);
             s232[k] = t41[k] * c(94) + r212[k] * c(93) + p212[k] * c(92);
@@ -1393,7 +1409,6 @@ void Sgp2Effect::reverb_kernel(const double* input, double* out_l,
         store(224, s224); store(232, s232); store(236, s236); store(240, s240);
         store(164, s164); store(184, s184); store(196, s196); store(216, s216);
         store(168, s168);
-        (void)sum;
         pos = (pos - 16u) & mask;
     }
     r_rev_cursor_ = static_cast<int>(pos);
@@ -1563,10 +1578,8 @@ void Sgp2Effect::process_chunk(double* dry_l, double* dry_r,
     auto ramp_coeff = [&](double target) {
         const double step = 5.0 / 64.0;
         if (target < 0.0) {
-            int blocks = static_cast<int>(std::ceil(-target / step - 1e-9));
-            if (block_index >= blocks) return target;
-            if (block_index > 0) return -step * block_index;
-            return 0.0;
+            const double v = -step * block_index;
+            return v <= target ? target : v;
         }
         return target;
     };

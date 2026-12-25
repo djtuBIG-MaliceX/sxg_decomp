@@ -34,18 +34,29 @@ parity.
   (offsets 2–11, 16–21), reverb return/pan (12/13), chorus parameters
   (34–43, 48–53), and chorus return/pan/send-to-reverb (44/45/46) through
   `sub_1002E540`/`sub_1002E720`/`sub_1002E9E0` and its attenuation tables.
-- Parity vs `SGP2.OLD` (44.1 kHz, block 512, 0.5 s probes; dry baseline
-  native/reference `1.215x`):
-  - Reverb reachable types: spectral `0.983–0.993`, RMS `1.193–1.336x`;
-    types 8/18 (`1.336x`) and 7 (`1.314x`) retain small level offsets.
-  - Chorus 1–8/12–20: spectral `0.988–0.995`, RMS `1.130–1.255x`.
-  - Pre-note parameter edits/routing: spectral `0.987–0.992`, RMS
-    `1.199–1.276x`; mid-note edits have the documented 512-frame reference
-    quantization timing caveat.
+- Final reference-state and parity pass (44.1 kHz, block 512, 0.5 s probes;
+  dry baseline native/reference `1.215x`):
+  - Dumped/matched `SGP2.OLD` helper A/B, renderer P/Q, delay, cursor, and
+    LFO state against `Sgp2Effect`.
+  - Fixed F450 mode 0/1 Q lookup (frequency tables use `kFilterQ[q]`
+    directly; this removed reverb type 3/7/8/14/18 level offsets), renderer
+    conversion/smoothing precision, EEC0 magic-multiply slope arithmetic and
+    exact A7/A8/A9 curves, chorus B94=1 delay base in `3E680`/`3E960`
+    (removed c13/c8 offsets), renderer id26 rejection, and reverb kernel
+    float32 arithmetic. Extracted F450 frequency tables for 11025, 22050,
+    33075, 44100, 48000, and 96000 Hz.
+  - Reverb reachable types: spectral `0.988–0.993`, RMS `1.191–1.242x`.
+  - Chorus 1–8/12–20: spectral `0.988–0.995`, RMS `1.217–1.255x`.
+  - Pre-note parameter edits/routing: spectral `0.981–0.992`, RMS
+    `1.199–1.275x`; mid-note edits retain the 512-frame reference
+    quantization timing caveat. Offsets 86–90 and 112–117 probe as
+    audio-inert variation controls in `SGP2.OLD`.
 - Added deterministic tests for distinct reverb/chorus algorithms, live
   parameter/routing edits; `sxg_sgp2_tests` passes 13 cases / 297 assertions.
-- Residuals: small reverb 7/8/18 and chorus c13 level offsets; F450 tables
-  extracted for 44.1 kHz only; Effect3/variation routing remains ignored.
+- Residuals: remaining `~±2–3%` wet/dry scatter tracks the pre-existing SGP2
+  voice/synth dry waveform difference (dry spectral `0.991`), not effect
+  coefficient state; non-44.1k synth parity is outside the calibrated SGP2
+  path; Effect3/variation remains parsed/ignored as audio-inert.
 
 ## 2026-12-25 effect routing, AutoWah, and GS block completion
 

@@ -334,11 +334,19 @@ instead of the earlier fixed type-1 approximation:
   `sub_1002E9E0` and its attenuation tables; parameter writes go through
   the manager clamp tables and helper appliers. Offsets belonging to the
   audio-inert variation block remain ignored.
+- **Reference-state validation:** after the latest parity pass, helper A/B
+  parameters, renderer P/Q values, delay lengths, and cursor/phase state
+  were dumped from `SGP2.OLD` and compared against the native effect object.
+  The EEC0 magic-multiply slope arithmetic, exact A7/A8/A9 curve tables,
+  F450 mode 0/1 Q lookup, renderer double-precision conversion/smoothing,
+  B94=1 chorus delay base, and float32 reverb kernel arithmetic are matched;
+  only unused helper A24/B62 and renderer scratch slots differ.
 - **Verification:** reverb 1–18 and chorus 1–8/12–20 sweeps, live pre-note
   parameter edits, return/pan/send edits, and reset/default checks are
   compared with `SGP2.OLD` in `docs/09-effect-parity-validation.md`.
-  F450 frequency tables are extracted for 44.1 kHz, the parity target;
-  `f300`/`f380`/`f400` include the other reference sample-rate multipliers.
+  F450 frequency tables are extracted for all reference rates (11025,
+  22050, 33075, 44100, 48000, 96000); 44.1 kHz remains the verified SGP2
+  parity target because the pre-existing SGP2 synth path is calibrated there.
 
 ## Variation routing, voice sends, and GS effect block (2026-12-25)
 
