@@ -221,16 +221,21 @@ parity.
 ### SGP2 mono mode and CC73/LFO envelope parity (DONE)
 
 - SGP2 mono mode: CC126 values 0..16 set `Part::mono_mode` (SGP2 part+7);
-  CC127 value 0 restores poly. The engine maintains an 8-key held-note stack
-  and `mono_current_note`. New notes retune the sounding layer voices in
-  place when the layer count matches (including across sample zones),
-  preserving envelope/decay and applying portamento from the prior pitch;
-  layer-count mismatches respawn. Releasing the current key restores the
-  highest held key with portamento; releasing an older held key leaves the
+  CC127 value 0 restores poly. The engine maintains an 8-key held-note stack,
+  `mono_current_note`, and `mono_voice_slots` (up to four saved voice-slot
+  indices per part). Every mono note change stops the previous layer voices
+  immediately and initializes the target note's zone/sample/layer selection
+  into those saved slots, stealing the saved slot back if another channel
+  has occupied it. The slot's velocity-curve setup and current amplitude-EG
+  dynamic state are carried across the zone reinitialization, matching
+  SGP2.OLD element+524 and element+468/+478 probes. Portamento glides from
+  the previous sounding key. Releasing the current key restores the highest
+  held key into the same slots; releasing an older held key leaves the
   current note sounding; releasing the last key stops the mono voice
-  immediately (Hold1 still defers). `CC126=127` alone remains poly, matching
-  SGP2.OLD. `tests/sgp2_test.cpp` covers mono layer retuning, held-note
-  restoration, portamento glide crossing and CC127 poly restore.
+  immediately (Hold1 still defers). `CC126=127` alone remains poly.
+  `tests/sgp2_test.cpp` covers held-note restoration, portamento glide
+  crossing, CC127 poly restore, and explicit saved-slot reuse under a
+  two-voice pool with cross-channel stealing.
 - CC73 attack/initial level: the mapped attack index before the 0..126 clamp
   chooses the start level (sub[8] for >127, else sub[7]) via `sub_1000BC10`.
   This fixes patches with raw attack 128 (piano PC0/harmonica PC23) switching
@@ -245,9 +250,20 @@ parity.
   (CC73 64/72/80/96; CC72 0/32/64/80/96/112/127) now match native envelopes
   and levels (peak ratio ~1.22); piano PC0 CC73=80 also matches. Full OHC40
   SGP2 render ratio 1.232 (normal dry calibration), spectral similarity
-  0.785; isolated GABBERXG3 channel-0 render ratio 0.992, with program87
-  mono held-note restore pitch/spectrum matching reference.
-- `sxg_sgp2_tests` is now 599 assertions / 27 cases; ctest 4/4.
+  0.785.
+- GABBERXG3 mono verification after slot-reuse rework: isolated channel-0
+  render ratio 1.031, spectral similarity 0.783, 20 ms envelope correlation
+  0.816; full GABBERXG3 ratio 1.038, similarity 0.778, envelope correlation
+  0.796. Controlled program87 dry mono probes: long-note 19→59→restore
+  ratio 1.047 / similarity 0.911, same-zone 19→30→restore ratio 1.151 /
+  similarity 0.978. Reference probes showed each mono transition creates
+  target-zone element state while preserving the previous velocity-curve
+  setup and legato/EG runtime fields.
+- Open parity item: standalone program87 high-zone envelope/level calibration
+  still differs (reference decays while native holds near-constant and runs
+  ~1.28x on dry standalone note 59 velocity 127), contributing to the
+  residual GABBER spectral similarity.
+- `sxg_sgp2_tests` is now 609 assertions / 27 cases; ctest 4/4.
 
 ### SGP2 RPN/NRPN selector mutual cancellation (DONE)
 

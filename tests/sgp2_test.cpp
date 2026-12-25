@@ -1028,7 +1028,7 @@ TEST_CASE("SGP2 CC73 start level and LFO amplitude preserve attack shape") {
     REQUIRE(rms(lfo_pcm) > rms(plain_pcm) * 0.15);
 }
 
-TEST_CASE("SGP2 mono mode retunes held notes and restores the previous key") {
+TEST_CASE("SGP2 mono mode reuses voice slots and restores the previous key") {
     auto bytes = make_metadata();
     auto le32_at = [&](size_t off) {
         return static_cast<uint32_t>(bytes[off]) |
@@ -1059,7 +1059,8 @@ TEST_CASE("SGP2 mono mode retunes held notes and restores the previous key") {
     REQUIRE(engine.note_on(0, 48, 100));
     REQUIRE(engine.active_voice_count() == 1);
     REQUIRE(engine.active_voice_count(0, 48) == 1);
-    // A new key steals/retunes the mono voice.
+    // A new key stops the old mono voice and starts the new zone layers in
+    // the part's saved mono slot(s).
     REQUIRE(engine.note_on(0, 60, 100));
     REQUIRE(engine.active_voice_count() == 1);
     REQUIRE(engine.active_voice_count(0, 60) == 1);
@@ -1115,6 +1116,24 @@ TEST_CASE("SGP2 mono mode retunes held notes and restores the previous key") {
     REQUIRE(glide.note_on(0, 48, 100));
     REQUIRE(glide.note_on(0, 60, 100));
     REQUIRE(glide.active_voice_count() == 2);
+
+    // Mono note changes reuse the part's saved voice slot(s). With a
+    // two-voice pool, channel 1's second note steals channel 0's mono slot;
+    // the next mono note must steal that exact slot back from channel 1's
+    // second note, not the globally oldest voice (channel 1's first note).
+    sxg::Sgp2Engine reuse;
+    reuse.configure(meta, wave, 44100, 2);
+    reuse.control_change(0, 126, 1);  // mono on channel 0
+    REQUIRE(reuse.note_on(0, 48, 100));  // slot 0
+    REQUIRE(reuse.note_on(1, 50, 100));  // slot 1
+    REQUIRE(reuse.note_on(1, 55, 100));  // steals slot 0
+    REQUIRE(reuse.active_voice_count(0, 48) == 0);
+    REQUIRE(reuse.active_voice_count(1, 50) == 1);
+    REQUIRE(reuse.active_voice_count(1, 55) == 1);
+    REQUIRE(reuse.note_on(0, 60, 100));  // reuses slot 0
+    CHECK(reuse.active_voice_count(0, 60) == 1);
+    CHECK(reuse.active_voice_count(1, 55) == 0);
+    CHECK(reuse.active_voice_count(1, 50) == 1);
 }
 
 TEST_CASE("SGP2 GS reset maps Bank Select to bank 119 and drums to 120") {

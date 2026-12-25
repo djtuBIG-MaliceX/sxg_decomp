@@ -157,6 +157,10 @@ private:
         int mono_note_count = 0;
         int mono_current_note = -1;
         int mono_last_velocity = 0;
+        // Last voice-slot indices used by this part's mono layers (up to 4).
+        // Mono note changes reinitialize these slots in place rather than
+        // consuming new slots from the global pool.
+        std::array<int, 4> mono_voice_slots{{-1, -1, -1, -1}};
     };
 
     struct Voice {
@@ -350,10 +354,12 @@ private:
     void release_voice(Voice& voice);
     void reset_mono_state(Part& part);
     void clear_mono_voices(int channel);
-    bool retune_mono_voices(int channel, int note, int velocity);
+    bool start_mono_note(int channel, int note, int velocity,
+                         int portamento_source);
     Voice* allocate_voice();
     bool start_zone_voice(int channel, int note, int velocity,
-                          const sgp2::EntryMatch& match);
+                          const sgp2::EntryMatch& match,
+                          int preferred_slot = -1, int* out_slot = nullptr);
     double sample_at(double frame) const;
     void reset_effect1_parameters();
 

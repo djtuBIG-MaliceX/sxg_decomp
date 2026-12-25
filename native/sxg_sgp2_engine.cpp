@@ -1300,7 +1300,8 @@ Sgp2Engine::Voice* Sgp2Engine::allocate_voice() {
 }
 
 bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
-                                  const sgp2::EntryMatch& match) {
+                                  const sgp2::EntryMatch& match,
+                                  int preferred_slot, int* out_slot) {
     if (match.voice_index >= metadata_.voices.size()) {
         return false;
     }
@@ -1333,10 +1334,20 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     if (end_frame <= start_frame) {
         return false;
     }
-    Voice* voice = allocate_voice();
+    Voice* voice = nullptr;
+    if (preferred_slot >= 0 &&
+        preferred_slot < static_cast<int>(voices_.size())) {
+        // Mono mode reinitializes the part's saved slot even if another
+        // channel has since occupied it, matching the reference's
+        // last-allocated mono voice reuse.
+        voice = &voices_[static_cast<size_t>(preferred_slot)];
+    } else {
+        voice = allocate_voice();
+    }
     if (voice == nullptr) {
         return false;
     }
+    const int voice_slot = static_cast<int>(voice - voices_.data());
     *voice = Voice{};
     voice->active = true;
     voice->channel = clamp_channel(channel);
@@ -1353,6 +1364,9 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     // every channel, and bank 0 on channel 10 as a melodic voice.
     const bool drum_voice = voice_meta.field1 != 0;
     const bool one_shot = rec.one_shot;
+    if (out_slot != nullptr) {
+        *out_slot = voice_slot;
+    }
     voice->loop = false;
     if (!one_shot && rec.loop_frames > 0) {
         // The reference engine loops the stored post-anchor region directly
@@ -2011,6 +2025,7 @@ void Sgp2Engine::reset_mono_state(Part& part) {
     part.mono_note_count = 0;
     part.mono_current_note = -1;
     part.mono_last_velocity = 0;
+    part.mono_voice_slots.fill(-1);
 }
 
 void Sgp2Engine::clear_mono_voices(int channel) {
@@ -2022,40 +2037,145 @@ void Sgp2Engine::clear_mono_voices(int channel) {
     }
 }
 
-bool Sgp2Engine::retune_mono_voices(int channel, int note, int velocity) {
+bool Sgp2Engine::start_mono_note(int channel, int note, int velocity,
+                                 int portamento_source) {
     const int ch = clamp_channel(channel);
     const int n = clamp_note(note);
-    const Part& p = parts_[static_cast<size_t>(ch)];
-    bool retuned = false;
-    for (auto& voice : voices_) {
-        if (!voice.active || voice.channel != ch || voice.drum_voice ||
-            voice.releasing) {
-            continue;
-        }
-        const int old_note = voice.note;
-        const double delta_cents =
-            static_cast<double>(n - old_note) * 100.0;
-        const double old_remaining = voice.portamento_remaining_cents;
-        if (delta_cents != 0.0) {
-            // Shift the base pitch to the new target while preserving the
-            // sounding pitch as the start of a new glide.  Any in-progress
-            // glide is folded into the new remaining distance so an
-            // interrupted transition stays continuous.
-            voice.base_ratio *= std::pow(2.0, delta_cents / 1200.0);
-            if (p.portamento) {
-                voice.portamento_remaining_cents =
-                    old_remaining - delta_cents;
-                voice.portamento_active = true;
-            } else {
-                voice.portamento_remaining_cents = 0.0;
-                voice.portamento_active = false;
+    const int vel = std::clamp(velocity, 1, 127);
+    Part& p = parts_[static_cast<size_t>(ch)];
+    if (!p.active_voice_valid || p.active_voice >= metadata_.voices.size()) {
+        return false;
+    }
+    const uint16_t voice_index = p.active_voice;
+    auto matches = metadata_.find_entries(voice_index, static_cast<uint8_t>(n),
+                                          static_cast<uint8_t>(vel), 0);
+    if (matches.empty()) {
+        matches = metadata_.find_entries(voice_index, static_cast<uint8_t>(n),
+                                         static_cast<uint8_t>(vel), 0xFF);
+    }
+    if (matches.empty()) {
+        return false;
+    }
+    std::array<sgp2::EntryMatch, 4> layers{};
+    size_t layer_count = 0;
+    for (const auto& match : matches) {
+        const sgp2::ZoneEntry& entry =
+            metadata_.voices[match.voice_index].groups[match.group_index]
+                .entries[match.entry_index];
+        bool duplicate = false;
+        for (size_t i = 0; i < layer_count; ++i) {
+            const sgp2::ZoneEntry& prev =
+                metadata_.voices[layers[i].voice_index]
+                    .groups[layers[i].group_index]
+                    .entries[layers[i].entry_index];
+            if (prev.param_index == entry.param_index) {
+                duplicate = true;
+                break;
             }
         }
-        voice.note = n;
-        voice.velocity = velocity;
-        retuned = true;
+        if (duplicate) {
+            continue;
+        }
+        if (layer_count < layers.size()) {
+            layers[layer_count++] = match;
+        }
+        if (layer_count >= layers.size()) {
+            break;
+        }
     }
-    return retuned;
+    if (layer_count == 0) {
+        return false;
+    }
+    struct MonoEgState {
+        bool valid = false;
+        bool eg_releasing = false;
+        bool eg_attack_slope_flag = true;
+        bool eg_release_high = false;
+        bool eg_release_slope_flag = false;
+        int eg_state = 0;
+        int eg_level = 0;
+        int eg_delay = 0;
+        double eg_attack_slope = 0.0;
+        double eg_attack_intercept = 1.0;
+        double eg_gain_prev = 1.0;
+        double eg_gain_curr = 1.0;
+    };
+    std::array<MonoEgState, 4> saved_eg{};
+    std::array<int, 4> saved_velocity{{-1, -1, -1, -1}};
+    for (size_t i = 0; i < p.mono_voice_slots.size(); ++i) {
+        const int slot = p.mono_voice_slots[i];
+        if (slot < 0 || slot >= static_cast<int>(voices_.size())) {
+            continue;
+        }
+        const Voice& old = voices_[static_cast<size_t>(slot)];
+        if (!old.active || old.channel != ch || old.drum_voice) {
+            continue;
+        }
+        // A mono note change reuses the previous voice runtime's velocity
+        // setup (level/velocity curves), while the target note's velocity is
+        // still used to pick the zone/layers above.
+        saved_velocity[i] = old.velocity;
+        if (!old.eg_available) {
+            continue;
+        }
+        MonoEgState& s = saved_eg[i];
+        s.valid = true;
+        s.eg_releasing = old.eg_releasing;
+        s.eg_attack_slope_flag = old.eg_attack_slope_flag;
+        s.eg_release_high = old.eg_release_high;
+        s.eg_release_slope_flag = old.eg_release_slope_flag;
+        s.eg_state = old.eg_state;
+        s.eg_level = old.eg_level;
+        s.eg_delay = old.eg_delay;
+        s.eg_attack_slope = old.eg_attack_slope;
+        s.eg_attack_intercept = old.eg_attack_intercept;
+        s.eg_gain_prev = old.eg_gain_prev;
+        s.eg_gain_curr = old.eg_gain_curr;
+    }
+    // SGP2 mono note changes stop the previous voice(s) immediately and
+    // start the new zone layers in the part's saved voice slots.  The new
+    // layer takes its own sample/parameters/velocity, carries the current
+    // envelope state over (so held-note changes do not reset the attack), and
+    // glides from the previous sounding key when portamento is enabled.
+    clear_mono_voices(ch);
+    p.portamento_source_note = portamento_source;
+    bool started = false;
+    for (size_t i = 0; i < layer_count; ++i) {
+        const int preferred = p.mono_voice_slots[i];
+        const int spawn_velocity =
+            (i < saved_velocity.size() && saved_velocity[i] > 0)
+                ? saved_velocity[i]
+                : vel;
+        int used_slot = -1;
+        if (start_zone_voice(ch, n, spawn_velocity, layers[i], preferred,
+                             &used_slot)) {
+            if (i < p.mono_voice_slots.size()) {
+                p.mono_voice_slots[i] = used_slot;
+            }
+            if (i < saved_eg.size() && saved_eg[i].valid &&
+                used_slot >= 0 &&
+                used_slot < static_cast<int>(voices_.size())) {
+                Voice& fresh = voices_[static_cast<size_t>(used_slot)];
+                if (fresh.eg_available) {
+                    const MonoEgState& s = saved_eg[i];
+                    fresh.eg_releasing = s.eg_releasing;
+                    fresh.eg_attack_slope_flag = s.eg_attack_slope_flag;
+                    fresh.eg_release_high = s.eg_release_high;
+                    fresh.eg_release_slope_flag = s.eg_release_slope_flag;
+                    fresh.eg_state = s.eg_state;
+                    fresh.eg_level = s.eg_level;
+                    fresh.eg_delay = s.eg_delay;
+                    fresh.eg_attack_slope = s.eg_attack_slope;
+                    fresh.eg_attack_intercept = s.eg_attack_intercept;
+                    fresh.eg_gain_prev = s.eg_gain_prev;
+                    fresh.eg_gain_curr = s.eg_gain_curr;
+                }
+            }
+            started = true;
+        }
+    }
+    p.portamento_source_note = n;
+    return started;
 }
 
 bool Sgp2Engine::note_on(int channel, int note, int velocity,
@@ -2092,6 +2212,47 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
     }
     if (matches.empty()) {
         return false;
+    }
+    const bool drum_patch = metadata_.voices[voice_index].field1 != 0;
+    if (p.mono_mode && !drum_patch) {
+        // SGP2 mono mode: each new Note On stops the previous layer voices
+        // and starts the new note's zone layers in the part's saved mono
+        // slots (reusing the same slots).  The held-note stack determines
+        // which key is restored when the current key is released.
+        const int source = p.mono_current_note >= 0
+            ? p.mono_current_note
+            : p.portamento_source_note;
+        if (!start_mono_note(ch, n, velocity, source)) {
+            return false;
+        }
+        auto& notes = p.mono_notes;
+        auto& vels = p.mono_notes_vel;
+        int found = -1;
+        for (int k = 0; k < p.mono_note_count; ++k) {
+            if (notes[static_cast<size_t>(k)] == static_cast<uint8_t>(n)) {
+                found = k;
+                break;
+            }
+        }
+        if (found >= 0) {
+            vels[static_cast<size_t>(found)] = static_cast<uint8_t>(velocity);
+        } else if (p.mono_note_count < 8) {
+            notes[static_cast<size_t>(p.mono_note_count)] =
+                static_cast<uint8_t>(n);
+            vels[static_cast<size_t>(p.mono_note_count)] =
+                static_cast<uint8_t>(velocity);
+            ++p.mono_note_count;
+        } else {
+            for (int k = 1; k < 8; ++k) {
+                notes[static_cast<size_t>(k - 1)] = notes[static_cast<size_t>(k)];
+                vels[static_cast<size_t>(k - 1)] = vels[static_cast<size_t>(k)];
+            }
+            notes[7] = static_cast<uint8_t>(n);
+            vels[7] = static_cast<uint8_t>(velocity);
+        }
+        p.mono_last_velocity = velocity;
+        p.mono_current_note = n;
+        return true;
     }
     // XG Drum Setup Alt Group exclusivity: triggering a drum note with a
     // nonzero alt group immediately stops active voices in the same group
@@ -2142,80 +2303,14 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
         }
     }
 
-    const bool drum_patch = metadata_.voices[voice_index].field1 != 0;
-    const bool mono = p.mono_mode && !drum_patch;
-    if (mono) {
-        // SGP2 mono mode keeps an 8-key held-note stack. The newest note is
-        // the current sounding note; releasing it retunes the monophonic
-        // voice(s) back to the highest still-held key (with portamento when
-        // CC65 is enabled).
-        auto& notes = p.mono_notes;
-        auto& vels = p.mono_notes_vel;
-        int found = -1;
-        for (int k = 0; k < p.mono_note_count; ++k) {
-            if (notes[static_cast<size_t>(k)] == static_cast<uint8_t>(n)) {
-                found = k;
-                break;
-            }
-        }
-        if (found >= 0) {
-            vels[static_cast<size_t>(found)] = static_cast<uint8_t>(velocity);
-        } else if (p.mono_note_count < 8) {
-            notes[static_cast<size_t>(p.mono_note_count)] =
-                static_cast<uint8_t>(n);
-            vels[static_cast<size_t>(p.mono_note_count)] =
-                static_cast<uint8_t>(velocity);
-            ++p.mono_note_count;
-        } else {
-            for (int k = 1; k < 8; ++k) {
-                notes[static_cast<size_t>(k - 1)] = notes[static_cast<size_t>(k)];
-                vels[static_cast<size_t>(k - 1)] = vels[static_cast<size_t>(k)];
-            }
-            notes[7] = static_cast<uint8_t>(n);
-            vels[7] = static_cast<uint8_t>(velocity);
-        }
-        p.mono_last_velocity = velocity;
-
-        std::array<Voice*, 4> held{};
-        size_t held_count = 0;
-        bool overflow = false;
-        for (auto& voice : voices_) {
-            if (!voice.active || voice.channel != ch || voice.drum_voice ||
-                voice.releasing) {
-                continue;
-            }
-            if (held_count < held.size()) {
-                held[held_count++] = &voice;
-            } else {
-                overflow = true;
-            }
-        }
-        // SGP2 mono legato retunes the sounding layer voices in place even
-        // when the new key crosses into a different sample zone; this
-        // preserves the envelope/decay while portamento supplies the new
-        // pitch.  Only a layer-count mismatch falls back to respawning.
-        const bool can_retune =
-            !overflow && layer_count > 0 && held_count == layer_count;
-        if (can_retune) {
-            retune_mono_voices(ch, n, velocity);
-            p.mono_current_note = n;
-            p.portamento_source_note = n;
-            return true;
-        }
-        clear_mono_voices(ch);
-    }
-
     bool started = false;
     for (size_t i = 0; i < layer_count; ++i) {
         if (start_zone_voice(ch, n, velocity, *layers[i].match)) {
             started = true;
         }
     }
-    if (mono) {
-        p.mono_current_note = n;
-    }
     // SGP2 tracks the last real Note On as the portamento source even when
-    // that note has already been released (poly and mono probes agree).
+    // that note has already been released.
     p.portamento_source_note = n;
     return started;
 }
@@ -2253,8 +2348,15 @@ void Sgp2Engine::note_off(int channel, int note) {
                     target, static_cast<int>(notes[static_cast<size_t>(k)]));
             }
             if (target >= 0) {
-                retune_mono_voices(ch, target, part.mono_last_velocity);
-                part.mono_current_note = target;
+                // Restore the highest held key by reusing the mono voice
+                // slots for the restored note's zone layers, gliding from
+                // the released key when portamento is enabled.
+                if (start_mono_note(ch, target, part.mono_last_velocity, n)) {
+                    part.mono_current_note = target;
+                } else {
+                    clear_mono_voices(ch);
+                    part.mono_current_note = -1;
+                }
                 return;
             }
         }
