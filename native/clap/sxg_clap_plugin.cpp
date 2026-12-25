@@ -34,7 +34,8 @@ bool load_engine(PluginState& p) {
     return p.synth.load(plugin_dir, "sxg_plugin_clap");
 }
 
-void handle_event(PluginState& p, const clap_event_header_t* ev) {
+void queue_event(PluginState& p, const clap_event_header_t* ev,
+                 uint32_t frame_offset) {
     if (ev == nullptr) {
         return;
     }
@@ -42,27 +43,28 @@ void handle_event(PluginState& p, const clap_event_header_t* ev) {
         case CLAP_EVENT_NOTE_ON: {
             const auto* e = reinterpret_cast<const clap_event_note_t*>(ev);
             int vel = static_cast<int>(e->velocity * 127.0 + 0.5);
-            if (vel <= 0) {
-                p.synth.note_off(e->channel, e->key);
-            } else {
-                p.synth.note_on(e->channel, e->key, std::min(vel, 127));
-            }
+            p.synth.queue_note_on(static_cast<int>(frame_offset),
+                                  e->channel, e->key,
+                                  std::min(vel, 127));
             break;
         }
         case CLAP_EVENT_NOTE_OFF: {
             const auto* e = reinterpret_cast<const clap_event_note_t*>(ev);
-            p.synth.note_off(e->channel, e->key);
+            p.synth.queue_note_off(static_cast<int>(frame_offset),
+                                   e->channel, e->key);
             break;
         }
         case CLAP_EVENT_MIDI: {
             const auto* e = reinterpret_cast<const clap_event_midi_t*>(ev);
-            p.synth.handle_midi_bytes(e->data, 3);
+            p.synth.queue_midi_bytes(static_cast<int>(frame_offset),
+                                     e->data, 3);
             break;
         }
         case CLAP_EVENT_MIDI_SYSEX: {
             const auto* e = reinterpret_cast<const clap_event_midi_sysex_t*>(ev);
             if (e->buffer != nullptr && e->size >= 3 && e->buffer[0] == 0xF0) {
-                p.synth.handle_sysex(e->buffer, e->size);
+                p.synth.queue_midi_bytes(static_cast<int>(frame_offset),
+                                         e->buffer, e->size);
             }
             break;
         }
@@ -144,7 +146,6 @@ clap_process_status CLAP_ABI plugin_process(const clap_plugin_t* plugin,
         p->max_frames = std::max<uint32_t>(process->frames_count, 1);
         p->pcm.resize(static_cast<size_t>(p->max_frames) * 2);
     }
-    uint32_t pos = 0;
     const clap_input_events_t* events = process->in_events;
     const uint32_t count = events != nullptr ? events->size(events) : 0;
     for (uint32_t i = 0; i < count; ++i) {
@@ -152,22 +153,11 @@ clap_process_status CLAP_ABI plugin_process(const clap_plugin_t* plugin,
         if (ev == nullptr) {
             continue;
         }
-        uint32_t t = ev->time;
-        if (t < pos) {
-            t = pos;
-        }
-        if (t > process->frames_count) {
-            t = process->frames_count;
-        }
-        if (t > pos) {
-            render_segment(*p, process, pos, t - pos);
-            pos = t;
-        }
-        handle_event(*p, ev);
+        const uint32_t t =
+            std::min<uint32_t>(ev->time, process->frames_count);
+        queue_event(*p, ev, t);
     }
-    if (pos < process->frames_count) {
-        render_segment(*p, process, pos, process->frames_count - pos);
-    }
+    render_segment(*p, process, 0, process->frames_count);
     return CLAP_PROCESS_CONTINUE;
 }
 

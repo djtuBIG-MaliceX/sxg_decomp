@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <vector>
 
@@ -28,8 +29,17 @@ public:
     void handle_midi_bytes(const uint8_t* data, uint32_t size);
     void handle_sysex(const uint8_t* data, uint32_t size);
 
-    // Renders frames of stereo int16 PCM in 512-frame engine blocks.
-    // Fills pcm with silence when the engine is not loaded.
+    // Queue MIDI for the next render_pcm call. frame_offset is relative to
+    // the start of that call (host process block). Events are applied at the
+    // engine's native scheduling boundaries while rendering.
+    void queue_midi_bytes(int frame_offset, const uint8_t* data, uint32_t size);
+    void queue_note_on(int frame_offset, int channel, int note, int velocity);
+    void queue_note_off(int frame_offset, int channel, int note);
+
+    // Renders frames of stereo int16 PCM. The engine is clocked in its
+    // native 512-frame (S-YXG50) or 64-frame (SGP2) quanta and the remains
+    // are buffered across host blocks so arbitrary DAW buffer sizes stay
+    // continuous. Fills pcm with silence when the engine is not loaded.
     void render_pcm(int frames, int16_t* pcm);
 
     NativeEngine& engine() { return engine_; }
@@ -56,7 +66,16 @@ private:
         int b = 0;
     };
 
+    struct ScheduledEvent {
+        int64_t frame = 0;
+        uint64_t order = 0;
+        std::vector<uint8_t> bytes;
+    };
+
     void handle_midi(const MidiMessage& msg);
+    void dispatch_events_through(int64_t inclusive_frame);
+    void flush_late_events();
+    static void native_dispatch_callback(void* context, int64_t output_offset);
 
     Metadata metadata_;
     bank::WaveBank wave_bank_;
@@ -70,6 +89,10 @@ private:
     std::array<int, 16> bank_msb_{};
     std::array<int, 16> bank_lsb_{};
     std::array<int, 16> program_{};
+    std::deque<ScheduledEvent> scheduled_events_;
+    std::deque<int16_t> pending_pcm_;
+    uint64_t delivered_frames_ = 0;
+    uint64_t event_sequence_ = 0;
 };
 
 }  // namespace sxg

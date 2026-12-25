@@ -466,6 +466,167 @@ TEST_CASE("SGP2 RPN pitch bend sensitivity changes the bend range") {
     REQUIRE(d1 != d2);
 }
 
+TEST_CASE("SGP2 channel 10 keeps its drum bank by default") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_fallback_metadata());
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(12000 + 500 * f);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+
+    // Bank 0/0 program 0 is voice 0 (key 50); bank 127/0 program 0 is
+    // drum voice 8 (key 58). A melodic bank select on channel 10 must stay
+    // on the drum bank unless the config.ini opt-in is enabled.
+    sxg::Sgp2Engine default_engine;
+    default_engine.configure(meta, wave, 44100, 32);
+    default_engine.control_change(9, 0, 0);
+    default_engine.control_change(9, 32, 0);
+    default_engine.program_change(9, 0);
+    REQUIRE(default_engine.note_on(9, 58, 100));
+    default_engine.all_sound_off();
+    REQUIRE_FALSE(default_engine.note_on(9, 50, 100));
+
+    sxg::Sgp2Engine melodic_engine;
+    melodic_engine.configure(meta, wave, 44100, 32);
+    melodic_engine.set_xg_channel10_melodic_bank_select(true);
+    melodic_engine.control_change(9, 0, 0);
+    melodic_engine.control_change(9, 32, 0);
+    melodic_engine.program_change(9, 0);
+    REQUIRE(melodic_engine.note_on(9, 50, 100));
+    melodic_engine.all_sound_off();
+    REQUIRE_FALSE(melodic_engine.note_on(9, 58, 100));
+}
+
+TEST_CASE("SGP2 looping drums release on Note Off and one-shots free slots") {
+    auto bytes = make_metadata(true);
+    auto le32_at = [&](size_t off) {
+        return static_cast<uint32_t>(bytes[off]) |
+               (static_cast<uint32_t>(bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(bytes[off + 2]) << 16) |
+               (static_cast<uint32_t>(bytes[off + 3]) << 24);
+    };
+    const size_t sample_off = le32_at(0x18 + 6 * 4);
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(6000 + 400 * f);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+
+    // Clear byte-6 bit 7: a stored-loop drum sample. Note Off must enter
+    // release and retire the voice instead of looping forever.
+    bytes[sample_off + 6] = 0x00;
+    {
+        const auto probe = sxg::sgp2::Metadata::parse(bytes);
+        const uint32_t sub_off = probe.param_sub_block(0);
+        if (sub_off != 0 && sub_off + 6 <= bytes.size()) {
+            bytes[sub_off + 5] = 120;  // fast release rate index
+        }
+    }
+    const auto loop_meta = sxg::sgp2::Metadata::parse(bytes);
+    sxg::Sgp2Engine loop_engine;
+    loop_engine.configure(loop_meta, wave, 44100, 32);
+    loop_engine.control_change(9, 91, 0);
+    loop_engine.control_change(9, 93, 0);
+    loop_engine.control_change(9, 0, 127);
+    loop_engine.control_change(9, 32, 0);
+    loop_engine.program_change(9, 0);
+    REQUIRE(loop_engine.note_on(9, 60, 100));
+    std::vector<int16_t> pcm(256 * 2, 0);
+    REQUIRE(loop_engine.render_block(256, pcm.data()));
+    REQUIRE(loop_engine.active_voice_count() == 1);
+    loop_engine.note_off(9, 60);
+    std::vector<int16_t> release_pcm(4096 * 2, 0);
+    REQUIRE(loop_engine.render_block(4096, release_pcm.data()));
+    REQUIRE(loop_engine.active_voice_count() == 0);
+    for (size_t i = release_pcm.size() - 128; i < release_pcm.size(); ++i) {
+        REQUIRE(release_pcm[i] == 0);
+    }
+
+    // Set byte-6 bit 7: a one-shot drum sample. Note Off is ignored while
+    // playing, and the voice slot is freed when the sample reaches its end.
+    bytes[sample_off + 6] = 0x80;
+    const auto oneshot_meta = sxg::sgp2::Metadata::parse(bytes);
+    sxg::Sgp2Engine oneshot_engine;
+    oneshot_engine.configure(oneshot_meta, wave, 44100, 32);
+    oneshot_engine.control_change(9, 91, 0);
+    oneshot_engine.control_change(9, 93, 0);
+    oneshot_engine.control_change(9, 0, 127);
+    oneshot_engine.control_change(9, 32, 0);
+    oneshot_engine.program_change(9, 0);
+    REQUIRE(oneshot_engine.note_on(9, 60, 100));
+    oneshot_engine.note_off(9, 60);
+    std::vector<int16_t> oneshot_pcm(256 * 2, 0);
+    REQUIRE(oneshot_engine.render_block(256, oneshot_pcm.data()));
+    bool audible = false;
+    for (int16_t v : oneshot_pcm) {
+        if (v != 0) {
+            audible = true;
+            break;
+        }
+    }
+    REQUIRE(audible);
+    REQUIRE(oneshot_engine.active_voice_count() == 0);
+}
+
+TEST_CASE("SGP2 drum alt groups choke hi-hat open/closed/pedal voices") {
+    auto bytes = make_metadata(true);
+    auto le32_at = [&](size_t off) {
+        return static_cast<uint32_t>(bytes[off]) |
+               (static_cast<uint32_t>(bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(bytes[off + 2]) << 16) |
+               (static_cast<uint32_t>(bytes[off + 3]) << 24);
+    };
+    const size_t sec8 = le32_at(0x18 + 8 * 4);
+    const size_t voice1 = le32_at(le32_at(0x18 + 2 * 4) + 4);
+    const size_t sample_off = le32_at(0x18 + 6 * 4);
+    // Expand section 8 to 18 kits x 79 notes (notes 13..91).
+    bytes.resize(sec8 + 18u * 79u * 24u, 0);
+    bytes[voice1 + 6] = 1;  // voice header kit row
+    bytes[sample_off + 6] = 0x00;  // stored loop so voices stay active
+    auto set_alt_group = [&](int note, uint8_t group) {
+        const size_t slot = sec8 +
+            (1u * 79u + static_cast<size_t>(note - 13)) * 24u;
+        bytes[slot + 3] = group;
+    };
+    set_alt_group(42, 1);
+    set_alt_group(44, 1);
+    set_alt_group(46, 1);
+    set_alt_group(45, 0);
+
+    const auto meta = sxg::sgp2::Metadata::parse(bytes);
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(7000 + 500 * f);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 32);
+    engine.control_change(9, 91, 0);
+    engine.control_change(9, 93, 0);
+    engine.program_change(9, 0);
+    auto trigger = [&](int note) {
+        REQUIRE(engine.note_on(9, note, 100));
+        std::vector<int16_t> pcm(64 * 2, 0);
+        engine.render_block(64, pcm.data());
+    };
+    trigger(42);
+    REQUIRE(engine.active_voice_count() == 1);
+    trigger(44);
+    REQUIRE(engine.active_voice_count() == 1);
+    trigger(46);
+    REQUIRE(engine.active_voice_count() == 1);
+    trigger(42);
+    REQUIRE(engine.active_voice_count() == 1);
+    // A drum note with alt group 0 does not choke another group voice.
+    engine.control_change(9, 0, 127);
+    engine.program_change(9, 0);
+    trigger(45);
+    REQUIRE(engine.active_voice_count() == 2);
+}
+
 TEST_CASE("SGP2 capital-tone fallback follows reference rules") {
     const auto meta = sxg::sgp2::Metadata::parse(make_fallback_metadata());
     std::vector<uint8_t> wave(128, 0);

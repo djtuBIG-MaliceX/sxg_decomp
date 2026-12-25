@@ -203,14 +203,18 @@ sxg_native_play --offline --meta "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/s
 This backend covers sample/zone selection, the reference pitch model (sample
 coarse/fine + parameter base-block coarse/fine + played key, with percussion
 voices using key 60 as in `sub_100196A0`), stored-region looping with byte-6
-one-shot selection, cubic interpolation, the
+one-shot selection, Note Off release for stored-loop percussion, voice-slot
+retirement for completed one-shots, metadata section-8 Alt Group choke groups
+(hi-hat notes 42/44/46 in the standard kit), cubic interpolation, the
 SGP2 amplitude EG and its reference rate tables, setup level/pan curves and
 per-layer stereo attenuation, drum-bank playback, 32-voice allocation,
 sustain, pitch bend, RPN 0/0 pitch-bend range, RPN 0/1 fine tuning, RPN 0/2
 coarse tuning (with `allow_extended_pitch_bend` support), bank/program changes,
-CC7/CC10/CC11/CC74, a compact reverb approximation, and GM/GS/XG reset SysEx
+CC7/CC10/CC11/CC74, the SGP2 Effect1 reverb/chorus chain, and GM/GS/XG reset SysEx
 (GM2/GS select channel-10 drum bank MSB 120; GM/XG select 127); CC94 is
-ignored. Both S-YXG50/SXG-Create-NF and SGP2 wave inputs are loaded through
+ignored. Channel 10 keeps the drum bank when MIDI Bank Select requests a
+melodic bank unless `channel10_melodic_bank_select = true` in `config.ini`.
+Both S-YXG50/SXG-Create-NF and SGP2 wave inputs are loaded through
 the canonical `bank::WaveBank` representation (`native/sxg_wave_bank.*`). The
 SGP2 filter cutoff is ported (deep descriptor + key/velocity curves) with a
 fixed-Q low-pass; exact filter resonance/filter EG, exact part key-scaling at
@@ -293,7 +297,11 @@ the `extern/clap` submodule supplies the CLAP headers. On Windows it builds a
 VST 2.4 instrument (`native/vst2/sxg_vst2_plugin.cpp`, unique ID `GXYS`, no
 editor) from an independent ABI declaration (`native/vst2/sxg_vst2_abi.h`); no
 Steinberg VST2 SDK is used or bundled. Both wrappers share the engine loading,
-MIDI, and render path in `native/sxg_plugin_core.cpp`.
+MIDI, and render path in `native/sxg_plugin_core.cpp`; the shared core clocks
+the engine in native render quanta (512 output frames for S-YXG50, 64 for
+SGP2), buffers carry audio across host blocks for arbitrary buffer sizes, and
+schedules MIDI/SysEx events by frame offset so sub-block DAW buffers stay
+continuous.
 
 `config.ini` `[native]` flags also affect `sxg_native_tool native-render`:
 `fast_midi` (also `--fast-midi` on `sxg_native_tool native-render` and offline

@@ -544,6 +544,8 @@ int cmd_sgp2_render(const std::string& meta_path, const std::string& wave_path,
         }
     }
     engine.set_allow_extended_pitch_bend(config.allow_extended_pitch_bend);
+    engine.set_xg_channel10_melodic_bank_select(
+        config.channel10_melodic_bank_select);
     const auto smf = sxg::parse_smf(sxg::read_file(midi_path));
     const auto times = sxg::timing_map(smf);
     std::vector<int16_t> pcm;

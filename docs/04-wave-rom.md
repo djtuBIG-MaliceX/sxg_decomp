@@ -465,9 +465,11 @@ The PCM region is `[anchor - 2*attack, anchor + 2*loop)`; all 1,989 shipped
 records satisfy `0 <= start <= end <= wave_size` and the union of regions covers
 the wave ROM except the trailing signature/tail. For melodic playback the
 reference engine treats the post-anchor region as a loop (the `+6` bit 6 field
-is zero on the GM piano and most shipped samples); drum-channel samples are
-one-shot. SGP2 does not normalize every sample to concert pitch with a global
-24 kHz clock. The setup pitch module (`sub_10014D20`/`sub_10014F80`) computes a
+is zero on the GM piano and most shipped samples); percussion samples with
+`byte6 bit 7` set use the one-shot stop-at-end generator, while percussion
+samples with bit 7 clear keep the stored loop. SGP2 does not normalize every
+sample to concert pitch with a global 24 kHz clock. The setup pitch module
+(`sub_10014D20`/`sub_10014F80`) computes a
 cents offset in element+268 from:
 - the sample record's signed-7-bit coarse/fine bytes (`+1`/`+2`):
   `100*coarse + (25*fine)/32`;
@@ -487,7 +489,24 @@ sample offset (-2397 cents) and played an octave and a half flat. The same
 formula matches reference probes for notes 36/38/40/42/46. Playback ratio is
 `2^(cents/1200)` (scaled by output rate / 44.1 kHz). Credited loops use the
 stored post-anchor region (`record+16` frames); `byte6 bit 7` selects the
-one-shot stop-at-end generator.
+one-shot stop-at-end generator. One-shot percussion ignores Note Off and
+retires when its sample reaches the end; stored-loop percussion (drum roll,
+whistles, looping hats) enters release on Note Off and retires after the
+release envelope finishes, freeing its voice slot.
+
+### SGP2 drum setup and Alt Group choke
+
+Section 8 holds 18 kit rows × 79 note entries covering MIDI notes 13..91.
+Voice header byte `+6` is the kit row; record byte `+3` is the per-note
+Alt Group (0 = no exclusive group). On Note On in a nonzero group, active
+voices on the same MIDI channel with that group are hard-stopped before the
+new voice starts. In the standard bank 127/0 kit (voice 726, header kit 1),
+notes 42/44/46 (F#2 closed hat, G#2 pedal hat, A#2 open hat) all carry group
+1, matching the SGP2.OLD choke probes for every 42/44/46 pairing. Other kits
+use the same table: bank 120/0 program 0 (kit 12) has group 1 hats, bank
+120/0 program 48 (kit 8) has no hat group, and notes 80/81 use the group 2
+entry in the standard kit. These rules come from the metadata table, not
+hardcoded MIDI notes.
 
 Wave decoding differs from S-YXG50 and is two-stage
 (`sub_1004C900` + `sub_10002EF0`):
@@ -550,13 +569,18 @@ sample `signed7(byte1)*100 + (signed7(byte2)*25)/32`, parameter base-block
 `signed7(byte26)*100 + (signed7(byte27)*25)/32`, and `100 * (key - root)`
 for melodic parts. Percussion voices (`voice.field1 != 0`) are selected by
 patch, not channel (bank 127/120 kits and SFX kits play identically on
-channels 0/9/15 and ignore note-off), and use a fixed pitch key of 60:
+channels 0/9/15; one-shot percussion ignores Note Off, stored-loop
+percussion releases on Note Off), and use a fixed pitch key of 60:
 `100 * (60 - root)` plus the sample and base-block offsets. For analog kit
 key 46 (`root=46`, sample coarse -24, fine +4, base coarse +4), this yields
 `-597` cents and matches the SGP2.OLD reference centroid/peak; the earlier
 "sample offset only" assumption ignored the fixed key-60 term and base-block
 tuning and was wrong for this kit. Bank select is pending until a program
-change commits the patch (bank select alone keeps the previous voice).
+change commits the patch (bank select alone keeps the previous voice). The
+native SGP2 backend keeps channel 10 on the drum bank when Bank Select
+requests a melodic bank (including MSB 0), matching normal native mode;
+`channel10_melodic_bank_select = true` in `config.ini` opts in to melodic
+bank selection. Explicit drum/SFX banks 118/120/126/127 remain available.
 Capital-tone fallback follows SGP2.OLD VST probes:
 - Drum banks 118/120/127 ignore the bank LSB and keep per-bank saved program
   slots (initial program 0). An invalid kit program falls back to the last

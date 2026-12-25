@@ -265,6 +265,49 @@ int Sgp2Engine::clamp_note(int note) const {
     return note < 0 ? 0 : (note > 127 ? 127 : note);
 }
 
+int Sgp2Engine::drum_alt_group(const sgp2::Voice& voice_meta,
+                               int note) const {
+    if (voice_meta.field1 == 0) {
+        return 0;
+    }
+    // SGP2 metadata section 8 stores 79 drum-setup entries (notes 13..91)
+    // per kit; voice header byte +6 selects the kit row. Byte +3 is the
+    // XG/GM2 Alt Group (0 = no exclusive group).
+    constexpr int kFirstDrumNote = 13;
+    constexpr int kDrumNoteCount = 79;
+    const int kit = static_cast<int>(voice_meta.header[6]);
+    const int note_index = clamp_note(note) - kFirstDrumNote;
+    if (kit < 0 || note_index < 0 || note_index >= kDrumNoteCount) {
+        return 0;
+    }
+    const size_t slot = static_cast<size_t>(kit) * kDrumNoteCount +
+                        static_cast<size_t>(note_index);
+    if (slot >= metadata_.drum_setup.size()) {
+        return 0;
+    }
+    return static_cast<int>(metadata_.drum_setup[slot].raw[3] & 0x7Fu);
+}
+
+// Default XG/GM channel-10 drum policy. Explicit drum/SFX banks (127 XG,
+// 120 GM2/GS, 118, and 126 SFX) are already drum banks; melodic bank changes
+// (including MSB 0) are redirected to XG bank 127 unless config.ini opts in.
+bool Sgp2Engine::normalize_channel10_bank(int channel, int* bank_msb,
+                                          int* bank_lsb) const {
+    if (channel != 9 || xg_channel10_melodic_bank_select_ ||
+        bank_msb == nullptr) {
+        return false;
+    }
+    const int msb = *bank_msb & 0x7F;
+    if (msb == 0x7F || msb == 0x78 || msb == 0x76 || msb == 0x7E) {
+        return false;
+    }
+    *bank_msb = 0x7F;
+    if (bank_lsb != nullptr) {
+        *bank_lsb = 0;
+    }
+    return true;
+}
+
 Sgp2Engine::Part Sgp2Engine::make_default_part(int channel) const {
     Part p;
     // GM/XG default channel-10 drum bank; other parts default to bank 0.
@@ -1127,7 +1170,11 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     cents += static_cast<double>(signed7(rec.pitch_byte3)) * 1.171875;
     voice->base_ratio = std::pow(2.0, cents / 1200.0);
     voice->pitch_ratio = voice->base_ratio;
-    voice->ignore_note_off = drum_voice;
+    // Only one-shot percussion ignores Note Off. Stored-loop percussion
+    // (drum roll, whistles, etc.) must enter release on Note Off.
+    voice->ignore_note_off = drum_voice && one_shot;
+    voice->choke_group =
+        drum_voice ? drum_alt_group(voice_meta, note) : 0;
 
     // Pitch EG setup (sub_10015290 / sub_100161c0): parameters live in the
     // parameter-tree base block. Targets are in cents with a key/velocity
@@ -1705,6 +1752,7 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
     if (bank_lsb >= 0) {
         p.bank_lsb = bank_lsb & 0x7F;
     }
+    normalize_channel10_bank(ch, &p.bank_msb, &p.bank_lsb);
     (void)program;
     // A silent patch committed by program_change stays silent; bank select
     // by itself never re-resolves the sounding voice.
@@ -1722,6 +1770,19 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
     }
     if (matches.empty()) {
         return false;
+    }
+    // XG Drum Setup Alt Group exclusivity: triggering a drum note with a
+    // nonzero alt group immediately stops active voices in the same group
+    // on this MIDI channel (hi-hat open/closed/pedal choke).
+    const int choke_group = drum_alt_group(
+        metadata_.voices[voice_index], n);
+    if (choke_group > 0) {
+        for (auto& voice : voices_) {
+            if (voice.active && voice.channel == ch &&
+                voice.choke_group == choke_group) {
+                voice = Voice{};
+            }
+        }
     }
     bool started = false;
     std::array<uint32_t, 4> seen{};
@@ -1818,7 +1879,10 @@ void Sgp2Engine::program_change(int channel, int program) {
     Part& p = parts_[static_cast<size_t>(ch)];
     // Bank select is pending until the program change commits the active
     // patch. Invalid drum/configuration combinations use the reference
-    // capital-tone fallback slots (see resolve_part_patch).
+    // capital-tone fallback slots (see resolve_part_patch). Channel 10
+    // stays on the drum bank by default even when CC0/32 selected a melodic
+    // bank; channel10_melodic_bank_select=true opts out.
+    normalize_channel10_bank(ch, &p.bank_msb, &p.bank_lsb);
     resolve_part_patch(p, p.bank_msb, p.bank_lsb, program & 0x7F);
 }
 

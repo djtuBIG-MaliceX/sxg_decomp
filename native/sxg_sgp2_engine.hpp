@@ -37,6 +37,22 @@ public:
     bool allow_extended_pitch_bend() const {
         return allow_extended_pitch_bend_;
     }
+    // XG/GM default keeps the default drum part (MIDI channel 10) on the
+    // drum bank when CC0/32 Bank Select requests a melodic bank. Set true
+    // to opt in to melodic bank selection on channel 10.
+    void set_xg_channel10_melodic_bank_select(bool allow) {
+        xg_channel10_melodic_bank_select_ = allow;
+    }
+    bool xg_channel10_melodic_bank_select() const {
+        return xg_channel10_melodic_bank_select_;
+    }
+    int active_voice_count() const {
+        int count = 0;
+        for (const auto& voice : voices_) {
+            if (voice.active) ++count;
+        }
+        return count;
+    }
     int polyphony() const { return polyphony_; }
     int sample_rate() const { return sample_rate_; }
     bool ready() const { return ready_; }
@@ -118,6 +134,7 @@ private:
         bool sustained = false;
         bool ignore_note_off = false;
         bool loop = false;
+        int choke_group = 0;
         int channel = 0;
         int note = 0;
         int velocity = 0;
@@ -239,6 +256,9 @@ private:
 
     int clamp_channel(int channel) const;
     int clamp_note(int note) const;
+    bool normalize_channel10_bank(int channel, int* bank_msb,
+                                   int* bank_lsb) const;
+    int drum_alt_group(const sgp2::Voice& voice_meta, int note) const;
     Part make_default_part(int channel) const;
     bool try_resolve_voice(int bank_msb, int bank_lsb, int program,
                            uint16_t* voice_index) const;
@@ -268,6 +288,7 @@ private:
     int polyphony_ = 32;
     bool ready_ = false;
     bool allow_extended_pitch_bend_ = false;
+    bool xg_channel10_melodic_bank_select_ = false;
     uint32_t next_age_ = 1;
     int tick_phase_ = 0;
     // Shared LFO sampled source (sub_100323F0): a 32-bit LFSR pair whose

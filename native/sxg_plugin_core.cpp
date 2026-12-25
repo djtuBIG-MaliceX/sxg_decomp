@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 namespace sxg {
@@ -61,6 +62,11 @@ std::filesystem::path find_asset_file(const std::string& name,
     return {};
 }
 
+struct NativeRenderContext {
+    PluginInstance* self = nullptr;
+    int64_t block_start = 0;
+};
+
 }  // namespace
 
 bool PluginInstance::load(const std::filesystem::path& plugin_dir,
@@ -102,6 +108,8 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
                 config.polyphony ? *config.polyphony : 32);
             sgp2_engine_.set_allow_extended_pitch_bend(
                 config.allow_extended_pitch_bend);
+            sgp2_engine_.set_xg_channel10_melodic_bank_select(
+                config.channel10_melodic_bank_select);
             sgp2_mode_ = true;
             loaded_ = true;
             reset();
@@ -124,6 +132,10 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
             config.channel10_melodic_bank_select);
         engine_.set_allow_extended_pitch_bend(
             config.allow_extended_pitch_bend);
+        // The plugin stream adapter feeds arbitrary host block sizes in
+        // 16-frame aligned chunks; fast-midi keeps the 128-frame voice
+        // control cadence and dispatches scheduled events inside each block.
+        engine_.set_fast_midi(true);
         loaded_ = true;
         reset();
         return true;
@@ -135,6 +147,10 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
 
 void PluginInstance::set_sample_rate(double rate) {
     sample_rate_ = rate > 0.0 ? rate : 44100.0;
+    scheduled_events_.clear();
+    pending_pcm_.clear();
+    delivered_frames_ = 0;
+    event_sequence_ = 0;
     if (loaded_) {
         if (sgp2_mode_) {
             sgp2_engine_.set_sample_rate(static_cast<int>(sample_rate_));
@@ -145,6 +161,10 @@ void PluginInstance::set_sample_rate(double rate) {
 }
 
 void PluginInstance::reset() {
+    scheduled_events_.clear();
+    pending_pcm_.clear();
+    delivered_frames_ = 0;
+    event_sequence_ = 0;
     bank_msb_.fill(0);
     bank_lsb_.fill(0);
     bank_msb_[9] = 0x7F;
@@ -311,26 +331,149 @@ void PluginInstance::handle_midi_bytes(const uint8_t* data, uint32_t size) {
     }
 }
 
+void PluginInstance::queue_midi_bytes(int frame_offset, const uint8_t* data,
+                                      uint32_t size) {
+    if (!loaded_ || data == nullptr || size == 0) {
+        return;
+    }
+    ScheduledEvent ev;
+    ev.frame = static_cast<int64_t>(delivered_frames_) +
+               (frame_offset < 0 ? 0 : frame_offset);
+    ev.order = event_sequence_++;
+    ev.bytes.assign(data, data + size);
+    auto it = scheduled_events_.begin();
+    while (it != scheduled_events_.end() &&
+           (it->frame < ev.frame ||
+            (it->frame == ev.frame && it->order < ev.order))) {
+        ++it;
+    }
+    scheduled_events_.insert(it, std::move(ev));
+}
+
+void PluginInstance::queue_note_on(int frame_offset, int channel, int note,
+                                   int velocity) {
+    const uint8_t status = static_cast<uint8_t>(0x90u | (channel & 15));
+    if (velocity <= 0) {
+        const uint8_t msg[3] = {status,
+                                static_cast<uint8_t>(note & 0x7F), 0};
+        queue_midi_bytes(frame_offset, msg, 3);
+        return;
+    }
+    const uint8_t msg[3] = {
+        status,
+        static_cast<uint8_t>(note & 0x7F),
+        static_cast<uint8_t>(velocity > 127 ? 127 : velocity)};
+    queue_midi_bytes(frame_offset, msg, 3);
+}
+
+void PluginInstance::queue_note_off(int frame_offset, int channel, int note) {
+    const uint8_t msg[3] = {
+        static_cast<uint8_t>(0x80u | (channel & 15)),
+        static_cast<uint8_t>(note & 0x7F), 0};
+    queue_midi_bytes(frame_offset, msg, 3);
+}
+
+void PluginInstance::dispatch_events_through(int64_t inclusive_frame) {
+    while (!scheduled_events_.empty() &&
+           scheduled_events_.front().frame <= inclusive_frame) {
+        const std::vector<uint8_t> bytes =
+            scheduled_events_.front().bytes;
+        scheduled_events_.pop_front();
+        handle_midi_bytes(bytes.data(), static_cast<uint32_t>(bytes.size()));
+    }
+}
+
+void PluginInstance::flush_late_events() {
+    if (delivered_frames_ > 0) {
+        dispatch_events_through(static_cast<int64_t>(delivered_frames_ - 1));
+    }
+}
+
+void PluginInstance::native_dispatch_callback(void* context,
+                                              int64_t output_offset) {
+    auto* ctx = static_cast<NativeRenderContext*>(context);
+    if (ctx == nullptr || ctx->self == nullptr) {
+        return;
+    }
+    ctx->self->dispatch_events_through(ctx->block_start + output_offset);
+}
+
 void PluginInstance::render_pcm(int frames, int16_t* pcm) {
     if (frames <= 0 || pcm == nullptr) {
         return;
     }
     std::fill(pcm, pcm + static_cast<size_t>(frames) * 2, int16_t{0});
     if (!loaded_) {
+        delivered_frames_ += static_cast<uint64_t>(frames);
+        pending_pcm_.clear();
+        scheduled_events_.clear();
         return;
     }
-    int remaining = frames;
-    int done = 0;
-    while (remaining > 0) {
-        const int chunk = std::min(remaining, 512);
-        if (sgp2_mode_) {
-            sgp2_engine_.render_block(chunk, pcm + static_cast<size_t>(done) * 2);
-        } else {
-            engine_.render_block(chunk, pcm + static_cast<size_t>(done) * 2, 4);
+
+    const uint64_t call_start = delivered_frames_;
+    int out = 0;
+    while (out < frames) {
+        if (!pending_pcm_.empty()) {
+            const int take = std::min(
+                frames - out, static_cast<int>(pending_pcm_.size() / 2));
+            for (int i = 0; i < take; ++i) {
+                pcm[static_cast<size_t>(out + i) * 2] =
+                    pending_pcm_.front();
+                pending_pcm_.pop_front();
+                pcm[static_cast<size_t>(out + i) * 2 + 1] =
+                    pending_pcm_.front();
+                pending_pcm_.pop_front();
+            }
+            out += take;
+            continue;
         }
-        remaining -= chunk;
-        done += chunk;
+
+        const int64_t render_start =
+            static_cast<int64_t>(call_start) + out;
+        // Events that fell inside a previously pre-rendered carry block are
+        // applied before the next unrendered frame.
+        dispatch_events_through(render_start - 1);
+
+        if (sgp2_mode_) {
+            constexpr int kSgp2Quantum = 64;
+            dispatch_events_through(render_start + kSgp2Quantum / 2);
+            int16_t block[kSgp2Quantum * 2] = {};
+            sgp2_engine_.render_block(kSgp2Quantum, block);
+            const int take = std::min(frames - out, kSgp2Quantum);
+            std::memcpy(pcm + static_cast<size_t>(out) * 2, block,
+                        static_cast<size_t>(take) * 2 * sizeof(int16_t));
+            for (int i = take; i < kSgp2Quantum; ++i) {
+                pending_pcm_.push_back(block[i * 2]);
+                pending_pcm_.push_back(block[i * 2 + 1]);
+            }
+            out += take;
+        } else {
+            const int need = frames - out;
+            const int quantum =
+                std::min(512, ((need + 15) / 16) * 16);
+            int16_t block[512 * 2];
+            std::fill(block, block + static_cast<size_t>(quantum) * 2,
+                      int16_t{0});
+            NativeRenderContext context;
+            context.self = this;
+            context.block_start = render_start;
+            engine_.render_block(quantum, block, 4, 4080, 4080,
+                                 &PluginInstance::native_dispatch_callback,
+                                 &context);
+            const int take = std::min(need, quantum);
+            std::memcpy(pcm + static_cast<size_t>(out) * 2, block,
+                        static_cast<size_t>(take) * 2 * sizeof(int16_t));
+            for (int i = take; i < quantum; ++i) {
+                pending_pcm_.push_back(block[static_cast<size_t>(i) * 2]);
+                pending_pcm_.push_back(block[static_cast<size_t>(i) * 2 + 1]);
+            }
+            out += take;
+        }
     }
+    delivered_frames_ = call_start + static_cast<uint64_t>(frames);
+    // Apply any queued event whose frame was covered by pre-rendered carry
+    // audio, so it affects the next unrendered block instead of staying stuck.
+    flush_late_events();
 }
 
 }  // namespace sxg

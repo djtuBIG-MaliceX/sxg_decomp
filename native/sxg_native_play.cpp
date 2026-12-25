@@ -502,6 +502,8 @@ int run_playback(const Options& opt) {
             opt.rate, poly);
         engine.sgp2.set_allow_extended_pitch_bend(
             opt.native_config.allow_extended_pitch_bend);
+        engine.sgp2.set_xg_channel10_melodic_bank_select(
+            opt.native_config.channel10_melodic_bank_select);
     } else {
         native_meta = std::make_unique<sxg::Metadata>(
             sxg::Metadata::parse(meta_bytes));

@@ -43,11 +43,11 @@ cmake --build build-win64 --config Release
 
 ## CI builds
 
-[`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) builds and tests the portable native targets on Windows, Linux, and macOS. All nightly builds made available as they're committed.
+[`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) builds and tests the portable native targets on Windows, Linux, and macOS. All nightly builds made available as they're committed. Nightly archives are published as `sxg_decomp-*` (`sxg_decomp-windows-x86.zip`, `sxg_decomp-windows-x64.zip`, `sxg_decomp-linux-x86.tar.gz`, `sxg_decomp-linux-x64.tar.gz`).
 
 ### Linux and macOS support
 
-The root `CMakeLists.txt` adds `original/` on Windows and Linux. 32-bit Windows/Linux builds link the original/VST hosts directly in-process; 64-bit Windows/Linux builds produce launchers that spawn the 32-bit worker helper. On Linux the worker is a native 32-bit ELF process that maps/executes the original PE driver and loads the VST PE DLL via a small in-process PE loader and Win32 shim layer; Wine is not required. See [`docs/10-platform-workers.md`](docs/10-platform-workers.md) for the protocol, build matrix, and 32-bit Linux instructions. On Linux, install `cmake`, `ninja-build`, `g++`, `pkg-config`, and `libasound2-dev` (plus `g++-multilib` and `libasound2-dev:i386` for 32-bit builds). On macOS the native audio/MIDI backends link `AudioToolbox`, `CoreAudio`, and `CoreMIDI`; the CLAP target builds a bundled `syxg50_clap.clap` (`Contents/MacOS`, `Info.plist`), with ad-hoc signing left as future work. Every player CLI exposes `--list-devices`; `sxg_native_play` supports `--audio-device N|NAME` in addition to `--midi-device N`.
+The root `CMakeLists.txt` adds `original/` on Windows and Linux. 32-bit Windows/Linux builds link the original/VST hosts directly in-process; 64-bit Windows/Linux builds produce launchers that spawn the 32-bit worker helper. On Linux the worker is a native 32-bit ELF process that maps/executes the original PE driver and loads the VST PE DLL via a small in-process PE loader and Win32 shim layer; Wine is not required. See [`docs/10-platform-workers.md`](docs/10-platform-workers.md) for the protocol, build matrix, and 32-bit Linux instructions. On Linux, install `cmake`, `ninja-build`, `g++`, `pkg-config`, and `libasound2-dev` (plus `g++-multilib` and `libasound2-dev:i386` for 32-bit builds). On macOS the native audio/MIDI backends link `AudioToolbox`, `CoreAudio`, and `CoreMIDI`; the CLAP target builds a bundled `sxg_plugin_clap.clap` (`Contents/MacOS`, `Info.plist`), with ad-hoc signing left as future work. Every player CLI exposes `--list-devices`; `sxg_native_play` supports `--audio-device N|NAME` in addition to `--midi-device N`.
 
 ## Reverse-engineering inputs
 
@@ -153,7 +153,10 @@ SYXG50_DATA_DIR=/path/to/original/files savihost sxg_plugin_clap.clap
 `sxg_vst2_probe.exe` loads the VST2 DLL without a DAW and checks its ABI,
 stereo instrument declaration, `GXYS` ID, MIDI input, and finite output; pass
 `--audio` with the ROM banks present to also require audible audio. CI builds
-the VST2 DLL for 32-bit and 64-bit Windows and runs the probe.
+the VST2 DLL for 32-bit and 64-bit Windows and runs the probe. Both plugins
+clock the engine in its native render quanta and buffer carry audio across
+host blocks, so arbitrary DAW buffer sizes (including sub-512 buffers) stay
+continuous; MIDI events are scheduled by frame offset in the shared core.
 
 `sxg_native_play` is the multiplatform realtime C++ playback CLI for the
 portable engine:
@@ -200,7 +203,7 @@ The root example [`config.ini`](config.ini) carries these `[native]` keys:
 | `meta_bank` | `sxgbin41.tbl` | Default metadata table; accepts classic SXG tables or SXG-Create-NF big-layout tables such as `SXGMU1KX.TBL` (relative or absolute path) |
 | `wave_bank` | `sxgwave4.tbl` | Default wave bank; accepts encrypted `.tbl`, `rom/decrypted/*.plain.bin`, or SXG-Create-NF unsigned U8/U16 `.UPCM` data (auto-detected) |
 | `waveset` | `4MB` | Fallback bank selection (`2MB`/`4MB`) when explicit bank keys are absent |
-| `channel10_melodic_bank_select` | `false` | Opt in to melodic presets on XG channel 10 via MIDI CC0/32 Bank Select |
+| `channel10_melodic_bank_select` | `false` | Opt in to melodic presets on XG channel 10 via MIDI CC0/32 Bank Select (applies to the native engine and the SGP2 backend) |
 | `fast_midi` | `false` | Opt in to fine-grained event dispatch in `sxg_native_tool native-render`: apply events between 4-internal-frame voice segments inside 512-frame blocks instead of at block boundaries; partial `F0...F7` SysEx is queued until the terminating `F7` or explicit flush |
 | `allow_extended_pitch_bend` | `false` | Allow RPN 0/0 pitch-bend sensitivity and RPN 0/2 coarse tuning outside the default 24-semitone limits (`0..127` and `-64..+63`) |
 

@@ -313,23 +313,12 @@ private:
                          [](const queued_event &a, const queued_event &b) {
                              return a.offset < b.offset;
                          });
-        vint32 done = 0;
         for (const queued_event &ev : m_events) {
-            const vint32 at = std::clamp(ev.offset, done, frames);
-            if (at > done) {
-                render_to_outputs(outputs, done, at - done, replace);
-            }
-            m_synth.handle_midi_bytes(ev.bytes.data(),
-                                      static_cast<std::uint32_t>(ev.bytes.size()));
-            done = at;
+            const int at = std::clamp<vint32>(ev.offset, 0, frames);
+            m_synth.queue_midi_bytes(at, ev.bytes.data(),
+                                     static_cast<std::uint32_t>(ev.bytes.size()));
         }
         m_events.clear();
-        if (done < frames) {
-            render_to_outputs(outputs, done, frames - done, replace);
-        }
-    }
-
-    void render_to_outputs(float **outputs, vint32 offset, vint32 frames, bool replace) {
         m_synth.render_pcm(frames, m_pcm.data());
         float *left = outputs[0];
         float *right = outputs[1];
@@ -338,16 +327,16 @@ private:
             const float r = static_cast<float>(m_pcm[static_cast<std::size_t>(i) * 2 + 1]) / 32768.0f;
             if (left != nullptr) {
                 if (replace) {
-                    left[offset + i] = l;
+                    left[i] = l;
                 } else {
-                    left[offset + i] += l;
+                    left[i] += l;
                 }
             }
             if (right != nullptr) {
                 if (replace) {
-                    right[offset + i] = r;
+                    right[i] = r;
                 } else {
-                    right[offset + i] += r;
+                    right[i] += r;
                 }
             }
         }

@@ -12,7 +12,80 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
-## 2026-12-26 SGP2 Effect1 reverb/chorus completion (latest)
+## 2026-12-26 plugin block continuity, CI archives, and SGP2 drum policy (latest)
+
+### Native plugin host-block continuity (DONE)
+
+- Root cause of the VST2/CLAP stutter: `PluginInstance::render_pcm` fed host
+  block sizes directly into `NativeEngine::render_block`. The native voice
+  scheduler rounds internal frames to 128-frame control chunks, which requires
+  complete 512-output-frame blocks at 44.1 kHz; smaller host buffers advanced
+  the engine past the output actually consumed, causing pitch jumps, dropped
+  audio, and apparent restarts. Event offsets also split calls into
+  non-quantum segments.
+- `native/sxg_plugin_core.{hpp,cpp}` now clocks S-YXG50 in 16-frame-aligned
+  quanta using `NativeEngine` fast-midi callbacks and buffers carry frames
+  across calls; SGP2 runs in 64-frame quanta with carry. Both wrappers queue
+  MIDI/SysEx with frame offsets into the shared scheduler instead of splitting
+  `render_block` at event boundaries.
+- VST2/CLAP wrappers (`native/vst2/sxg_vst2_plugin.cpp`,
+  `native/clap/sxg_clap_plugin.cpp`) queue all block events and call
+  `render_pcm` once for the host block.
+- Verification via a VST2 host against the real 4 MB ROM: block sizes
+  64/100/128/256/441/512/1000/1024/2048 all render 261.4 Hz C4 at identical
+  RMS (~0.0353) and waveform correlation 1.0000 against 512; sample-accurate
+  event offsets still land at the correct frame. `sxg_vst2_probe --audio`
+  passes. A direct CLAP host probe loaded `sxg_plugin_clap.clap` and rendered
+  block sizes 64/128/441/512/1024 with matching RMS (~0.0359) and peak
+  (0.1321), confirming both plugin wrappers share the fixed scheduler.
+
+### CI archive rename (DONE)
+
+- `.github/workflows/nightly.yml` now names staged archives, uploaded
+  artifacts, checksum globs, release notes, and release assets
+  `sxg_decomp-*` instead of `syxg50-*` (`sxg_decomp-windows-x86.zip`,
+  `sxg_decomp-windows-x64.zip`, `sxg_decomp-linux-x86.tar.gz`,
+  `sxg_decomp-linux-x64.tar.gz`). Worker handoff artifacts remain
+  `sxg-worker-*`.
+
+### SGP2 channel-10 Bank Select policy (DONE)
+
+- Added `Sgp2Engine::set_xg_channel10_melodic_bank_select` (default false)
+  and wired `config.ini` `channel10_melodic_bank_select` through
+  `PluginInstance`, `sxg_native_play`, and `sxg_native_tool sgp2-render`.
+- Channel 10 keeps the drum bank when CC0/32 selects a melodic bank
+  (including MSB 0); explicit drum/SFX banks 118/120/126/127 remain available.
+  With the option enabled, bank 0 resolves melodic voices normally.
+- Probe: bank 127/0 program 0 + note 60 on channel 10 matches bank 127/0
+  drum output; MSB 0 without the option also matches drum output; with
+  `channel10_melodic_bank_select=true` it matches the melodic bank-0 probe.
+  `tests/sgp2_test.cpp` covers both modes.
+
+### SGP2 stored-loop Note Off, voice retirement, and Alt Group choke (DONE)
+
+- **Stored-loop drum Note Off:** `start_zone_voice` now sets
+  `ignore_note_off = drum_voice && one_shot` instead of all drum voices.
+  Stored-loop percussion (drum roll, whistle, looping hats; `byte6 bit 7`
+  clear) enters release on Note Off and retires after the release envelope;
+  one-shot percussion ignores Note Off and retires at sample end.
+- **Voice-slot release:** Added `active_voice_count()` and tests proving a
+  completed one-shot frees its slot and a released stored-loop drum returns
+  to zero active voices. Real SGP2.OLD probes for notes 29/71/72 (short vs
+  held) and one-shots 36/38/60 now match the reference release trajectories.
+- **Alt Group choke:** SGP2 metadata section 8 has 18 kit rows × 79 note
+  entries (notes 13..91); voice header byte `+6` selects the kit row and
+  record byte `+3` is the per-note Alt Group. On Note On in a nonzero group,
+  active voices on the same channel/group are hard-stopped before the new
+  voice starts. Standard bank 127/0 kit 1 gives notes 42/44/46 group 1;
+  reference dry probes confirm every 42/44/46 pairing leaves only the new
+  voice (tail diff 0 in native and reference), bank 120/0 program 48 kit 8
+  has no hat group, and notes 80/81 use group 2. `tests/sgp2_test.cpp` covers
+  the metadata-driven choke behavior.
+- Final verification: `ctest` 4/4 passes after the final build;
+  `sxg_sgp2_tests` 448 assertions / 16 cases and `sxg_tests` 11 assertions /
+  1 case pass.
+
+## 2026-12-26 SGP2 Effect1 reverb/chorus completion
 
 ### SGP2 Effect1 algorithms, live parameters, and routing (DONE)
 
@@ -190,8 +263,9 @@ parity.
 - CLAP/VST2 targets are now `sxg_plugin_clap` / `sxg_plugin_vst2`, producing
   `sxg_plugin_clap.clap` and `sxg_plugin_vst2.dll` on Windows and Linux
   archive/test paths. Updated `.github/workflows/nightly.yml`, `README.md`,
-  plugin log prefixes, and `sxg_vst2_probe` defaults; archive/product names
-  (`syxg50-*`, vendor strings) remain unchanged.
+  plugin log prefixes, and `sxg_vst2_probe` defaults; vendor strings remain
+  unchanged. Archive names were subsequently renamed to `sxg_decomp-*` (see
+  the latest ledger section above).
 
 ### XG page-39 effect audit and parity (DONE for page-39 families)
 

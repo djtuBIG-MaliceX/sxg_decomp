@@ -98,7 +98,7 @@ jobs:
       - name: Package 32-bit Windows archive
         run: |
           $ErrorActionPreference = 'Stop'
-          $stage = 'stage/syxg50-windows-x86'
+          $stage = 'stage/sxg_decomp-windows-x86'
           New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
           Copy-Item build-win32/native/Release/sxg_native_play.exe $stage
           Copy-Item build-win32/native/Release/sxg_native_tool.exe $stage
@@ -110,12 +110,12 @@ jobs:
           if (-not (Test-Path config.ini)) { throw 'config.ini is missing from the repository' }
           if (-not (Test-Path LICENSE.md)) { throw 'LICENSE.md is missing from the repository' }
           Copy-Item config.ini, LICENSE.md $stage
-          Compress-Archive -Path "$stage/*" -DestinationPath dist/syxg50-windows-x86.zip -Force
+          Compress-Archive -Path "$stage/*" -DestinationPath dist/sxg_decomp-windows-x86.zip -Force
 
       - uses: actions/upload-artifact@v4
         with:
-          name: syxg50-windows-x86
-          path: dist/syxg50-windows-x86.zip
+          name: sxg_decomp-windows-x86
+          path: dist/sxg_decomp-windows-x86.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -197,7 +197,7 @@ jobs:
       - name: Package 64-bit Windows archive
         run: |
           $ErrorActionPreference = 'Stop'
-          $stage = 'stage/syxg50-windows-x64'
+          $stage = 'stage/sxg_decomp-windows-x64'
           New-Item -ItemType Directory -Force -Path $stage, dist, "$stage/worker" | Out-Null
           Copy-Item build-win64/native/Release/sxg_native_play.exe $stage
           Copy-Item build-win64/native/Release/sxg_native_tool.exe $stage
@@ -211,12 +211,12 @@ jobs:
           if (-not (Test-Path config.ini)) { throw 'config.ini is missing from the repository' }
           if (-not (Test-Path LICENSE.md)) { throw 'LICENSE.md is missing from the repository' }
           Copy-Item config.ini, LICENSE.md $stage
-          Compress-Archive -Path "$stage/*" -DestinationPath dist/syxg50-windows-x64.zip -Force
+          Compress-Archive -Path "$stage/*" -DestinationPath dist/sxg_decomp-windows-x64.zip -Force
 
       - uses: actions/upload-artifact@v4
         with:
-          name: syxg50-windows-x64
-          path: dist/syxg50-windows-x64.zip
+          name: sxg_decomp-windows-x64
+          path: dist/sxg_decomp-windows-x64.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -254,13 +254,13 @@ jobs:
       - name: Package 32-bit Linux archive
         run: |
           set -e
-          stage=stage/syxg50-linux-x86
+          stage=stage/sxg_decomp-linux-x86
           mkdir -p "$stage/worker" dist
           cp build-linux-x86/native/sxg_native_play build-linux-x86/native/sxg_native_tool build-linux-x86/native/sxg_plugin_clap.clap "$stage/"
           cp build-linux-x86/original/sxg_original_play build-linux-x86/original/sxg_vst_play "$stage/"
           cp build-linux-x86/original/sxg_original_worker build-linux-x86/original/sxg_vst_worker "$stage/worker/"
           cp config.ini LICENSE.md "$stage/"
-          tar -C stage -czf dist/syxg50-linux-x86.tar.gz syxg50-linux-x86
+          tar -C stage -czf dist/sxg_decomp-linux-x86.tar.gz sxg_decomp-linux-x86
 
       - uses: actions/upload-artifact@v4
         with:
@@ -273,8 +273,8 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: syxg50-linux-x86
-          path: dist/syxg50-linux-x86.tar.gz
+          name: sxg_decomp-linux-x86
+          path: dist/sxg_decomp-linux-x86.tar.gz
           if-no-files-found: error
           retention-days: 7
 
@@ -318,18 +318,18 @@ jobs:
       - name: Package Linux archive
         run: |
           set -e
-          stage=stage/syxg50-linux-x64
+          stage=stage/sxg_decomp-linux-x64
           mkdir -p "$stage/worker" dist
           cp build-linux/native/sxg_native_play build-linux/native/sxg_native_tool build-linux/native/sxg_plugin_clap.clap "$stage/"
           cp build-linux/original/sxg_original_play build-linux/original/sxg_vst_play "$stage/"
           cp worker/sxg_original_worker worker/sxg_vst_worker "$stage/worker/"
           cp config.ini LICENSE.md "$stage/"
-          tar -C stage -czf dist/syxg50-linux-x64.tar.gz syxg50-linux-x64
+          tar -C stage -czf dist/sxg_decomp-linux-x64.tar.gz sxg_decomp-linux-x64
 
       - uses: actions/upload-artifact@v4
         with:
-          name: syxg50-linux-x64
-          path: dist/syxg50-linux-x64.tar.gz
+          name: sxg_decomp-linux-x64
+          path: dist/sxg_decomp-linux-x64.tar.gz
           if-no-files-found: error
           retention-days: 7
 
@@ -361,17 +361,17 @@ jobs:
   #     - name: Package macOS archive
   #       run: |
   #         set -e
-  #         stage=stage/syxg50-macos-x64
+  #         stage=stage/sxg_decomp-macos-x64
   #         mkdir -p "$stage" dist
   #         cp build-macos/native/sxg_native_play build-macos/native/sxg_native_tool "$stage/"
   #         cp -R build-macos/native/sxg_plugin_clap.clap "$stage/"
   #         cp config.ini LICENSE.md "$stage/"
-  #         tar -C stage -czf dist/syxg50-macos-x64.tar.gz syxg50-macos-x64
+  #         tar -C stage -czf dist/sxg_decomp-macos-x64.tar.gz sxg_decomp-macos-x64
   #
   #     - uses: actions/upload-artifact@v4
   #       with:
-  #         name: syxg50-macos-x64
-  #         path: dist/syxg50-macos-x64.tar.gz
+  #         name: sxg_decomp-macos-x64
+  #         path: dist/sxg_decomp-macos-x64.tar.gz
   #         if-no-files-found: error
   #         retention-days: 7
 
@@ -387,7 +387,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: syxg50-*
+          pattern: sxg_decomp-*
           merge-multiple: true
           path: dist
 
@@ -396,7 +396,7 @@ jobs:
           set -euo pipefail
           cd dist
           ls -lh
-          sha256sum syxg50-* > SHA256SUMS
+          sha256sum sxg_decomp-* > SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish or update Nightly release
@@ -409,17 +409,17 @@ jobs:
           Automated nightly build from commit [\`${GITHUB_SHA}\`](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}) on \`${GITHUB_REF_NAME}\`.
 
           Assets:
-          - \`syxg50-windows-x86.zip\` — 32-bit native CLI tools, CLAP plugin, and VST2 instrument DLL, plus standalone 32-bit original-driver/VST players
-          - \`syxg50-windows-x64.zip\` — 64-bit native CLI tools, CLAP plugin, and VST2 instrument DLL, plus 64-bit original/VST launchers and 32-bit worker helpers
-          - \`syxg50-linux-x86.tar.gz\` — 32-bit Linux native CLI tools/plugin, standalone 32-bit original-driver/VST players, and 32-bit worker helpers
-          - \`syxg50-linux-x64.tar.gz\` — 64-bit Linux native CLI tools/plugin, 64-bit original/VST launchers, and native 32-bit Linux worker helpers
+          - \`sxg_decomp-windows-x86.zip\` — 32-bit native CLI tools, CLAP plugin, and VST2 instrument DLL, plus standalone 32-bit original-driver/VST players
+          - \`sxg_decomp-windows-x64.zip\` — 64-bit native CLI tools, CLAP plugin, and VST2 instrument DLL, plus 64-bit original/VST launchers and 32-bit worker helpers
+          - \`sxg_decomp-linux-x86.tar.gz\` — 32-bit Linux native CLI tools/plugin, standalone 32-bit original-driver/VST players, and 32-bit worker helpers
+          - \`sxg_decomp-linux-x64.tar.gz\` — 64-bit Linux native CLI tools/plugin, 64-bit original/VST launchers, and native 32-bit Linux worker helpers
           - \`SHA256SUMS\` — SHA-256 checksums
 
           Archives contain the sample \`config.ini\` and \`LICENSE.md\`. They do **not** include the copyrighted original binaries (such as \`sxgxgwdm.sys\`, \`S-YXG50.dll\`, \`sxgapi32.dll\`) or wavetable ROMs (\`sxgbin*.tbl\`, \`sxgwave*.tbl\`, \`sxgmasys.tbl\`). Supply those files locally alongside the executables or point \`SYXG50_DATA_DIR\` at them.
           EOF
           gh release delete nightly --yes --cleanup-tag >/dev/null 2>&1 || true
           gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/nightly" >/dev/null 2>&1 || true
-          gh release create nightly dist/syxg50-* dist/SHA256SUMS \
+          gh release create nightly dist/sxg_decomp-* dist/SHA256SUMS \
             --target "${GITHUB_SHA}" \
             --title "Nightly" \
             --latest \
