@@ -498,6 +498,106 @@ TEST_CASE("SGP2 channel 10 keeps its drum bank by default") {
     REQUIRE_FALSE(melodic_engine.note_on(9, 58, 100));
 }
 
+TEST_CASE("SGP2 GS non-reset DT1 SysEx does not reset the engine") {
+    auto bytes = make_metadata();
+    auto le32_at = [&](size_t off) {
+        return static_cast<uint32_t>(bytes[off]) |
+               (static_cast<uint32_t>(bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(bytes[off + 2]) << 16) |
+               (static_cast<uint32_t>(bytes[off + 3]) << 24);
+    };
+    bytes[le32_at(0x18 + 6 * 4) + 6] = 0x00;  // stored loop
+    const auto meta = sxg::sgp2::Metadata::parse(bytes);
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(12000);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 32);
+    engine.control_change(0, 91, 0);
+    engine.control_change(0, 93, 0);
+    engine.program_change(0, 0);
+    REQUIRE(engine.note_on(0, 60, 100));
+    std::vector<int16_t> pcm(128 * 2, 0);
+    engine.render_block(128, pcm.data());
+    REQUIRE(engine.active_voice_count() == 1);
+    // GS part tone-modify SysEx (40 01 30 ..) must be ignored as a patch
+    // reset, not tear down the sounding voice.
+    engine.sysex({0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x01, 0x30,
+                  0x05, 0x0A, 0xF7});
+    std::fill(pcm.begin(), pcm.end(), 0);
+    engine.render_block(128, pcm.data());
+    REQUIRE(engine.active_voice_count() == 1);
+    bool nonzero = false;
+    for (int16_t v : pcm) {
+        if (v != 0) {
+            nonzero = true;
+            break;
+        }
+    }
+    REQUIRE(nonzero);
+    // A real GS reset still clears the voice and enters GS mode.
+    engine.sysex({0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x00,
+                  0x7F, 0x00, 0x41, 0xF7});
+    REQUIRE(engine.active_voice_count() == 0);
+}
+
+TEST_CASE("SGP2 GS rhythm parts, master volume, and drum setup overrides") {
+    const auto fallback_meta =
+        sxg::sgp2::Metadata::parse(make_fallback_metadata());
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(12000);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    sxg::Sgp2Engine engine;
+    engine.configure(fallback_meta, wave, 44100, 32);
+    engine.sysex({0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x00,
+                  0x7F, 0x00, 0x41, 0xF7});
+    // GS part block mid 0x12 = channel 1; setting Use for Rhythm Part=1
+    // makes PC25 resolve to bank 120/0 program 25 (drum voice 11, key 61).
+    engine.sysex({0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x12,
+                  0x15, 0x01, 0x00, 0xF7});
+    engine.program_change(1, 25);
+    REQUIRE(engine.note_on(1, 61, 100));
+    engine.all_sound_off();
+    REQUIRE_FALSE(engine.note_on(1, 51, 100));
+
+    // GS master volume 40 00 04 uses the quadratic level response.
+    const auto melodic_meta = sxg::sgp2::Metadata::parse(make_metadata());
+    sxg::Sgp2Engine mv_engine;
+    mv_engine.configure(melodic_meta, wave, 44100, 32);
+    mv_engine.control_change(0, 91, 0);
+    mv_engine.control_change(0, 93, 0);
+    REQUIRE(mv_engine.note_on(0, 60, 100));
+    std::vector<int16_t> a(256 * 2, 0), b(256 * 2, 0);
+    mv_engine.render_block(256, a.data());
+    mv_engine.sysex({0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x00,
+                     0x04, 0x40, 0x00, 0xF7});
+    mv_engine.render_block(256, b.data());
+    auto energy = [](const std::vector<int16_t>& pcm) {
+        double sum = 0.0;
+        for (int16_t v : pcm) sum += static_cast<double>(v) * v;
+        return sum;
+    };
+    REQUIRE(energy(b) < energy(a) * 0.4);
+
+    // GS drum setup alt group: map 0, parameter 3 (Alt Group), note 60.
+    sxg::Sgp2Engine drum_engine;
+    drum_engine.configure(fallback_meta, wave, 44100, 32);
+    drum_engine.sysex({0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x00,
+                       0x7F, 0x00, 0x41, 0xF7});
+    drum_engine.sysex({0xF0, 0x41, 0x10, 0x42, 0x12, 0x41, 0x03,
+                       0x3C, 0x01, 0x00, 0xF7});
+    drum_engine.program_change(9, 0);
+    REQUIRE(drum_engine.note_on(9, 60, 100));
+    REQUIRE(drum_engine.note_on(9, 60, 100));
+    REQUIRE(drum_engine.active_voice_count(9, 60) == 1);
+}
+
 TEST_CASE("SGP2 CC72/73/75 control amplitude envelope time rates") {
     auto base_bytes = make_metadata();
     auto le32_at = [&](size_t off) {

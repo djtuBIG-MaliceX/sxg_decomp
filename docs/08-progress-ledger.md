@@ -157,14 +157,30 @@ parity.
   values 0/32/48/64/80/96/112/127 match native relative envelopes; piano CC75
   pre/mid probes also track. Added a deterministic SGP2 regression test;
   `sxg_sgp2_tests` is 488 assertions / 19 cases, ctest 4/4.
-- **Outstanding TODO (2026-12-26):**
-  - GS SysEx classification: non-reset GS effect/parameter SysEx currently
-    triggers the SGP2 GS-reset path; test cases
-    `D:/My Documents/My Music/VG2midi/chiho.mid` and
-    `D:/music/MIDIs/mididi/yun_wan.mid`.
-  - Verify/fix GS playback for `D:/Downloads/MIRROR.MID`.
-  - SGP2 portamento support is absent; implement using the original SGP2
-    engine algorithm analogous to NativeEngine.
+### SGP2 GS SysEx classification, rhythm parts, master volume, drum setup (DONE)
+
+- Fixed SGP2 GS Reset classification: only GS DT1 `40 00 7F 00` (and legacy
+  `00 00 7F 00`) resets the engine. Non-reset GS part/effect/drum-setup SysEx
+  no longer resets voices; this fixes chiho.mid/yun_wan.mid continuously
+  resetting at every GS message.
+- GS master volume `40 00 04` implemented with the reference quadratic
+  `(value/127)^2` output response (SGP2.OLD probe ratios 1.0/0.80/0.567/
+  0.400/0.250/0.0625 across 127/112/96/80/64/32 matched).
+- GS rhythm part mode `40 1P 15` implemented: Map1/Map2 parts resolve program
+  changes against drum bank 120/0 (GS reset defaults channel 10 to Map1).
+  GS Drum Setup `41 mP rr` stores per-note Map1/Map2 pitch, level, alt group,
+  pan, reverb/chorus send, and Note Off/On receive overrides; GS drum pitch is
+  centered at note 60. GS part volume/pan `40 1P 19/1C` update part gains.
+- Reference verification: isolated GS rhythm-mode probes for channels 1/2
+  match bank 120/0 PC32 (max waveform diff 0-1 sample); chiho.mid,
+  yun_wan.mid, and MIRROR.MID render 20 s with normal SGP2 dry gain ratios
+  (native/reference `1.22/1.30/1.24`) after the fixes (MIRROR previously
+  0.73 and missing GS rhythm parts on channels 2/3). `tests/sgp2_test.cpp`
+  covers non-reset DT1, GS rhythm mapping, master volume, and drum alt-group
+  overrides; `sxg_sgp2_tests` is 500 assertions / 21 cases, ctest 4/4.
+- **Residual/TODO (2026-12-26):** GS effect parameter blocks `40 01 30..3F`
+  are now treated as non-reset but are not yet mapped into SGP2 Effect1
+  macro/character parameters; SGP2 portamento support remains absent.
 
 ## 2026-12-26 SGP2 Effect1 reverb/chorus completion
 

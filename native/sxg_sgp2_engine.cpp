@@ -438,6 +438,21 @@ bool Sgp2Engine::drum_receives_note_off(const sgp2::Voice& voice_meta,
 // Default XG/GM channel-10 drum policy. Explicit drum/SFX banks (127 XG,
 // 120 GM2/GS, 118, and 126 SFX) are already drum banks; melodic bank changes
 // (including MSB 0) are redirected to XG bank 127 unless config.ini opts in.
+const Sgp2Engine::GsDrumOverride* Sgp2Engine::gs_drum_override(
+    int channel, int note) const {
+    if (!gs_mode_ || note < 0 || note >= 128) {
+        return nullptr;
+    }
+    const int ch = clamp_channel(channel);
+    const int mode = parts_[static_cast<size_t>(ch)].gs_part_mode;
+    if (mode <= 0) {
+        return nullptr;
+    }
+    const int map = std::clamp(mode - 1, 0, 1);
+    return &gs_drum_setup_[static_cast<size_t>(map)]
+                          [static_cast<size_t>(note)];
+}
+
 bool Sgp2Engine::normalize_channel10_bank(int channel, int* bank_msb,
                                           int* bank_lsb) const {
     if (channel != 9 || xg_channel10_melodic_bank_select_ ||
@@ -463,6 +478,7 @@ Sgp2Engine::Part Sgp2Engine::make_default_part(int channel) const {
     p.bank_msb = p.active_bank_msb = drum_channel ? 0x7F : 0;
     p.bank_lsb = p.active_bank_lsb = 0;
     p.program = 0;
+    p.gs_part_mode = (gs_mode_ && drum_channel) ? 1 : 0;
     return p;
 }
 
@@ -481,7 +497,7 @@ void Sgp2Engine::resolve_part_patch(Part& part, int bank_msb, int bank_lsb,
     // GS rhythm parts (channel 10) ignore Bank Select and always address
     // the GM2/GS drum bank 120/0.
     if (gs_mode_) {
-        if (part.channel == 9) {
+        if (part.channel == 9 || part.gs_part_mode != 0) {
             bank_msb = 120;
             bank_lsb = 0;
         } else {
@@ -641,6 +657,8 @@ void Sgp2Engine::reset_controllers() {
 void Sgp2Engine::reset() {
     voices_ = {};
     gs_mode_ = false;
+    master_volume_ = 127;
+    gs_drum_setup_ = {};
     reset_all_parts();
     next_age_ = 1;
     tick_phase_ = 0;
@@ -674,19 +692,32 @@ int Sgp2Engine::part_level_curve(int channel) const {
 void Sgp2Engine::apply_part_gains(int channel) {
     const int ch = clamp_channel(channel);
     const Part& p = parts_[static_cast<size_t>(ch)];
-    const int part_curve = part_level_curve(ch);
+    auto gain_curve = [](int volume, int expression) {
+        auto scale = [](int value) -> int {
+            value = std::clamp(value, 0, 127);
+            return value >= 127 ? 256 : 2 * value;
+        };
+        const int combined = (scale(volume) * scale(expression)) >> 8;
+        return static_cast<int>(
+            sgp2::kSgp2PartGainAttenuation[std::clamp(combined, 0, 255)]);
+    };
     for (auto& voice : voices_) {
         if (!voice.active || voice.channel != ch) {
             continue;
         }
+        const int volume = voice.gs_level_override >= 0
+            ? voice.gs_level_override : p.volume;
+        const int part_curve = gain_curve(volume, p.expression);
         const int base_level = clamp_int(
             voice.setup_level_base + part_curve, 0, 255);
         voice.dry_base_level = base_level;
         // CC10 shifts the setup pan position by (value - 64), saturating at
         // the outer endpoints; the pan attenuation table then replaces the
         // equal-power mix used by the old approximation.
+        const int pan_value = voice.gs_pan_override >= 0
+            ? voice.gs_pan_override : p.pan;
         const int pan_position = clamp_int(
-            voice.base_pan_position + (p.pan - 64), 1, 127);
+            voice.base_pan_position + (pan_value - 64), 1, 127);
         int pan_left = 8 +
             static_cast<int>(sgp2::kSgp2PanAttenuation[pan_position]) +
             static_cast<int>(sgp2::kSgp2PanAttenuation[64]);
@@ -1351,15 +1382,29 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     }
     // element+260/voice+316: sample byte3 contributes a small pitch term.
     cents += static_cast<double>(signed7(rec.pitch_byte3)) * 1.171875;
-    voice->base_ratio = std::pow(2.0, cents / 1200.0);
-    voice->pitch_ratio = voice->base_ratio;
     // Drum Note Off follows the section-8 receive flag, not the sample's
     // loop flag: one-shot kits carry their release envelope in metadata and
     // ignore Note Off, while sustaining roll/whistle voices release on it.
-    voice->ignore_note_off =
-        drum_voice && !drum_receives_note_off(voice_meta, note);
-    voice->choke_group =
-        drum_voice ? drum_alt_group(voice_meta, note) : 0;
+    const GsDrumOverride* gs_override =
+        drum_voice ? gs_drum_override(channel, note) : nullptr;
+    bool receives_note_off = drum_receives_note_off(voice_meta, note);
+    int choke_group = drum_alt_group(voice_meta, note);
+    if (gs_override != nullptr) {
+        if (gs_override->rcv_note_off_set) {
+            receives_note_off = gs_override->rcv_note_off;
+        }
+        if (gs_override->alt_group_set) {
+            choke_group = gs_override->alt_group;
+        }
+        if (gs_override->pitch_set) {
+            cents +=
+                static_cast<double>((gs_override->pitch_coarse - 60) * 100);
+        }
+    }
+    voice->base_ratio = std::pow(2.0, cents / 1200.0);
+    voice->pitch_ratio = voice->base_ratio;
+    voice->ignore_note_off = drum_voice && !receives_note_off;
+    voice->choke_group = drum_voice ? choke_group : 0;
 
     // Pitch EG setup (sub_10015290 / sub_100161c0): parameters live in the
     // parameter-tree base block. Targets are in cents with a key/velocity
@@ -1692,6 +1737,20 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     if (pan_position > 127) pan_position = 127;
     // Preserve the tone/range-curve pan position; part CC10 offsets it.
     voice->base_pan_position = pan_position;
+    if (gs_override != nullptr) {
+        if (gs_override->level_set) {
+            voice->gs_level_override = gs_override->level;
+        }
+        if (gs_override->pan_set) {
+            voice->gs_pan_override = gs_override->pan;
+        }
+        if (gs_override->reverb_set) {
+            voice->gs_reverb_override = gs_override->reverb_send;
+        }
+        if (gs_override->chorus_set) {
+            voice->gs_chorus_override = gs_override->chorus_send;
+        }
+    }
     voice->dry_base_level = clamp_int(
         level + part_level_curve(voice->channel), 0, 255);
     // Layer 0 offset is element+532 (= 8 for the shipped setup). The actual
@@ -1945,8 +2004,15 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
     // XG Drum Setup Alt Group exclusivity: triggering a drum note with a
     // nonzero alt group immediately stops active voices in the same group
     // on this MIDI channel (hi-hat open/closed/pedal choke).
-    const int choke_group = drum_alt_group(
+    int choke_group = drum_alt_group(
         metadata_.voices[voice_index], n);
+    if (metadata_.voices[voice_index].field1 != 0 && gs_mode_ &&
+        (ch == 9 || parts_[static_cast<size_t>(ch)].gs_part_mode != 0)) {
+        const GsDrumOverride* ov = gs_drum_override(ch, n);
+        if (ov != nullptr && ov->alt_group_set) {
+            choke_group = ov->alt_group;
+        }
+    }
     if (choke_group > 0) {
         for (auto& voice : voices_) {
             if (voice.active && voice.channel == ch &&
@@ -2255,23 +2321,109 @@ void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
                bytes[6] == 0x7E && bytes[7] == 0x00) {
         reset_parts = true;  // XG System On reset
         xg_reset = true;
-    } else if (bytes.size() >= 10 && bytes[1] == 0x41) {
-        reset_parts = true;  // GS reset
-        gs_reset = true;
-    } else if (bytes.size() >= 4 && bytes[1] == 0x41 && bytes[2] == 0x10 &&
-               bytes[3] == 0x42) {
+    } else if (bytes.size() >= 9 && bytes[1] == 0x41 &&
+               bytes[3] == 0x42 && bytes[4] == 0x12 &&
+               ((bytes[5] == 0x40 && bytes[6] == 0x00 &&
+                 bytes[7] == 0x7F) ||
+                (bytes[5] == 0x00 && bytes[6] == 0x00 &&
+                 bytes[7] == 0x7F)) &&
+               bytes[8] == 0x00) {
+        // RG/GS reset: 41 1n 42 12 40 00 7F 00 chk, plus the legacy
+        // 00 00 7F 00 address form. Other GS DT1 messages (part/system
+        // parameters, effect setup) must not reset the engine.
         reset_parts = true;
         gs_reset = true;
     }
     if (!reset_parts) {
+        const size_t data_end = bytes.back() == 0xF7
+            ? bytes.size() - 1 : bytes.size();
+        // GS DT1 parameter edits (non-reset): apply master volume and GS
+        // drum setup; other GS part/effect blocks are non-reset messages.
+        if (bytes.size() >= 8 && bytes[1] == 0x41 && bytes[3] == 0x42 &&
+            bytes[4] == 0x12) {
+            const int hi = bytes[5];
+            const int mid = bytes[6];
+            const int lo = bytes[7];
+            if (data_end > 8) {
+                const int value = bytes[8] & 0x7F;
+                if (hi == 0x40 && mid == 0x00 && lo == 0x04) {
+                    master_volume_ = value;
+                    return;
+                }
+                if (hi == 0x40 && (mid & 0xF0) == 0x10) {
+                    static constexpr uint8_t kGsPartToChannel[16] = {
+                        9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15};
+                    const int ch = kGsPartToChannel[mid & 0x0F];
+                    if (lo == 0x15) {
+                        parts_[static_cast<size_t>(ch)].gs_part_mode =
+                            (value <= 2) ? value : 0;
+                    } else if (lo == 0x19) {
+                        parts_[static_cast<size_t>(ch)].volume = value;
+                        apply_part_gains(ch);
+                    } else if (lo == 0x1C) {
+                        parts_[static_cast<size_t>(ch)].pan = value;
+                        apply_part_gains(ch);
+                    }
+                    return;
+                }
+                if (hi == 0x41) {
+                    // GS Drum Setup: 41 mP rr, map=(m>>4)&1, parameter=P,
+                    // note=rr. Default GS rhythm part uses map 0.
+                    const int map = (mid >> 4) & 1;
+                    const int param = mid & 0x0F;
+                    const int note = lo;
+                    if (param >= 1 && param <= 8 && note < 128) {
+                        GsDrumOverride& d =
+                            gs_drum_setup_[static_cast<size_t>(map)]
+                                          [static_cast<size_t>(note)];
+                        switch (param) {
+                            case 1:
+                                d.pitch_set = true;
+                                d.pitch_coarse = value;
+                                break;
+                            case 2:
+                                d.level_set = true;
+                                d.level = value;
+                                break;
+                            case 3:
+                                d.alt_group_set = true;
+                                d.alt_group = value;
+                                break;
+                            case 4:
+                                d.pan_set = true;
+                                d.pan = value;
+                                break;
+                            case 5:
+                                d.reverb_set = true;
+                                d.reverb_send = value;
+                                break;
+                            case 6:
+                                d.chorus_set = true;
+                                d.chorus_send = value;
+                                break;
+                            case 7:
+                                d.rcv_note_off_set = true;
+                                d.rcv_note_off = (value & 1) != 0;
+                                break;
+                            case 8:
+                                d.rcv_note_on_set = true;
+                                d.rcv_note_on = (value & 1) != 0;
+                                break;
+                            default:
+                                break;
+                        }
+                    }
+                    return;
+                }
+            }
+            return;
+        }
         // XG parameter change: F0 43 1n 4C hh mm ll dd... F7.  Address
         // 02 01 00..7F is the Effect1 block; apply type and parameter edits.
         if (bytes.size() >= 9 && bytes[1] == 0x43 && bytes[3] == 0x4C) {
             const int hh = bytes[4];
             const int mm = bytes[5];
             const int ll = bytes[6];
-            const size_t data_end = bytes.back() == 0xF7
-                ? bytes.size() - 1 : bytes.size();
             if (hh == 0x02 && mm == 0x01 && ll < 0x80) {
                 for (size_t i = 7, off = static_cast<size_t>(ll);
                      i < data_end && off < effect1_params_.size();
@@ -2286,6 +2438,8 @@ void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
     }
     voices_ = {};
     gs_mode_ = gs_reset;
+    master_volume_ = 127;
+    gs_drum_setup_ = {};
     reset_all_parts();
     reset_effect1_parameters();
     effect_.reset_audio_state();
@@ -2795,8 +2949,10 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
             // Reference CC91 mono reverb send (bus 1 average of the stereo
             // bus gains): replace the dry bus offset 8 with the send
             // attenuation table value.
+            const int reverb_send = voice.gs_reverb_override >= 0
+                ? voice.gs_reverb_override : vp.reverb_send;
             const int reverb_atten = sgp2::kSgp2SendAttenuation[
-                static_cast<size_t>(std::clamp(vp.reverb_send, 0, 127))];
+                static_cast<size_t>(std::clamp(reverb_send, 0, 127))];
             const double reverb_l =
                 voice.setup_gain_l > 0.0
                     ? ll * (level_to_gain(
@@ -2812,8 +2968,10 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
             reverb_in[f] += 0.5 * (reverb_l + reverb_r);
             // Reference CC93 send: the part attenuation table replaces the
             // dry bus offset (element+532 = 8) with the send attenuation.
+            const int chorus_send = voice.gs_chorus_override >= 0
+                ? voice.gs_chorus_override : vp.chorus_send;
             const int send_atten = sgp2::kSgp2SendAttenuation[
-                static_cast<size_t>(std::clamp(vp.chorus_send, 0, 127))];
+                static_cast<size_t>(std::clamp(chorus_send, 0, 127))];
             if (voice.setup_gain_l > 0.0) {
                 const int send_level_l =
                     voice.dry_level_l - 8 + send_atten;
@@ -2836,9 +2994,13 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
         }
         effect_.process_chunk(chunk_dry_l, chunk_dry_r, reverb_in,
                               chorus_in_l, chorus_in_r, effect_sample_pos_);
+        const double mv = std::clamp(master_volume_, 0, 127) / 127.0;
+        const double master_gain = mv * mv;
         for (int f = 0; f < chunk_len; ++f) {
-            const double left = std::clamp(chunk_dry_l[f], -1.0, 1.0);
-            const double right = std::clamp(chunk_dry_r[f], -1.0, 1.0);
+            const double left = std::clamp(
+                chunk_dry_l[f] * master_gain, -1.0, 1.0);
+            const double right = std::clamp(
+                chunk_dry_r[f] * master_gain, -1.0, 1.0);
             const size_t out = static_cast<size_t>(rendered + f) * 2;
             stereo_pcm[out] =
                 static_cast<int16_t>(std::lround(left * 32767.0));

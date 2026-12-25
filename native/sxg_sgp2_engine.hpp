@@ -141,6 +141,7 @@ private:
         int reverb_send = 40;
         int chorus_send = 0;
         bool sustain = false;
+        int gs_part_mode = 0;  // GS 40 1P 15: 0 melodic, 1 Map1, 2 Map2
     };
 
     struct Voice {
@@ -156,6 +157,10 @@ private:
         int velocity = 0;
         uint32_t age = 0;
         int sample_index = -1;
+        int gs_level_override = -1;
+        int gs_pan_override = -1;
+        int gs_reverb_override = -1;
+        int gs_chorus_override = -1;
         uint8_t key = 60;
         double position = 0.0;
         double start_frame = 0.0;
@@ -283,6 +288,25 @@ private:
     int drum_alt_group(const sgp2::Voice& voice_meta, int note) const;
     bool drum_receives_note_off(const sgp2::Voice& voice_meta,
                                 int note) const;
+    struct GsDrumOverride {
+        bool pitch_set = false;
+        int pitch_coarse = 60;
+        bool level_set = false;
+        int level = 100;
+        bool alt_group_set = false;
+        int alt_group = 0;
+        bool pan_set = false;
+        int pan = 64;
+        bool reverb_set = false;
+        int reverb_send = 40;
+        bool chorus_set = false;
+        int chorus_send = 0;
+        bool rcv_note_off_set = false;
+        bool rcv_note_off = true;
+        bool rcv_note_on_set = false;
+        bool rcv_note_on = true;
+    };
+    const GsDrumOverride* gs_drum_override(int channel, int note) const;
     static int apply_cc73_attack_index(int base, int cc);
     static int apply_cc73_decay1_index(int base, int cc, bool drum);
     static int apply_cc75_index(int base, int cc, bool allow_zero);
@@ -320,6 +344,8 @@ private:
     bool allow_extended_pitch_bend_ = false;
     bool xg_channel10_melodic_bank_select_ = false;
     bool gs_mode_ = false;
+    int master_volume_ = 127;
+    std::array<std::array<GsDrumOverride, 128>, 2> gs_drum_setup_{};
     uint32_t next_age_ = 1;
     int tick_phase_ = 0;
     // Shared LFO sampled source (sub_100323F0): a 32-bit LFSR pair whose

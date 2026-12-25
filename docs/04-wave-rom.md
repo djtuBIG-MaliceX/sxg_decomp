@@ -602,13 +602,23 @@ GS Reset (`F0 41 10 42 12 40 00 7F 00 41 F7`) switches the SGP2 patch
 resolver to GS mode: the GS Bank Select MSB (CC0) is the GS variation number
 and is mapped to metadata bank 119 LSB (`bank_map[119][CC0]`), while CC32 is
 ignored for melodic parts. Unassigned GS variation rows use the bank-119
-fallback rules (last resolved LSB, then LSB 0). GS rhythm channel 10 ignores
-Bank Select and always addresses drum bank 120/0. GM, GM2, and XG resets
-return to the normal XG bank mapping. Reference probes: GS bank 16 PC39,
-bank 24 PC4, bank 8 PC62, and bank 1 PC80 are bit-identical to XG bank
-119/16/39, 119/24/4, 119/8/62, and 119/1/80 respectively; GS bank 5 PC82
-falls back to bank 119/0 PC82 (matching XG capital tone), and GS channel-10
-PC24 matches XG bank 120/0 PC24 regardless of CC0 0 or 127.
+fallback rules (last resolved LSB, then LSB 0). GS rhythm parts (channel 10
+by default, or any part set by GS SysEx `40 1n 15` to Map1/Map2) ignore Bank
+Select and address drum bank 120/0; the GS reset default channel 10 is Map1.
+GM, GM2, and XG resets return to the normal XG bank mapping. Reference probes:
+GS bank 16 PC39, bank 24 PC4, bank 8 PC62, and bank 1 PC80 are bit-identical
+to XG bank 119/16/39, 119/24/4, 119/8/62, and 119/1/80 respectively; GS bank
+5 PC82 falls back to bank 119/0 PC82 (matching XG capital tone), and GS
+channel-10 PC24 matches XG bank 120/0 PC24 regardless of CC0 0 or 127.
+
+Only actual GS Reset DT1 messages (`40 00 7F 00`, or legacy `00 00 7F 00`)
+reset the SGP2 engine. Non-reset GS system/part/effect/drum-setup DT1 messages
+do not reset voices. GS master volume (`40 00 04`) uses the reference
+quadratic level response; GS part volume/pan (`40 1P 19/1C`) update part gain;
+GS Drum Setup (`41 mP rr`) overrides drum pitch (centered at note 60), level,
+alt group/choke, pan, reverb/chorus sends, and Note Off/On receive for the
+selected Map1/Map2. Other GS part/effect blocks are non-reset messages; GS
+effect macro/character mapping into SGP2 Effect1 remains a residual item.
 Capital-tone fallback follows SGP2.OLD VST probes:
 - Drum banks 118/120/127 ignore the bank LSB and keep per-bank saved program
   slots (initial program 0). An invalid kit program falls back to the last
