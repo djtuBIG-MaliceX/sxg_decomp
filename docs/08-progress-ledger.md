@@ -218,6 +218,37 @@ parity.
   (both SysEx paths in NativeEngine); `sxg_sgp2_tests` is 547 assertions /
   24 cases, `sxg_engine_alloc_tests` is 124 assertions / 5 cases, ctest 4/4.
 
+### SGP2 mono mode and CC73/LFO envelope parity (DONE)
+
+- SGP2 mono mode: CC126 values 0..16 set `Part::mono_mode` (SGP2 part+7);
+  CC127 value 0 restores poly. The engine maintains an 8-key held-note stack
+  and `mono_current_note`. New notes retune the sounding layer voices in
+  place when the layer count matches (including across sample zones),
+  preserving envelope/decay and applying portamento from the prior pitch;
+  layer-count mismatches respawn. Releasing the current key restores the
+  highest held key with portamento; releasing an older held key leaves the
+  current note sounding; releasing the last key stops the mono voice
+  immediately (Hold1 still defers). `CC126=127` alone remains poly, matching
+  SGP2.OLD. `tests/sgp2_test.cpp` covers mono layer retuning, held-note
+  restoration, portamento glide crossing and CC127 poly restore.
+- CC73 attack/initial level: the mapped attack index before the 0..126 clamp
+  chooses the start level (sub[8] for >127, else sub[7]) via `sub_1000BC10`.
+  This fixes patches with raw attack 128 (piano PC0/harmonica PC23) switching
+  from fast to slow attack correctly at CC73=80.
+- Amplitude LFO fix: element amplitude LFO is now a separate multiplicative
+  gain factor `level_to_gain(static_base + lfo_amp) /
+  level_to_gain(static_base)` instead of overwriting the envelope gain with
+  `level_to_gain(eg_level + lfo_amp)`. The old overwrite replaced the linear
+  slope/intercept attack and high-index release ramps with an exponential
+  attenuation curve, making harmonica PC23 CC73=80 attack too slow and
+  distorting CC72 release shapes. Isolated SGP2.OLD probes for harmonica PC23
+  (CC73 64/72/80/96; CC72 0/32/64/80/96/112/127) now match native envelopes
+  and levels (peak ratio ~1.22); piano PC0 CC73=80 also matches. Full OHC40
+  SGP2 render ratio 1.232 (normal dry calibration), spectral similarity
+  0.785; isolated GABBERXG3 channel-0 render ratio 0.992, with program87
+  mono held-note restore pitch/spectrum matching reference.
+- `sxg_sgp2_tests` is now 599 assertions / 27 cases; ctest 4/4.
+
 ### SGP2 RPN/NRPN selector mutual cancellation (DONE)
 
 - `Sgp2Engine` Part RPN/NRPN selector nibbles now use `-1` for cleared state

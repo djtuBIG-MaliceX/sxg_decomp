@@ -214,7 +214,10 @@ bend, RPN 0/0 pitch-bend range, RPN 0/1 fine tuning, RPN 0/2
 coarse tuning (with `allow_extended_pitch_bend` support; RPN/NRPN selectors
 mutually cancel and CC6/38 apply only to a complete active selector),
 bank/program changes,
-CC5/CC65 portamento (CC84 resets the source), CC7/CC10/CC11/CC72/CC73/CC74/CC75,
+CC5/CC65 portamento (CC84 resets the source), CC126/CC127 mono/poly mode
+with an 8-key held-note stack and held-note portamento restore, CC73 attack /
+CC72 release envelope timing with multiplicative amplitude LFO,
+CC7/CC10/CC11/CC74/CC75,
 the SGP2 Effect1 reverb/chorus chain, and GM/GS/XG reset SysEx
 (GM2/GS select channel-10 drum bank MSB 120; GM/XG select 127); CC94 is
 ignored. GS Reset maps the GS Bank Select MSB to metadata bank 119 LSB

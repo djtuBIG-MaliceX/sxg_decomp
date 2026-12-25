@@ -635,9 +635,17 @@ flag). GS portamento uses CC65 (>= 64 enables it, SGP2 part+98), CC5
 jumps directly). Each new melodic voice starts at the previous real Note On
 key and glides linearly in cents to the played key; the speed table is
 indexed by `127 - CC5`, and each 64-sample engine tick advances
-`table[speed] * 75 / 4096` cents. Other GS part/effect blocks are non-reset
-messages; GS effect macro/character mapping into SGP2 Effect1 remains a
-residual item.
+`table[speed] * 75 / 4096` cents. SGP2 mono mode (CC126 values 0..16 set
+mono at part+7; CC127 value 0 restores poly) keeps an 8-key held-note stack:
+new notes retune the sounding layer voices in place (preserving envelope
+even across sample zones), releasing the current key retunes back to the
+highest still-held key with portamento, releasing an older held key leaves
+the current key sounding, and releasing the last key stops the mono voice
+immediately unless Hold1 defers it. Reference probes confirm CC126=127 alone
+does not enable mono, while CC126=1 followed by CC126=127 stays mono; the
+program87 low/high restore probe matches SGP2.OLD's restored pitch and
+spectrum. Other GS part/effect blocks are non-reset messages; GS effect
+macro/character mapping into SGP2 Effect1 remains a residual item.
 Capital-tone fallback follows SGP2.OLD VST probes:
 - Drum banks 118/120/127 ignore the bank LSB and keep per-bank saved program
   slots (initial program 0). An invalid kit program falls back to the last
@@ -774,7 +782,15 @@ The amplitude EG (`sub_100307f0`/`10030980`/`10030a70`/`10030c20`/
 `10030cb0`/`10030d40`/`10030ee0`/`100310a0`/`10031160`) is also ported with
 the reference delay/attack/decay/sustain/release state machine, linear-gain
 slope/intercept correction in attack and high-index release states, and the
-30 ms start gate.
+30 ms start gate. CC73's mapped attack index (before the final 0..126 clamp)
+also selects the initial level via `sub_1000BC10`: >127 uses sub-block [8],
+otherwise [7], so a raw 128 attack rate switches from a silent start at
+CC73=64 to a slow [7]-start attack at CC73=80. Element amplitude LFO is
+applied as the reference multiplicative attenuation factor
+`level_to_gain(static_base + lfo_amp) / level_to_gain(static_base)`; it must
+not replace the EG gain, because doing so destroyed the linearized attack
+and high-index release ramps (verified with SGP2.OLD harmonica PC23 and piano
+PC0 CC73/CC72 probes: envelopes match across values 64/72/80/96 and 0..127).
 
 The LFO module consumes the parameter-tree leaf block as element+380: low
 nibble selects the waveform via `kSgp2LfoWaveMap`, byte 1 indexes the period

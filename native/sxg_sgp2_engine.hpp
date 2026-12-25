@@ -150,6 +150,13 @@ private:
         bool portamento = false;        // CC65 (>= 64), SGP2 part+98
         int portamento_time = 0;        // CC5, SGP2 part+99
         int portamento_source_note = -1;  // last real Note On key
+        // SGP2 part+7: 0 = mono, 1 = poly (mirrored as mono_mode).
+        bool mono_mode = false;
+        std::array<uint8_t, 8> mono_notes{};
+        std::array<uint8_t, 8> mono_notes_vel{};
+        int mono_note_count = 0;
+        int mono_current_note = -1;
+        int mono_last_velocity = 0;
     };
 
     struct Voice {
@@ -250,6 +257,8 @@ private:
         double lfo_bias[3] = {0.0, 0.0, 0.0};
         int lfo_pitch_output = 0;
         int lfo_amp_output = 0;
+        double lfo_gain_l = 1.0;
+        double lfo_gain_r = 1.0;
         int lfo_filter_sub = 0;
         int lfo_filter_add = 0;
         bool lfo_output3_enabled = false;
@@ -317,6 +326,7 @@ private:
         bool rcv_note_on = true;
     };
     const GsDrumOverride* gs_drum_override(int channel, int note) const;
+    static int cc73_attack_index_unclamped(int base, int cc);
     static int apply_cc73_attack_index(int base, int cc);
     static int apply_cc73_decay1_index(int base, int cc, bool drum);
     static int apply_cc75_index(int base, int cc, bool allow_zero);
@@ -338,6 +348,9 @@ private:
     void update_filter_tick(Voice& voice);
     void recompute_filter_coefficient(Voice& voice);
     void release_voice(Voice& voice);
+    void reset_mono_state(Part& part);
+    void clear_mono_voices(int channel);
+    bool retune_mono_voices(int channel, int note, int velocity);
     Voice* allocate_voice();
     bool start_zone_voice(int channel, int note, int velocity,
                           const sgp2::EntryMatch& match);

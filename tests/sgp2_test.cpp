@@ -942,6 +942,181 @@ TEST_CASE("SGP2 CC72/73/75 control amplitude envelope time rates") {
     REQUIRE(render_rms(live_release, 1024, true) > 0.0);
 }
 
+TEST_CASE("SGP2 CC73 start level and LFO amplitude preserve attack shape") {
+    auto base_bytes = make_metadata();
+    auto le32_at = [&](size_t off) {
+        return static_cast<uint32_t>(base_bytes[off]) |
+               (static_cast<uint32_t>(base_bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(base_bytes[off + 2]) << 16) |
+               (static_cast<uint32_t>(base_bytes[off + 3]) << 24);
+    };
+    const size_t sample_off = le32_at(0x18 + 6 * 4);
+    base_bytes[sample_off + 6] = 0x00;
+    put_le32(base_bytes, sample_off + 16, 32);
+    const auto base_meta = sxg::sgp2::Metadata::parse(base_bytes);
+    const size_t sub_off = base_meta.param_sub_block(0);
+    const size_t leaf_off = base_meta.param_leaf_block(0);
+    REQUIRE(sub_off != 0);
+    REQUIRE(leaf_off != 0);
+    REQUIRE(leaf_off + 40 <= base_bytes.size());
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 36; ++f) {
+        const double phase = 2.0 * 3.14159265358979323846 *
+                             static_cast<double>((f - 2) % 32) / 32.0;
+        const int16_t value =
+            static_cast<int16_t>(12000.0 * std::sin(phase));
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    auto make_engine = [&](int attack_rate, int attack_time,
+                           bool lfo_amp_depth) {
+        auto bytes = base_bytes;
+        bytes[sub_off + 1] = static_cast<uint8_t>(attack_rate);
+        bytes[sub_off + 2] = 127;
+        bytes[sub_off + 3] = 127;
+        bytes[sub_off + 4] = 0;
+        bytes[sub_off + 5] = 127;
+        bytes[sub_off + 7] = 255;
+        bytes[sub_off + 8] = 0;
+        bytes[sub_off + 9] = 0;
+        bytes[sub_off + 10] = 0;
+        bytes[leaf_off + 0] = 0x06;  // triangle LFO descriptor
+        bytes[leaf_off + 1] = 75;
+        bytes[leaf_off + 2] = 0;
+        bytes[leaf_off + 3] = lfo_amp_depth ? 4 : 0;
+        for (size_t i = 4; i < 16; ++i) {
+            bytes[leaf_off + i] = 0;
+        }
+        const auto meta = sxg::sgp2::Metadata::parse(bytes);
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave, 44100, 32);
+        engine.control_change(0, 91, 0);
+        engine.control_change(0, 93, 0);
+        engine.control_change(0, 73, attack_time);
+        return engine;
+    };
+    auto rms = [](const std::vector<int16_t>& pcm) {
+        double sum = 0.0;
+        for (int16_t v : pcm) {
+            sum += static_cast<double>(v) * v;
+        }
+        return std::sqrt(sum / static_cast<double>(pcm.size()));
+    };
+    // A raw attack index of 128 chooses start level [8] at CC73=64, but
+    // CC73=80 maps it to the table limit 43, which must switch to start
+    // level [7] before the clamp to 126.
+    auto fast_start = make_engine(128, 64, false);
+    auto slow_start = make_engine(128, 80, false);
+    REQUIRE(fast_start.note_on(0, 60, 100));
+    REQUIRE(slow_start.note_on(0, 60, 100));
+    std::vector<int16_t> fast_pcm(256 * 2, 0), slow_pcm(256 * 2, 0);
+    REQUIRE(fast_start.render_block(256, fast_pcm.data()));
+    REQUIRE(slow_start.render_block(256, slow_pcm.data()));
+    REQUIRE(rms(fast_pcm) > rms(slow_pcm) * 2.0);
+
+    // With an element amplitude LFO, the attack still has to follow the
+    // linearized attack gain instead of being replaced by an attenuation
+    // conversion of the current envelope level.
+    auto lfo_attack = make_engine(50, 80, true);
+    auto plain_attack = make_engine(50, 80, false);
+    REQUIRE(lfo_attack.note_on(0, 60, 100));
+    REQUIRE(plain_attack.note_on(0, 60, 100));
+    std::vector<int16_t> lfo_pcm(8192 * 2, 0), plain_pcm(8192 * 2, 0);
+    REQUIRE(lfo_attack.render_block(8192, lfo_pcm.data()));
+    REQUIRE(plain_attack.render_block(8192, plain_pcm.data()));
+    REQUIRE(rms(plain_pcm) > 0.0);
+    REQUIRE(rms(lfo_pcm) > rms(plain_pcm) * 0.15);
+}
+
+TEST_CASE("SGP2 mono mode retunes held notes and restores the previous key") {
+    auto bytes = make_metadata();
+    auto le32_at = [&](size_t off) {
+        return static_cast<uint32_t>(bytes[off]) |
+               (static_cast<uint32_t>(bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(bytes[off + 2]) << 16) |
+               (static_cast<uint32_t>(bytes[off + 3]) << 24);
+    };
+    const size_t sample_off = le32_at(0x18 + 6 * 4);
+    bytes[sample_off + 6] = 0x00;
+    put_le32(bytes, sample_off + 16, 32);
+    const auto meta = sxg::sgp2::Metadata::parse(bytes);
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 36; ++f) {
+        const double phase = 2.0 * 3.14159265358979323846 *
+                             static_cast<double>((f - 2) % 32) / 32.0;
+        const int16_t value =
+            static_cast<int16_t>(12000.0 * std::sin(phase));
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 32);
+    engine.control_change(0, 91, 0);
+    engine.control_change(0, 93, 0);
+    engine.control_change(0, 126, 1);  // mono
+    engine.control_change(0, 65, 127);
+    engine.control_change(0, 5, 32);
+    REQUIRE(engine.note_on(0, 48, 100));
+    REQUIRE(engine.active_voice_count() == 1);
+    REQUIRE(engine.active_voice_count(0, 48) == 1);
+    // A new key steals/retunes the mono voice.
+    REQUIRE(engine.note_on(0, 60, 100));
+    REQUIRE(engine.active_voice_count() == 1);
+    REQUIRE(engine.active_voice_count(0, 60) == 1);
+    REQUIRE(engine.active_voice_count(0, 48) == 0);
+    // Releasing the current key restores the highest still-held key.
+    engine.note_off(0, 60);
+    REQUIRE(engine.active_voice_count() == 1);
+    REQUIRE(engine.active_voice_count(0, 48) == 1);
+    REQUIRE(engine.active_voice_count(0, 60) == 0);
+    // Releasing an older held key does not disturb the current key.
+    REQUIRE(engine.note_on(0, 60, 100));
+    engine.note_off(0, 48);
+    REQUIRE(engine.active_voice_count() == 1);
+    REQUIRE(engine.active_voice_count(0, 60) == 1);
+    engine.note_off(0, 60);
+    REQUIRE(engine.active_voice_count() == 0);
+
+    // The held-note return uses portamento from the released pitch.
+    sxg::Sgp2Engine glide;
+    glide.configure(meta, wave, 44100, 32);
+    glide.control_change(0, 91, 0);
+    glide.control_change(0, 93, 0);
+    glide.control_change(0, 126, 1);
+    glide.control_change(0, 65, 127);
+    glide.control_change(0, 5, 32);
+    REQUIRE(glide.note_on(0, 48, 100));
+    std::vector<int16_t> warmup(2048 * 2, 0);
+    glide.render_block(2048, warmup.data());
+    REQUIRE(glide.note_on(0, 60, 100));
+    std::vector<int16_t> high(12288 * 2, 0);
+    glide.render_block(12288, high.data());
+    glide.note_off(0, 60);
+    auto crossings = [](const std::vector<int16_t>& pcm) {
+        int count = 0;
+        for (size_t i = 1; i < pcm.size() / 2; ++i) {
+            if (pcm[(i - 1) * 2] < 0 && pcm[i * 2] >= 0) ++count;
+        }
+        return count;
+    };
+    std::vector<int16_t> early(512 * 2, 0);
+    glide.render_block(512, early.data());
+    std::vector<int16_t> settle(12288 * 2, 0);
+    glide.render_block(12288, settle.data());
+    std::vector<int16_t> late(512 * 2, 0);
+    glide.render_block(512, late.data());
+    REQUIRE(glide.active_voice_count() == 1);
+    REQUIRE(glide.active_voice_count(0, 48) == 1);
+    REQUIRE(crossings(early) > crossings(late) * 1.5);
+
+    // CC127=0 returns to poly mode.
+    glide.control_change(0, 127, 0);
+    glide.all_sound_off();
+    REQUIRE(glide.note_on(0, 48, 100));
+    REQUIRE(glide.note_on(0, 60, 100));
+    REQUIRE(glide.active_voice_count() == 2);
+}
+
 TEST_CASE("SGP2 GS reset maps Bank Select to bank 119 and drums to 120") {
     auto bytes = make_fallback_metadata();
     auto le32_at = [&](size_t off) {

@@ -317,19 +317,21 @@ int Sgp2Engine::drum_alt_group(const sgp2::Voice& voice_meta,
     return static_cast<int>(metadata_.drum_setup[slot].raw[3] & 0x7Fu);
 }
 
-int Sgp2Engine::apply_cc73_attack_index(int base, int cc) {
-    base = clamp_int(base, 0, 126);
+int Sgp2Engine::cc73_attack_index_unclamped(int base, int cc) {
+    base = clamp_int(base, 0, 255);
     cc = clamp_int(cc, 0, 127);
     if (cc < 64) {
-        return std::clamp(base + (64 - cc), 0, 126);
+        return base + (64 - cc);
     }
     if (cc > 64) {
-        return std::clamp(
-            std::min(base,
-                     static_cast<int>(kSgp2Cc73AttackLimit[cc - 64])),
-            0, 126);
+        return std::min(base,
+                        static_cast<int>(kSgp2Cc73AttackLimit[cc - 64]));
     }
     return base;
+}
+
+int Sgp2Engine::apply_cc73_attack_index(int base, int cc) {
+    return clamp_int(cc73_attack_index_unclamped(base, cc), 0, 126);
 }
 
 int Sgp2Engine::apply_cc73_decay1_index(int base, int cc, bool drum) {
@@ -1568,9 +1570,16 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     const uint32_t sub_off = metadata_.param_sub_block(param_index);
     if (sub_off > 0 && sub_off + 11 <= metadata_.bytes.size()) {
         const uint8_t* sub = metadata_.bytes.data() + sub_off;
-        const int raw_attack = sub[1];
+        const int attack_time =
+            parts_[static_cast<size_t>(voice->channel)].attack_time;
+        const int mapped_attack =
+            cc73_attack_index_unclamped(sub[1], attack_time);
+        // sub_1000A910 chooses the start level from sub_1000BC10(v24,
+        // mapped attack index): >127 uses [8], otherwise [7].  The same
+        // CC73 mapping that produces element+468 therefore also decides
+        // which initial level a patch starts from.
         const int initial_level =
-            raw_attack > 127 ? sub[8] : sub[7];
+            mapped_attack > 127 ? sub[8] : sub[7];
         const double rate_scale =
             static_cast<double>(sample_rate_) / 44100.0;
         auto scaled_rate = [&](uint32_t rate) {
@@ -1579,7 +1588,7 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
         voice->eg_available = true;
         voice->eg_state = (initial_level == sub[8]) ? 0 : 1;
         voice->drum_voice = drum_voice;
-        voice->base_attack_index = clamp_int(sub[1], 0, 126);
+        voice->base_attack_index = clamp_int(sub[1], 0, 255);
         voice->base_decay1_index = clamp_int(sub[2], 1, 127);
         voice->base_decay2_index = clamp_int(sub[3], 1, 127);
         voice->base_release_index = clamp_int(sub[5], 1, 127);
@@ -1998,6 +2007,57 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     return true;
 }
 
+void Sgp2Engine::reset_mono_state(Part& part) {
+    part.mono_note_count = 0;
+    part.mono_current_note = -1;
+    part.mono_last_velocity = 0;
+}
+
+void Sgp2Engine::clear_mono_voices(int channel) {
+    const int ch = clamp_channel(channel);
+    for (auto& voice : voices_) {
+        if (voice.active && voice.channel == ch && !voice.drum_voice) {
+            voice = Voice{};
+        }
+    }
+}
+
+bool Sgp2Engine::retune_mono_voices(int channel, int note, int velocity) {
+    const int ch = clamp_channel(channel);
+    const int n = clamp_note(note);
+    const Part& p = parts_[static_cast<size_t>(ch)];
+    bool retuned = false;
+    for (auto& voice : voices_) {
+        if (!voice.active || voice.channel != ch || voice.drum_voice ||
+            voice.releasing) {
+            continue;
+        }
+        const int old_note = voice.note;
+        const double delta_cents =
+            static_cast<double>(n - old_note) * 100.0;
+        const double old_remaining = voice.portamento_remaining_cents;
+        if (delta_cents != 0.0) {
+            // Shift the base pitch to the new target while preserving the
+            // sounding pitch as the start of a new glide.  Any in-progress
+            // glide is folded into the new remaining distance so an
+            // interrupted transition stays continuous.
+            voice.base_ratio *= std::pow(2.0, delta_cents / 1200.0);
+            if (p.portamento) {
+                voice.portamento_remaining_cents =
+                    old_remaining - delta_cents;
+                voice.portamento_active = true;
+            } else {
+                voice.portamento_remaining_cents = 0.0;
+                voice.portamento_active = false;
+            }
+        }
+        voice.note = n;
+        voice.velocity = velocity;
+        retuned = true;
+    }
+    return retuned;
+}
+
 bool Sgp2Engine::note_on(int channel, int note, int velocity,
                          int bank_msb, int bank_lsb, int program) {
     if (!ready_ || velocity <= 0) {
@@ -2053,17 +2113,20 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
             }
         }
     }
-    bool started = false;
-    std::array<uint32_t, 4> seen{};
-    size_t seen_count = 0;
+    struct PendingLayer {
+        const sgp2::EntryMatch* match = nullptr;
+        uint32_t param_index = 0;
+    };
+    std::array<PendingLayer, 4> layers{};
+    size_t layer_count = 0;
     for (const auto& match : matches) {
         // Zone entries are layer alternatives; avoid double-triggering an
         // identical parameter record when several layers resolve together.
         const sgp2::ZoneEntry& entry =
             metadata_.voices[match.voice_index].groups[match.group_index].entries[match.entry_index];
         bool duplicate = false;
-        for (size_t i = 0; i < seen_count; ++i) {
-            if (seen[i] == entry.param_index) {
+        for (size_t i = 0; i < layer_count; ++i) {
+            if (layers[i].param_index == entry.param_index) {
                 duplicate = true;
                 break;
             }
@@ -2071,15 +2134,85 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
         if (duplicate) {
             continue;
         }
-        if (seen_count < seen.size()) {
-            seen[seen_count++] = entry.param_index;
+        if (layer_count < layers.size()) {
+            layers[layer_count++] = PendingLayer{&match, entry.param_index};
         }
-        if (start_zone_voice(ch, n, velocity, match)) {
-            started = true;
-        }
-        if (seen_count >= 4) {
+        if (layer_count >= layers.size()) {
             break;
         }
+    }
+
+    const bool drum_patch = metadata_.voices[voice_index].field1 != 0;
+    const bool mono = p.mono_mode && !drum_patch;
+    if (mono) {
+        // SGP2 mono mode keeps an 8-key held-note stack. The newest note is
+        // the current sounding note; releasing it retunes the monophonic
+        // voice(s) back to the highest still-held key (with portamento when
+        // CC65 is enabled).
+        auto& notes = p.mono_notes;
+        auto& vels = p.mono_notes_vel;
+        int found = -1;
+        for (int k = 0; k < p.mono_note_count; ++k) {
+            if (notes[static_cast<size_t>(k)] == static_cast<uint8_t>(n)) {
+                found = k;
+                break;
+            }
+        }
+        if (found >= 0) {
+            vels[static_cast<size_t>(found)] = static_cast<uint8_t>(velocity);
+        } else if (p.mono_note_count < 8) {
+            notes[static_cast<size_t>(p.mono_note_count)] =
+                static_cast<uint8_t>(n);
+            vels[static_cast<size_t>(p.mono_note_count)] =
+                static_cast<uint8_t>(velocity);
+            ++p.mono_note_count;
+        } else {
+            for (int k = 1; k < 8; ++k) {
+                notes[static_cast<size_t>(k - 1)] = notes[static_cast<size_t>(k)];
+                vels[static_cast<size_t>(k - 1)] = vels[static_cast<size_t>(k)];
+            }
+            notes[7] = static_cast<uint8_t>(n);
+            vels[7] = static_cast<uint8_t>(velocity);
+        }
+        p.mono_last_velocity = velocity;
+
+        std::array<Voice*, 4> held{};
+        size_t held_count = 0;
+        bool overflow = false;
+        for (auto& voice : voices_) {
+            if (!voice.active || voice.channel != ch || voice.drum_voice ||
+                voice.releasing) {
+                continue;
+            }
+            if (held_count < held.size()) {
+                held[held_count++] = &voice;
+            } else {
+                overflow = true;
+            }
+        }
+        // SGP2 mono legato retunes the sounding layer voices in place even
+        // when the new key crosses into a different sample zone; this
+        // preserves the envelope/decay while portamento supplies the new
+        // pitch.  Only a layer-count mismatch falls back to respawning.
+        const bool can_retune =
+            !overflow && layer_count > 0 && held_count == layer_count;
+        if (can_retune) {
+            retune_mono_voices(ch, n, velocity);
+            p.mono_current_note = n;
+            p.portamento_source_note = n;
+            return true;
+        }
+        clear_mono_voices(ch);
+    }
+
+    bool started = false;
+    for (size_t i = 0; i < layer_count; ++i) {
+        if (start_zone_voice(ch, n, velocity, *layers[i].match)) {
+            started = true;
+        }
+    }
+    if (mono) {
+        p.mono_current_note = n;
     }
     // SGP2 tracks the last real Note On as the portamento source even when
     // that note has already been released (poly and mono probes agree).
@@ -2093,7 +2226,60 @@ void Sgp2Engine::note_off(int channel, int note) {
     }
     const int ch = clamp_channel(channel);
     const int n = clamp_note(note);
-    const bool sustain = parts_[static_cast<size_t>(ch)].sustain;
+    Part& part = parts_[static_cast<size_t>(ch)];
+    const bool drum_patch =
+        part.active_voice_valid && part.active_voice < metadata_.voices.size() &&
+        metadata_.voices[part.active_voice].field1 != 0;
+    if (part.mono_mode && !drum_patch) {
+        auto& notes = part.mono_notes;
+        auto& vels = part.mono_notes_vel;
+        for (int k = 0; k < part.mono_note_count; ++k) {
+            if (notes[static_cast<size_t>(k)] == static_cast<uint8_t>(n)) {
+                for (int j = k; j + 1 < part.mono_note_count; ++j) {
+                    notes[static_cast<size_t>(j)] = notes[static_cast<size_t>(j + 1)];
+                    vels[static_cast<size_t>(j)] = vels[static_cast<size_t>(j + 1)];
+                }
+                --part.mono_note_count;
+                break;
+            }
+        }
+        if (part.mono_current_note != n) {
+            return;
+        }
+        if (part.mono_note_count > 0) {
+            int target = -1;
+            for (int k = 0; k < part.mono_note_count; ++k) {
+                target = std::max(
+                    target, static_cast<int>(notes[static_cast<size_t>(k)]));
+            }
+            if (target >= 0) {
+                retune_mono_voices(ch, target, part.mono_last_velocity);
+                part.mono_current_note = target;
+                return;
+            }
+        }
+        // Releasing the current note with no held keys ends the mono voice.
+        // Like NativeEngine's mono path, stop it immediately so a following
+        // note does not overlap a release tail; Hold1 still defers it.
+        const bool sustain = part.sustain;
+        for (auto& voice : voices_) {
+            if (!voice.active || voice.channel != ch || voice.drum_voice) {
+                continue;
+            }
+            if (voice.ignore_note_off) {
+                voice.low_priority = true;
+                continue;
+            }
+            if (sustain) {
+                voice.sustained = true;
+            } else {
+                voice = Voice{};
+            }
+        }
+        part.mono_current_note = -1;
+        return;
+    }
+    const bool sustain = part.sustain;
     for (auto& voice : voices_) {
         if (!voice.active || voice.channel != ch || voice.note != n) {
             continue;
@@ -2123,6 +2309,7 @@ void Sgp2Engine::all_notes_off(int channel) {
         return;
     }
     const int ch = clamp_channel(channel);
+    reset_mono_state(parts_[static_cast<size_t>(ch)]);
     for (auto& voice : voices_) {
         if (voice.active && voice.channel == ch) {
             if (voice.ignore_note_off) {
@@ -2135,6 +2322,9 @@ void Sgp2Engine::all_notes_off(int channel) {
 }
 
 void Sgp2Engine::all_sound_off() {
+    for (auto& part : parts_) {
+        reset_mono_state(part);
+    }
     voices_ = {};
 }
 
@@ -2143,6 +2333,7 @@ void Sgp2Engine::all_sound_off(int channel) {
         return;
     }
     const int ch = clamp_channel(channel);
+    reset_mono_state(parts_[static_cast<size_t>(ch)]);
     for (auto& voice : voices_) {
         if (voice.active && voice.channel == ch) {
             voice = Voice{};
@@ -2343,9 +2534,23 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
         case 123:
         case 124:
         case 125:
-        case 126:
-        case 127:
             all_notes_off(ch);
+            break;
+        case 126:
+            // SGP2 part+7: values 0..16 set mono (sub_10025460 case 126).
+            if (v <= 16) {
+                p.mono_mode = true;
+                reset_mono_state(p);
+                all_notes_off(ch);
+            }
+            break;
+        case 127:
+            // SGP2 sub_10025460 case 127 accepts poly mode only for value 0.
+            if (v == 0) {
+                p.mono_mode = false;
+                reset_mono_state(p);
+                all_notes_off(ch);
+            }
             break;
         default:
             break;
@@ -2984,12 +3189,31 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
                 }
                 if (voice.eg_available) {
                     update_eg_tick(voice);
-                    if (voice.lfo_amp_output != 0) {
-                        const int mod_level = clamp_int(
-                            voice.eg_level + voice.lfo_amp_output,
-                            0, 0xFFFFF);
-                        voice.eg_gain_curr = level_to_gain(mod_level);
-                    }
+                }
+                // Reference sub_100372B0 applies amplitude LFO as a separate
+                // multiplicative attenuation (`level_to_gain(static_base +
+                // lfo_amp)`), not by overwriting the envelope gain.  The
+                // envelope state machine uses linearized gain slopes during
+                // attack and high release; overriding eg_gain_curr with an
+                // attenuation-level conversion made those ramps exponential.
+                if (voice.lfo_amp_output != 0) {
+                    const int base_l = clamp_int(
+                        voice.dry_level_l, 0, 255) << 12;
+                    const int base_r = clamp_int(
+                        voice.dry_level_r, 0, 255) << 12;
+                    const double unmod_l = level_to_gain(base_l);
+                    const double unmod_r = level_to_gain(base_r);
+                    const int mod_l = clamp_int(
+                        base_l + voice.lfo_amp_output, 0, 0xFFFFF);
+                    const int mod_r = clamp_int(
+                        base_r + voice.lfo_amp_output, 0, 0xFFFFF);
+                    voice.lfo_gain_l = unmod_l > 0.0
+                        ? level_to_gain(mod_l) / unmod_l : 1.0;
+                    voice.lfo_gain_r = unmod_r > 0.0
+                        ? level_to_gain(mod_r) / unmod_r : 1.0;
+                } else {
+                    voice.lfo_gain_l = 1.0;
+                    voice.lfo_gain_r = 1.0;
                 }
             }
         }
@@ -3062,8 +3286,10 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
             }
             const double contribution = sample * amp * voice.gain;
             const Part& vp = parts_[static_cast<size_t>(voice.channel)];
-            const double ll = contribution * voice.pan_l;
-            const double rr = contribution * voice.pan_r;
+            const double ll =
+                contribution * voice.pan_l * voice.lfo_gain_l;
+            const double rr =
+                contribution * voice.pan_r * voice.lfo_gain_r;
             left += ll;
             right += rr;
             // Reference CC91 mono reverb send (bus 1 average of the stereo
