@@ -304,3 +304,40 @@ MMX/integer equivalents using `sub_19052`/`sub_190A4`/`sub_19206`.
 - Keep anti-debug handling separate: no anti-debug checks were found so far; if
   a new one appears, patch it out of the bridge/reference and omit it from the
   reimplementation.
+
+## Variation routing, voice sends, and GS effect block (2026-12-25)
+
+### Insertion and system variation routing
+
+- `EffectDriver::apply_insertion_routing` ports `sub_38A61`: master volume,
+  part volume, and expression attenuation from `byte_50188`; pan from
+  `byte_50108` / `byte_50188[-pan]`; reverb/chorus offsets from `byte_4FA60`
+  and `byte_F4543`; values are clamped by `sub_3877A` (`word_50008`) and
+  written to driver word ids `24,15,20,21,3,6`.
+- Setup (`sub_38A61`) updates target and current routing words immediately.
+  Runtime part/master changes use `sub_3878F` (`set_insertion_routing_targets`)
+  and `sub_38E0F` (`step_insertion_routing`), moving current words up to 8
+  units toward targets per 432/448-frame drain through `sub_282F6`.
+- System variation connection 1 (`sub_38882`) writes targets only and uses
+  the same smoothing. `e1fd(9)` target words `id 4/7` stay under the driver's
+  startup fade rather than being applied directly.
+- Voice send refresh (`sub_36F41`) is applied both at note-on and for active
+  voices on CC91/93/94/system changes; inserted selected parts mute direct
+  dry/reverb/chorus sends and feed full variation send. Voice gain for
+  inserted parts bypasses volume/expression/master (`sub_376C6`), while
+  ordinary parts fold master volume into `part_effective_level`.
+- `NativeEngine::refresh_insertion_routing_for_part` /
+  `refresh_insertion_routing_for_master` wire CC7/10/11/91/93/94, XG/GS part
+  volume/pan/sends, and master volume changes into the routing target and
+  effect snapshot. `advance_eg_tick` advances the routing smoothing state.
+
+### GS effect block `40 01 30..3F`
+
+- GS Reset loads driver reverb type 2 with the captured reset parameter table
+  and driver chorus type 1.
+- Reverb macro/character select driver reverb types `{3,4,5,1,2,8,0,0}` and
+  write captured 16-word driver parameter tables; pre-LPF/time map to driver
+  reverb parameters 4/0; chorus macro and feedback/delay/rate/depth map
+  driver chorus parameters. GS `0x35`/`0x39` are ignored to match the
+  original driver. See `docs/08-progress-ledger.md` and
+  `docs/09-effect-parity-validation.md` for probe evidence.

@@ -341,3 +341,75 @@ Summary (median / mean across 33 files):
     sensitivity is shared by the original/VST divergence on the same probe
     (window RMS `0.76-1.21`), while spectral shape and coefficient globals
     match. Remaining residual tracked here rather than hidden.
+
+## 2026-12-25 follow-up: AutoWah, insertion/system routing, and GS macros
+
+### AutoWah and driver coefficient corrections (DONE)
+
+- Family-3 `sub_20D88` ids `0x85..0x87` update `CBBB8[id] = CC070[id] * 8`
+  (not `CBEB4`); id `0x7E` computes `CBEB4 = CC370 * 0x4CFCC`. Native
+  `native/sxg_effect_driver.cpp` now matches both branches.
+- `b_1c8bd` (Phaser1) parameter-11 branch reads `CBB64` (`HIWORD(CBB62)`).
+- Variation control parameter index follows `sub_38FA0`: `0x45..0x47` and
+  `0x49..0x4B` -> parameter 1; `0x4E` -> parameter 3; all other nonzero
+  MSBs -> parameter 10. The literal pitch-bend depth formula
+  `(pitch_bend - 32) / 32` is retained.
+
+Probe results (44.1 kHz, block 512, 1.3 s; RMS native/original, spectral
+cosine native/original):
+
+| Probe | RMS native / original | spectral |
+|---|---:|---:|
+| Insertion AutoWah (`4E/00`, MW=100) | `632.1 / 637.2` (`0.992x`) | `1.000` |
+| System AutoWah (`4E/00`) | `1244.8 / 1236.3` (`1.007x`) | `1.000` |
+| Insertion chorus control (`41/00`, MW=100) | `1533.2 / 1538.9` (`0.996x`) | `1.000` |
+| Distortion control (`49/00`, MW=64) | `541.2 / 546.5` (`0.990x`) | `1.000` |
+| Amp Sim control (`4A/00`, MW=64) | `641.2 / 645.4` (`0.993x`) | `1.000` |
+
+### Insertion/system routing and voice-send refresh (DONE)
+
+- Insertion setup calls `sub_38A61` targets/currents immediately; runtime
+  changes call `sub_3878F` (targets only) and `sub_38E0F` per-drain smoothing
+  (step ±8). System connection 1 uses `sub_38882` target smoothing; the
+  obsolete direct `f243` application of ids 4/7 on connection changes was
+  removed so the startup-fade words remain coherent.
+- Runtime CC7/10/11/91/93/94, XG/GS part volume/pan/sends, master volume, and
+  Universal/XG/GS Master Volume refresh insertion routing and active voice
+  gain/pan/sends. Inserted selected parts bypass voice master/volume/
+  expression in `part_gain_index`, matching `sub_376C6`; master volume is
+  folded into `part_effective_level` instead of a final output curve.
+
+Runtime probe matrix (native/original RMS ratio, spectral cosine):
+
+| Probe | RMS ratio | spectral |
+|---|---:|---:|
+| Insertion CC7 40 mid-note | `1.004` | `1.000` |
+| Insertion CC10 10 mid-note | `1.004` | `1.000` |
+| Insertion CC11 30 mid-note | `1.003` | `1.000` |
+| Insertion master volume 40 mid-note | `1.004` | `1.000` |
+| Insertion XG part volume 40 mid-note | `1.004` | `1.000` |
+| System variation CC94 0/32/64/100/127 | `1.004-1.007` | `1.000` |
+| System runtime CC91 / CC93 | `1.001` / `0.944` | `1.000` / `0.999` |
+
+### GS effect block (`40 01 30..3F`) (DONE)
+
+GS Reset now loads driver reverb type 2 with the captured reset parameter
+table and driver chorus type 1. Reverb macro/character map to driver types
+`{3,4,5,1,2,8,0,0}` with exact captured driver parameter tables; pre-LPF and
+time map reverb parameters 4 and 0; chorus macro and feedback/delay/rate/depth
+map driver chorus parameters; `0x35` and `0x39` are ignored to match the
+original driver.
+
+| Probe (GS Reset + parameter) | RMS native / original | spectral |
+|---|---:|---:|
+| Reverb macro 0..7 | `1.005-1.007x` | `1.000` |
+| Reverb character 0..7 | `1.005-1.007x` | `1.000` |
+| Pre-LPF / time / chorus macro / feedback / delay / rate / depth | `1.007x` | `1.000` |
+
+### Known residual
+
+Late-onset Phaser1 (`48/00`) probes in mode 2 remain louder than original
+(`native/original RMS 1.25x` for a note at 0.3 s, spectral `0.983`) while the
+same probe in mode 1 agrees (`0.98x`, spectral `0.998`). The mode-2
+startup-fade/mid-flight parameter coefficient seeding path is the remaining
+tracked gap; `b_1c8bd` itself and static Phaser1 parameter values match.

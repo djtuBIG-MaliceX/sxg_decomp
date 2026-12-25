@@ -12,6 +12,90 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-25 effect routing, AutoWah, and GS block completion (latest)
+
+### AutoWah and effect-driver coefficient fixes (DONE)
+
+- AutoWah variation (`4E/00`, family 3 index 9) was silent because the
+  driver's family-3 `sub_20D88` update for ids `0x85..0x87` was mis-ported as
+  a family-2 sum write to `CBEB4`. The original updates `CBBB8[id] =
+  CC070[id] * 8`; `id 0x7E` computes `CBEB4 = CC370 * 0x4CFCC
+  (0.00390625)`. Fixing this clears the AutoWah parity failure:
+  insertion AutoWah `MW=100` RMS native/original/VST `632.1/637.2/884.2`,
+  native/original ratio `0.992`, spectral cosine `1.000`; system AutoWah
+  `0.0-0.7%` RMS delta and spectral cosine `1.000`.
+- Fixed the `b_1c8bd` (Phaser1) parameter-11 branch to read `word_CBB64`
+  (`HIWORD(dword_CBB62)`) rather than `CBB62`.
+- Variation control parameter selection now follows `sub_38FA0` exactly:
+  MSB `0x45..0x47` and `0x49..0x4B` -> parameter 1; `0x4E` -> parameter 3;
+  `0x41..0x44`, `0x48`, and other nonzero types -> parameter 10 (dry/wet).
+  The pitch-bend depth keeps the driver's literal `(pitch_bend - 32) / 32`
+  arithmetic (driver quirk), with `byte_F4906` smoothed ±4 per drain.
+  Chorus/distortion/amp/autowah MW and bend probes match original within
+  `~0.99-1.00` RMS and `1.000` spectral cosine.
+
+### Insertion and system variation routing (DONE)
+
+- `sub_38A61` insertion routing (`apply_insertion_routing`) writes target and
+  current routing words immediately for setup. Runtime part/master changes
+  use `sub_3878F` (`set_insertion_routing_targets`) and `sub_38E0F`
+  (`step_insertion_routing`), stepping current words by up to 8 per
+  432/448-frame drain toward the target and applying through `sub_282F6`.
+- System variation connection 1 (`sub_38882`) now writes target globals only;
+  the same drain smoothing ramps ids 24/15/20/21/3/6. The driver's `e1fd(9)`
+  target update for ids 4/7 is no longer applied immediately (those words are
+  part of the driver's startup fade).
+- Runtime CC7/10/11/91/93/94, XG/GS part volume/pan/sends, master volume, and
+  XG System/GS Master Volume now refresh selected-part insertion routing;
+  CC91/93/94 also refresh active voice send attenuation so system variation
+  changes take effect on sounding notes.
+- Master volume is folded into `part[282]`-equivalent voice level (quadratic
+  driver attenuation preserved by `part_effective_level`) instead of scaling
+  the final output; inserted selected parts bypass voice master/volume/
+  expression and carry them through variation routing, matching `sub_376C6`.
+  Runtime probes after the fixes: insertion CC7/10/11/master/XG-part-volume
+  native/original RMS ratios `1.003-1.004` with spectral cosine `1.000`;
+  system CC94 sweep `1.004-1.007` RMS / `1.000` spectral cosine (was
+  `1.38x` before smoothing); CC91 `1.001`, CC93 `0.944` RMS / `0.999`
+  spectral cosine at runtime.
+
+### GS effect block `40 01 30..3F` (DONE for S-YXG50 behavior)
+
+- GS Reset now arms driver reverb type 2 with the captured reset parameter
+  set (`[18,10,8,13,49,0,0,0,0,40,0,3,52,7,64,0]`) and driver chorus type 1,
+  matching the original driver state instead of using the old captured
+  approximation.
+- Reverb macro `0x30` and character `0x31` map to driver types
+  `{3,4,5,1,2,8,0,0}` with the exact captured 16-word driver parameter
+  tables. GS `0x32` pre-LPF maps to driver reverb parameter 4 via the
+  captured 0..7 table; `0x34` time maps parameter 0 via the captured
+  128-entry table. `0x33` return, `0x3A` chorus return and `0x3F`
+  chorus->reverb send map to the effect-3 shadow parameters. `0x35` delay
+  feedback and `0x39` chorus pre-LPF are ignored by the original driver and
+  are now ignored by native.
+- Chorus macro `0x38` maps to driver chorus parameter table
+  `{0:{8,6,64,112}, ...}` (values >=7 clamp to macro 7); `0x3B` feedback is
+  `64 + value/2`, `0x3C` delay is `value`, `0x3D` rate is
+  `min(127, value*8/3)`, and `0x3E` depth is `min(127, value*4/3)`.
+- Audio probes (GS Reset + one parameter, 44.1 kHz):
+  - reverb macro 0..7: native/original RMS `1.005-1.007`, spectral cosine
+    `1.000`;
+  - reverb character 0..7: native/original RMS `1.005-1.007`, spectral
+    cosine `1.000`;
+  - reverb pre-LPF, time, chorus macro 0/4/7, feedback, delay, rate and depth:
+    native/original RMS `1.007`, spectral cosine `1.000`.
+
+### Geometry/scope notes
+
+- XG Multi EQ `02 40 00..14` remains intentionally ignored for parity with the
+  WDM driver (see ledger table).
+- Effect types documented only in non-DB50XG/extra `efctparamdeflt.pdf`
+  insertion-block tables, outside the original S-YXG50 page-39 list, are out
+  of scope for this reconstruction and are not wired.
+- Known residual: late-onset Phaser1 (`48/00`) probes in mode 2 show a level
+  delta despite matching mode-1 output; mode-2 startup-fade coefficient
+  seeding for mid-flight parameter changes remains a tracked residual.
+
 ## 2026-12-25 parity, effect audit, SGP2 backlog, and voice-allocation update
 
 ### SGP2 analog drumkit hi-hat pitch (DONE)
@@ -654,9 +738,9 @@ fully wired into normal playback.
 | XG Drum Setup `30/31 rr xx` | DONE | Pitch coarse/fine, level, alt group, pan, sends, key assign storage, Rcv Note On/Off, filter cutoff/resonance, attack/decay/decay2; applied in `note_on` for drum voices. |
 | XG bulk dump `4C` (System/Effect1/Multi Part/Drum Setup) | PARTIAL | System/Effect1/Multi Part generic bulk paths implemented; QS300 user-voice (`4B`) payloads are now classified as bulk dumps and retained via `qs300_bulk()`; TG300-specific data is not stored. |
 | XG Master Tuning `43 1n 27 30 ...` | PARTIAL | Classified and last two data bytes applied as 14-bit master tuning; full format checksum/device handling not audited. |
-| GS Reset `41 10 42 12 40 00 7F 00 41` / legacy `00 00 7F 00 01` | DONE | Switches to GS/TG300B voice path and resets part/effect state. ASKM1388-style `00 00 7F 00` is treated identically to standard `40 00 7F 00` (probe-verified bit-identical to original). In GS mode bank 127 no longer forces percussion; rhythm parts require GS `40 1P 15` (part10 ID0 default Map1). |
+| GS Reset `41 10 42 12 40 00 7F 00 41` / legacy `00 00 7F 00 01` | DONE | Switches to GS/TG300B voice path and resets part/effect state. ASKM1388-style `00 00 7F 00` is treated identically to standard `40 00 7F 00` (probe-verified bit-identical to original). In GS mode bank 127 no longer forces percussion; rhythm parts require GS `40 1P 15` (part10 ID0 default Map1). Effect state resets to driver reverb type 2 with the captured GS reset parameter table and driver chorus type 1. |
 | GS Drum Setup `41 01..08 rr`, `41 11..18 rr` | PARTIAL | Map 1/Map 2 level, assign group, pan, reverb/chorus sends, Rcv Note Off/On applied per GS part mode 1/2. Play Note Number is accepted but not applied as pitch: original probes with values 36/60/65 produced identical voice pitch fields, and applying it made MIRROR toms far too wide. |
-| GS Effect1 macro parameters `40 01 30..3F` | PARTIAL | Reverb/chorus macro/character mapping, return/level, time/delay/feedback/rate/depth/send-to-reverb parsed. GS reverb character now selects captured coefficient preset 0..5 (matching original non-monotonic character presets), while GS macro 0..5 uses the base reverb (original macro0/5 probes were effectively identical); pre-LPF applies a one-pole low-pass to effect send slices. |
+| GS Effect1 macro parameters `40 01 30..3F` | DONE | Reverb macro/character map to driver reverb types `{3,4,5,1,2,8,0,0}` with captured 16-word parameter tables; pre-LPF/time map driver reverb params 4/0 via captured tables; return/chorus return/send-to-reverb map effect-3 shadows; chorus macro maps driver chorus params, feedback = `64+v/2`, delay = `v`, rate = `min(127,v*8/3)`, depth = `min(127,v*4/3)`. `0x35` and `0x39` are ignored to match the original driver. Audio probes match RMS within ~0.5% and spectral cosine `1.000`. |
 | GS Part parameters `40 1n/2n xx` | DONE | Tone/program, Rx channel storage, assign mode, rhythm part mode, note shift, volume, velocity sense depth/offset application, pan, note limits, chorus/reverb send, scale tuning, bend pitch control, receive switches 03..12 mapped to the shared XG receive-byte table, mono/poly 13, CC1/CC2 numbers 1F/20, tone-modify 1..8 30..37, and GS master key shift are implemented. GS system master panorama is ignored by the original driver (probe-verified) and intentionally not applied. GS tone-map/drum-map lookup uses the metadata GS bank/index sections; GS reset now applies part-10 Single/Map1 defaults and Chorus Macro 2. |
 | TG300B-specific parameters | DONE | `F0 43 71 7E 09 01 F7` is classified as `tg300b-on` and dispatches the GS-compatible mode/tone-map reset; verified with `sysex-info`. TG300B uses the shared GS parameter and metadata tone-map path. |
 | QS300 User Normal Voice Bulk Dump (`4B`) | DONE | Both 4B bulk/parameter forms are classified and raw payload/address retained (`qs300_bulk()`/`qs300_bulk_address()`); verified with `sysex-info`. QS300 user voices are retained as driver payload rather than converted to S-YXG50 XG prevoices (the QS300 wave set is not part of this ROM). |
@@ -668,13 +752,14 @@ fully wired into normal playback.
 | Feature | Status | Notes |
 |---|---|---|
 | Reverb kernel `sub_216F4` | DONE | Ported and wired; default state and type presets 1–19 loaded from `sxg_effect_presets.cpp`. |
-| Reverb type/return/pan/send/SysEx params | DONE (XG) / PARTIAL (GS macro) | XG reverb types 1–18 builders are ported from `sub_19723`/`sub_19A39` and synced into the driver reverb kernel; return/pan taps use the driver table formulas. GS macro presets remain the captured portable presets; character remains approximate. |
+| Reverb type/return/pan/send/SysEx params | DONE (XG/GS) | XG reverb types 1–18 builders are ported from `sub_19723`/`sub_19A39` and synced into the driver reverb kernel; GS macro/character select driver reverb types and captured parameter tables; return/pan taps use the driver table formulas. |
 | Chorus kernels `sub_21AF4`/`sub_21E4C` | DONE | Both ported and selected by type/macro; presets 1–20 loaded. |
-| Chorus parameters/return/pan/send-to-reverb | DONE (XG) / PARTIAL (GS macro) | Chorus types 1–8/15 builders are ported from `sub_1A2FD`/`sub_1A59A` and synced; return/pan and send-to-reverb routing use the driver targets. GS macro character remains approximate. |
+| Chorus parameters/return/pan/send-to-reverb | DONE (XG/GS) | Chorus types 1–8/15 builders are ported from `sub_1A2FD`/`sub_1A59A` and synced; GS macro/feedback/delay/rate/depth map driver chorus parameters; return/pan and send-to-reverb routing use the driver targets. |
 | Variation simple families `01..0B`, `14..16`, `41..4E` plus fallback `12`/`1A..4E` | DONE (page-39) | All page-39 variation types map to driver internal families and kernels; unknown nonzero types map to THRU; parameter clamps use driver tables. Residual startup smoothing/secondary bookkeeping documented in `09-effect-parity-validation.md`. |
 | Variation kernels `0C/0D`, `0E..11`, `13`, `17`, `18`, `19` | DONE (page-39) | All 14 builder stubs replaced by driver builders/helpers; 43 type/parameter differential cases had 0 coefficient mismatches; `sxg_effect_tests` covers mappings/clamps. |
-| Variation connection/part routing | PARTIAL | Insertion connection/part gating implemented; full system/insertion chain behavior and part effect-disable semantics are incomplete. |
-| Variation control depths (MW/Bend/CAT/AC1/AC2) | PARTIAL | Parsed and combined across routed parts by summing active controller contributions (instead of diluting by 16); applied to simple delay/modulation families, but not yet every ported kernel. |
+| Variation connection/part routing | DONE | Insertion connection 0 uses `sub_38A61` setup and `sub_3878F`/`sub_38E0F` runtime routing smoothing; system connection 1 uses `sub_38882` target smoothing; part 127 is treated as no insertion; connection values other than 0/1 follow system routing; runtime CC/master/part changes update routing and active voice sends. |
+| Variation control depths (MW/Bend/CAT/AC1/AC2) | DONE (with tracked phaser mode-2 timing residual) | `sub_38FA0` parameter selection and smoothing match the driver; literal pitch-bend depth arithmetic is preserved; applied through the driver parameter/rebuilt effect path for all page-39 variation families. |
+| Non-DB50XG/extra `efctparamdeflt.pdf` insertion-block types | OUT OF SCOPE | Not present in original S-YXG50 page-39 driver tables; intentionally unsupported by this reconstruction. |
 | Effect bypass masks/returns/pan | DONE | Dynamic slice masks, return levels, pans, sends, and effect-to-effect routing are generated in `update_effect_config`. |
 
 ### Voice, drum, polyphony, and controller behavior

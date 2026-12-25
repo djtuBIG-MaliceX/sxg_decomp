@@ -231,6 +231,9 @@ bool EffectDriver::step_mode2_smoothing_words() {
         effect_events_.push_back(EffectWordEvent{
             id, next, 0, r8(0xCB908), r8(0xCB90B)});
         w16(0xCEB58u + 2u * static_cast<uint32_t>(id), next);
+        // Apply the startup fade through sub_21106 as well so mode-1
+        // coefficients (including CBBC8/CBBD4) follow the same fade.
+        f21106(id, next);
         changed = true;
     }
     return changed;
@@ -265,6 +268,8 @@ void EffectDriver::reset(int sample_rate_code) {
     applied_mask_.fill(0);
     applied_family_.fill(0);
     applied_index_.fill(0);
+    insertion_routing_target_.fill(0);
+    insertion_routing_current_.fill(0);
     shadow_chorus_return_ = 64;
     shadow_chorus_pan_ = 64;
     shadow_chorus_send_reverb_ = 0;
@@ -579,12 +584,12 @@ void EffectDriver::f20d88(uint16_t id) {
         if (id == 126) {
             wf(0xCBDB0, static_cast<float>(static_cast<double>(cc370) *
                                             static_cast<double>(rf(0xCC268)) * v1));
-            wf(0xCBEB4, static_cast<float>(static_cast<double>(cc370) * 0.00390625));
+            wf(0xCBEB4, static_cast<float>(static_cast<double>(cc370) *
+                                             static_cast<double>(tf32(0x4CFCCu))));
             return;
         }
         if (id > 0x85 && id <= 0x87) {
-            wf(0xCBEB4, rf(0xCC2C8) + rf(0xCC2C4) + rf(0xCC2C0) + rf(0xCC2BC) +
-                            rf(0xCC2B8) + rf(0xCC2B4));
+            set_coeff(id, static_cast<float>(static_cast<double>(coeff(id)) * 8.0));
         }
         return;
     }
@@ -1036,7 +1041,102 @@ void EffectDriver::e1fd(int a1) {
     }
 }
 
+void EffectDriver::apply_insertion_routing(int volume, int expression, int pan,
+                                           int reverb_send, int chorus_send,
+                                           int master_volume) {
+    // Port of sub_38A61.  byte_50188 is an attenuation table indexed by
+    // master/part volume and expression; routing_pan0/1 handle left/right
+    // pan; the reverb/chorus offsets use +24 and +8/+24 respectively.
+    auto clamp7 = [](int v) {
+        if (v < 0) return 0;
+        if (v > 127) return 127;
+        return v;
+    };
+    auto vol_atten = [&](int v) {
+        return routing8(0x50188u + static_cast<uint32_t>(clamp7(v)));
+    };
+    const int total = vol_atten(master_volume) + vol_atten(volume) +
+                      vol_atten(expression);
+    if (pan == 0) pan = 64;
+    const int left = total + routing_pan1(pan);
+    const int right = total + routing_pan0(pan);
+    const int rev = routing_atten(clamp7(reverb_send));
+    const int cho = routing_atten(clamp7(chorus_send)) +
+                    (routing_43_mode_ ? 8 : 24);
+    static constexpr uint16_t kIds[6] = {24, 15, 20, 21, 3, 6};
+    const uint16_t words[6] = {
+        static_cast<uint16_t>(routing_gain(left)),
+        static_cast<uint16_t>(routing_gain(right)),
+        static_cast<uint16_t>(routing_gain(left + rev + 24)),
+        static_cast<uint16_t>(routing_gain(right + rev + 24)),
+        static_cast<uint16_t>(routing_gain(left + cho)),
+        static_cast<uint16_t>(routing_gain(right + cho)),
+    };
+    for (int i = 0; i < 6; ++i) {
+        insertion_routing_target_[static_cast<size_t>(i)] = words[i];
+        insertion_routing_current_[static_cast<size_t>(i)] = words[i];
+        f282f6(kIds[i], words[i]);
+    }
+}
+
+void EffectDriver::set_insertion_routing_targets(int volume, int expression,
+                                                 int pan, int reverb_send,
+                                                 int chorus_send,
+                                                 int master_volume) {
+    // Port of sub_3878F: update the target globals (dword_F4620..) only;
+    // the current words (word_F4640..) ease toward them in sub_38E0F.
+    auto clamp7 = [](int v) {
+        if (v < 0) return 0;
+        if (v > 127) return 127;
+        return v;
+    };
+    auto vol_atten = [&](int v) {
+        return routing8(0x50188u + static_cast<uint32_t>(clamp7(v)));
+    };
+    const int total = vol_atten(master_volume) + vol_atten(volume) +
+                      vol_atten(expression);
+    if (pan == 0) pan = 64;
+    const int left = total + routing_pan1(pan);
+    const int right = total + routing_pan0(pan);
+    const int rev = routing_atten(clamp7(reverb_send));
+    const int cho = routing_atten(clamp7(chorus_send)) +
+                    (routing_43_mode_ ? 8 : 24);
+    insertion_routing_target_[0] = static_cast<uint16_t>(routing_gain(left));
+    insertion_routing_target_[1] = static_cast<uint16_t>(routing_gain(right));
+    insertion_routing_target_[2] = static_cast<uint16_t>(routing_gain(left + rev + 24));
+    insertion_routing_target_[3] = static_cast<uint16_t>(routing_gain(right + rev + 24));
+    insertion_routing_target_[4] = static_cast<uint16_t>(routing_gain(left + cho));
+    insertion_routing_target_[5] = static_cast<uint16_t>(routing_gain(right + cho));
+}
+
+bool EffectDriver::step_insertion_routing() {
+    // Port of sub_38DCD/sub_38E0F: move each current routing word up to
+    // eight units toward its target per command-17 drain and apply through
+    // sub_3F333 (the driver word update path).
+    static constexpr uint16_t kIds[6] = {24, 15, 20, 21, 3, 6};
+    bool changed = false;
+    for (int i = 0; i < 6; ++i) {
+        const int target = insertion_routing_target_[static_cast<size_t>(i)];
+        int current = insertion_routing_current_[static_cast<size_t>(i)];
+        if (current == target) continue;
+        int diff = current - target;
+        if ((diff < 0 ? -diff : diff) >= 8) {
+            current += diff > 0 ? -8 : 8;
+        } else {
+            current = target;
+        }
+        insertion_routing_current_[static_cast<size_t>(i)] =
+            static_cast<uint16_t>(current);
+        f282f6(kIds[i], static_cast<uint16_t>(current));
+        changed = true;
+    }
+    return changed;
+}
+
 void EffectDriver::apply_connection_routing_targets() {
+    // Port of sub_38882: system-variation routing writes target globals
+    // only; the current words (word_F4640..) step toward them through
+    // sub_38E0F on command-17 drains.
     if (shadow_variation_connection_ != 1) return;
     const int pan = shadow_variation_pan_ & 0x7F;
     const int v0 = routing_pan0(pan);
@@ -1045,12 +1145,12 @@ void EffectDriver::apply_connection_routing_targets() {
     const int send_rev = routing_atten(shadow_variation_send_reverb_);
     const int send_cho = routing_atten(shadow_variation_send_chorus_);
     const int chorus_offset = routing_43_mode_ ? 21 : 37;
-    f282f6(24, static_cast<uint16_t>(routing_gain(ret + v1)));
-    f282f6(15, static_cast<uint16_t>(routing_gain(ret + v0)));
-    f282f6(20, static_cast<uint16_t>(routing_gain(send_rev + 24 + v1)));
-    f282f6(21, static_cast<uint16_t>(routing_gain(send_rev + 24 + v0)));
-    f282f6(3, static_cast<uint16_t>(routing_gain(send_cho + chorus_offset + v1)));
-    f282f6(6, static_cast<uint16_t>(routing_gain(send_cho + chorus_offset + v0)));
+    insertion_routing_target_[0] = static_cast<uint16_t>(routing_gain(ret + v1));
+    insertion_routing_target_[1] = static_cast<uint16_t>(routing_gain(ret + v0));
+    insertion_routing_target_[2] = static_cast<uint16_t>(routing_gain(send_rev + 24 + v1));
+    insertion_routing_target_[3] = static_cast<uint16_t>(routing_gain(send_rev + 24 + v0));
+    insertion_routing_target_[4] = static_cast<uint16_t>(routing_gain(send_cho + chorus_offset + v1));
+    insertion_routing_target_[5] = static_cast<uint16_t>(routing_gain(send_cho + chorus_offset + v0));
 }
 
 void EffectDriver::apply_chorus_routing_targets() {
@@ -1070,7 +1170,6 @@ void EffectDriver::set_effect3_param(int index, int value) {
     if (!clamp_param(3, index, value)) return;
     set_param_word(3, index, static_cast<uint16_t>(value));
     static const uint8_t kDirectReverbIds[] = {71, 72, 83, 84};
-    static const uint8_t kDirectConnectIds[] = {4, 7};
     if (index <= 1) {
         e1fd(index);
         f243(static_cast<int>(sizeof(kDirectReverbIds)), kDirectReverbIds);
@@ -1087,9 +1186,6 @@ void EffectDriver::set_effect3_param(int index, int value) {
         else if (index == 8) shadow_variation_send_chorus_ = static_cast<uint8_t>(value);
         else shadow_variation_connection_ = static_cast<uint8_t>(value);
         e1fd(index);
-        if (index == 9) {
-            f243(static_cast<int>(sizeof(kDirectConnectIds)), kDirectConnectIds);
-        }
         apply_connection_routing_targets();
         if (index == 9) refresh_mix_balance(2);
     } else {
@@ -1841,7 +1937,8 @@ void EffectDriver::b_1c8bd(int a1) {
         w16(0xCBA5E, static_cast<uint16_t>(v5));
         f243(1, tbl(0x48298));
         f243(2, tbl(0x4829C));
-        if (r16(0xCBB62) >= 9) {
+        // HIWORD(dword_CBB62) is variation parameter 11 (word_CBB64).
+        if (r16(0xCBB64) >= 9) {
             w16(0xCBA5A, static_cast<uint16_t>(v5));
             f243(1, tbl(0x4829B));
         } else {

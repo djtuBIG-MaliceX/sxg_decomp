@@ -9,6 +9,26 @@
 
 namespace {
 
+std::vector<uint8_t> gs_param(uint32_t address,
+                              std::initializer_list<uint8_t> data) {
+    std::vector<uint8_t> body = {
+        0x41, 0x10, 0x42, 0x12,
+        static_cast<uint8_t>((address >> 16) & 0x7F),
+        static_cast<uint8_t>((address >> 8) & 0x7F),
+        static_cast<uint8_t>(address & 0x7F),
+    };
+    body.insert(body.end(), data.begin(), data.end());
+    int sum = 0;
+    for (uint8_t b : body) sum += b;
+    const uint8_t checksum = static_cast<uint8_t>((-sum) & 0x7F);
+    std::vector<uint8_t> out;
+    out.push_back(0xF0);
+    out.insert(out.end(), body.begin(), body.end());
+    out.push_back(checksum);
+    out.push_back(0xF7);
+    return out;
+}
+
 std::vector<uint8_t> xg_param(uint32_t address,
                               std::initializer_list<uint8_t> data) {
     std::vector<uint8_t> out;
@@ -148,6 +168,100 @@ TEST_CASE("Variation parameter ranges follow the driver tables", "[effect]") {
     engine.sysex(xg_param(0x020140, {0x40, 0x00}));
     engine.sysex(xg_param(0x020142, {0x00, 0x40}));
     CHECK(engine.xg_effect(2).params[0] == 0);
+}
+
+TEST_CASE("GS effect block maps macros and edits into driver state", "[effect]") {
+    sxg::NativeEngine engine;
+    engine.sysex(gs_param(0x40007F, {0x00}));  // GS Reset
+    CHECK(engine.xg_effect(0).internal_type == 2);
+    CHECK(engine.xg_effect(0).params[0] == 18);
+    CHECK(engine.xg_effect(0).params[4] == 49);
+    CHECK(engine.xg_effect(1).internal_type == 1);
+    CHECK(engine.xg_effect(1).params[0] == 6);
+    CHECK(engine.xg_effect(1).params[3] == 106);
+
+    engine.sysex(gs_param(0x400130, {0x00}));  // reverb macro 0
+    CHECK(engine.xg_effect(0).internal_type == 3);
+    CHECK(engine.xg_effect(0).params[0] == 16);
+    CHECK(engine.xg_effect(0).params[4] == 48);
+    CHECK(engine.xg_effect(0).params[12] == 53);
+
+    engine.sysex(gs_param(0x400131, {0x01}));  // reverb character 1
+    CHECK(engine.xg_effect(0).internal_type == 4);
+    CHECK(engine.xg_effect(0).params[0] == 18);
+    CHECK(engine.xg_effect(0).params[4] == 54);
+
+    engine.sysex(gs_param(0x400132, {0x10}));  // reverb pre-LPF
+    CHECK(engine.xg_effect(0).params[4] == 43);
+    engine.sysex(gs_param(0x400134, {0x20}));  // reverb time
+    CHECK(engine.xg_effect(0).params[0] == 9);
+
+    const uint16_t feedback_before = engine.xg_effect(0).params[14];
+    engine.sysex(gs_param(0x400135, {0x60}));  // ignored feedback
+    CHECK(engine.xg_effect(0).params[14] == feedback_before);
+
+    engine.sysex(gs_param(0x400138, {0x04}));  // chorus macro 4
+    CHECK(engine.xg_effect(1).internal_type == 1);
+    CHECK(engine.xg_effect(1).params[0] == 5);
+    CHECK(engine.xg_effect(1).params[1] == 32);
+    CHECK(engine.xg_effect(1).params[2] == 96);
+    CHECK(engine.xg_effect(1).params[3] == 127);
+
+    engine.sysex(gs_param(0x40013B, {0x64}));  // feedback
+    CHECK(engine.xg_effect(1).params[2] == 114);
+    engine.sysex(gs_param(0x40013C, {0x64}));  // delay
+    CHECK(engine.xg_effect(1).params[3] == 100);
+    engine.sysex(gs_param(0x40013D, {0x20}));  // rate
+    CHECK(engine.xg_effect(1).params[0] == 85);
+    engine.sysex(gs_param(0x40013E, {0x20}));  // depth
+    CHECK(engine.xg_effect(1).params[1] == 42);
+    engine.sysex(gs_param(0x400139, {0x20}));  // ignored pre-LPF
+    CHECK(engine.xg_effect(1).params[4] == 0);
+}
+
+TEST_CASE("Insertion routing applies immediately and smooths runtime edits",
+          "[effect]") {
+    sxg::EffectDriver driver;
+    driver.reset(3);
+    driver.apply_insertion_routing(100, 127, 64, 40, 0, 127);
+    CHECK(driver.get_applied_word(24) == 235);
+    CHECK(driver.get_applied_word(15) == 235);
+    CHECK(driver.get_applied_word(20) == 26);
+    CHECK(driver.get_applied_word(21) == 26);
+    CHECK(driver.get_applied_word(3) == 0);
+    CHECK(driver.get_applied_word(6) == 0);
+
+    driver.set_insertion_routing_targets(40, 127, 64, 40, 0, 127);
+    CHECK(driver.step_insertion_routing());
+    CHECK(driver.get_applied_word(24) == 227);
+    CHECK(driver.get_applied_word(15) == 227);
+    for (int i = 0; i < 40; ++i) {
+        if (!driver.step_insertion_routing()) break;
+    }
+    CHECK(driver.get_applied_word(24) == 38);
+    CHECK(driver.get_applied_word(15) == 38);
+    CHECK_FALSE(driver.step_insertion_routing());
+}
+
+TEST_CASE("System variation routing ramps targets through drain smoothing",
+          "[effect]") {
+    sxg::EffectDriver driver;
+    driver.reset(3);
+    driver.set_effect3_param(5, 64);  // variation pan
+    driver.set_effect3_param(6, 64);  // variation return
+    driver.set_effect3_param(7, 0);   // send to reverb
+    driver.set_effect3_param(8, 0);   // send to chorus
+    const uint16_t before = driver.get_applied_word(24);
+    driver.set_effect3_param(9, 1);   // system connection
+    CHECK(driver.get_applied_word(24) == before);
+    CHECK(driver.step_insertion_routing());
+    bool changed = false;
+    for (int i = 0; i < 60; ++i) {
+        changed = driver.step_insertion_routing() || changed;
+    }
+    CHECK(driver.get_applied_word(24) == 182);
+    CHECK(driver.get_applied_word(15) == 182);
+    CHECK(changed);
 }
 
 TEST_CASE("EffectDriver exposes driver parameter clamps and defaults", "[effect]") {

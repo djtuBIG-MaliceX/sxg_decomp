@@ -99,12 +99,14 @@ constexpr uint8_t kElementPanOffset[15] = {
 };
 
 
-int part_effective_level(const PartState& p) {
-    int level = 0;
-    if (p.volume != 0 && p.expression != 0) {
-        level = ((127 + 1) * (static_cast<int>(p.volume) + 1)) >> 7;
-        level = (level * (static_cast<int>(p.expression) + 1)) >> 7;
+int part_effective_level(const PartState& p, int master_volume = 127) {
+    if (master_volume <= 0 || p.volume == 0 || p.expression == 0) {
+        return 0;
     }
+    int level = ((master_volume + 1) * (static_cast<int>(p.volume) + 1)) >> 7;
+    if (level == 0) level = 1;
+    level = (level * (static_cast<int>(p.expression) + 1)) >> 7;
+    if (level == 0) level = 1;
     return level;
 }
 
@@ -762,8 +764,9 @@ MelodicFilter compute_drum_filter(const PartState& p, int note,
 }
 
 uint32_t part_gain_index(const PartState& p, int sound117 = 86,
-                         int sound118 = 5, int sound119 = 0) {
-    const int level = part_effective_level(p);
+                         int sound118 = 5, int sound119 = 0,
+                         int master_volume = 127) {
+    const int level = part_effective_level(p, master_volume);
     int v10 = sound117;
     if (level == 0) {
         v10 = 0;
@@ -1820,9 +1823,12 @@ void NativeEngine::reset_xg_effects() {
     xg_effects_[2].var_index = 1;
     xg_effects_[2].return_level = 64;
     xg_effects_[2].active = true;
+    var_control_smoothed_ = 0;
+    var_control_target_ = 0;
     master_volume_ = 127;
     master_tune_cents_ = 0;
     transpose_semitones_ = 0;
+    insertion_routing_immediate_ = true;
     effect_driver_initialized_ = false;
     effect_driver_rate_code_ = -1;
     applied_reverb_driver_type_ = -1;
@@ -1977,6 +1983,80 @@ int effect_rate_code_for_internal(int internal_rate_hz) {
     }
 }
 }  // namespace
+
+constexpr uint8_t kGsReverbTypeMap[8] = {3, 4, 5, 1, 2, 8, 0, 0};
+
+constexpr uint8_t kGsReverbResetParams[16] = {
+    18, 10, 8, 13, 49, 0, 0, 0, 0, 40, 0, 3, 52, 7, 64, 0,
+};
+
+constexpr uint8_t kGsReverbMacroParams[8][16] = {
+    {16, 10, 12, 20, 48, 0, 0, 0, 0, 40, 0, 3, 53, 8, 64, 0},
+    {16, 10, 18, 6, 46, 0, 0, 0, 0, 40, 0, 3, 49, 8, 64, 0},
+    {18, 10, 20, 15, 54, 0, 0, 0, 0, 40, 0, 3, 50, 8, 64, 0},
+    {20, 10, 8, 4, 46, 0, 0, 0, 0, 40, 0, 3, 64, 8, 64, 0},
+    {18, 10, 8, 18, 54, 0, 0, 0, 0, 40, 0, 3, 50, 7, 64, 0},
+    {18, 10, 6, 20, 54, 0, 0, 0, 0, 40, 0, 3, 64, 5, 64, 0},
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+};
+
+constexpr uint8_t kGsReverbCharacterParams[8][16] = {
+    {13, 10, 12, 20, 54, 0, 0, 0, 0, 40, 0, 3, 53, 8, 64, 0},
+    {18, 10, 18, 6, 54, 0, 0, 0, 0, 40, 0, 3, 49, 8, 64, 0},
+    {18, 10, 20, 15, 54, 0, 0, 0, 0, 40, 0, 3, 50, 8, 64, 0},
+    {18, 10, 8, 4, 54, 0, 0, 0, 0, 40, 0, 3, 64, 8, 64, 0},
+    {18, 10, 8, 18, 54, 0, 0, 0, 0, 40, 0, 3, 50, 7, 64, 0},
+    {13, 10, 6, 20, 54, 0, 0, 0, 0, 40, 0, 3, 64, 5, 64, 0},
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+};
+
+constexpr uint8_t kGsReverbPreLpfMap[8] = {54, 52, 50, 48, 46, 45, 44, 43};
+
+constexpr uint8_t kGsReverbTimeMap[128] = {
+    0, 0, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4,
+    5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 8, 8, 8, 8, 9,
+    9, 9, 10, 10, 10, 10, 11, 11, 11, 12, 12, 12, 12, 13, 13, 13,
+    14, 14, 14, 14, 15, 15, 15, 15, 16, 16, 16, 17, 17, 17, 17, 18,
+    18, 18, 19, 19, 19, 19, 20, 20, 20, 21, 21, 21, 21, 22, 22, 22,
+    23, 23, 23, 23, 24, 24, 24, 24, 25, 25, 25, 26, 26, 26, 26, 27,
+    27, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41,
+    42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57,
+};
+
+constexpr uint8_t kGsChorusMacroParams[8][4] = {
+    {8, 6, 64, 112}, {24, 25, 66, 80}, {8, 25, 68, 80}, {24, 21, 72, 64},
+    {5, 32, 96, 127}, {2, 6, 120, 127}, {0, 127, 64, 127}, {0, 127, 104, 127},
+};
+
+void NativeEngine::refresh_insertion_routing_for_part(int channel) {
+    const XgEffectState& var = xg_effects_[2];
+    if (var.connection != 0 || var.part >= 16 || var.part != channel) {
+        return;
+    }
+    if (effect_driver_initialized_) {
+        const PartState& selected = parts_[var.part];
+        effect_driver_.set_insertion_routing_targets(
+            selected.volume, selected.expression, selected.pan,
+            selected.reverb_send, selected.chorus_send, master_volume_);
+    }
+    update_effect_config();
+}
+
+void NativeEngine::refresh_insertion_routing_for_master() {
+    const XgEffectState& var = xg_effects_[2];
+    if (var.connection != 0 || var.part >= 16) {
+        return;
+    }
+    if (effect_driver_initialized_) {
+        const PartState& selected = parts_[var.part];
+        effect_driver_.set_insertion_routing_targets(
+            selected.volume, selected.expression, selected.pan,
+            selected.reverb_send, selected.chorus_send, master_volume_);
+    }
+    update_effect_config();
+}
 
 void NativeEngine::update_effect_config() {
     XgEffectState& rev = xg_effects_[0];
@@ -2200,11 +2280,25 @@ void NativeEngine::update_effect_config() {
         applied_var_driver_index_ = var_index;
         for (int i = 0; i < 16; ++i) var.params[i] = effect_driver_.get_param(2, i);
     }
+    const int var_control_index = variation_control_param_index();
     for (int i = 0; i < 16; ++i) {
-        const uint16_t target = static_cast<uint16_t>(var.params[i] & 0x3FFFu);
+        uint16_t target = static_cast<uint16_t>(var.params[i] & 0x3FFFu);
+        if (i == var_control_index) {
+            // Driver sub_38F80/sub_3F0AC(2, index): control depths add the
+            // smoothed byte_F4906 offset to the low 7 bits of the selected
+            // parameter (clamped 0..127). The stored XG parameter remains the
+            // unmodulated base value.
+            int effective = static_cast<int>(var.params[i] & 0x7Fu) +
+                            static_cast<int>(var_control_smoothed_);
+            if (effective < 0) effective = 0;
+            if (effective > 127) effective = 127;
+            target = static_cast<uint16_t>(effective);
+        }
         if (target != effect_driver_.get_param(2, i)) {
             effect_driver_.set_variation_param(i, target);
-            var.params[i] = effect_driver_.get_param(2, i);
+            if (i != var_control_index) {
+                var.params[i] = effect_driver_.get_param(2, i);
+            }
         }
     }
     auto apply_effect3 = [&](int index, int value) {
@@ -2241,6 +2335,15 @@ void NativeEngine::update_effect_config() {
     } else if (applied_reverb_driver_type_ != reverb_internal_type) {
         effect_driver_.set_reverb_type(reverb_internal_type);
         applied_reverb_driver_type_ = reverb_internal_type;
+    }
+    if (var.connection == 0 && var.part < 16) {
+        if (insertion_routing_immediate_) {
+            const PartState& selected = parts_[var.part];
+            effect_driver_.apply_insertion_routing(
+                selected.volume, selected.expression, selected.pan,
+                selected.reverb_send, selected.chorus_send, master_volume_);
+            insertion_routing_immediate_ = false;
+        }
     }
     sync_chorus_21e4c(effect_driver_, chorus_21e4c_);
     sync_chorus_21af4(effect_driver_, chorus_21af4_);
@@ -2618,7 +2721,11 @@ void NativeEngine::advance_mode2_smoothing(int frames) {
                 eg_tick_schedule_[mode2_smooth_schedule_index_ & 15];
             ++mode2_smooth_schedule_index_;
         } while (mode2_smooth_frames_until_tick_ <= 0);
-        if (changed) rebuild_mode2_coefficients();
+        if (changed) {
+            // sub_21106 updates the mode-1 coefficient globals too; resync the
+            // effect config snapshot and mode-2 coefficients.
+            update_effect_config();
+        }
     }
     mode2_smooth_frames_until_tick_ -= frames;
 }
@@ -2647,6 +2754,8 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
                 break;
             case 0x04: // Master Volume
                 master_volume_ = static_cast<uint8_t>(clamp7(data[0]));
+                for (int ch = 0; ch < 16; ++ch) refresh_voice_gain(ch);
+                refresh_insertion_routing_for_master();
                 break;
             case 0x06: // Transpose
                 transpose_semitones_ = clamp_val(static_cast<int>(data[0]) - 64, -24, 24);
@@ -2740,6 +2849,7 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
                                        xg_effects_[2].type_lsb,
                                        xg_effects_[2].var_family,
                                        xg_effects_[2].var_index);
+            insertion_routing_immediate_ = true;
             reset_effect_dsp();
             effect_changed = true;
         } else if (lo >= 0x42 && lo <= 0x55) {
@@ -2773,9 +2883,16 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
             effect_changed = true;
         } else if (lo == 0x5A) {
             xg_effects_[2].connection = data[0] & 0x7F;
+            if (xg_effects_[2].connection == 0) {
+                // sub_3F783(9): insertion refresh resets byte_F4906.
+                var_control_smoothed_ = 0;
+                var_control_target_ = 0;
+                insertion_routing_immediate_ = true;
+            }
             effect_changed = true;
         } else if (lo == 0x5B) {
             xg_effects_[2].part = data[0] & 0x7F;
+            insertion_routing_immediate_ = true;
             effect_changed = true;
         } else if (lo >= 0x5C && lo <= 0x60) {
             xg_effects_[2].control_depth[lo - 0x5C] =
@@ -2795,6 +2912,7 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
         const size_t channel = static_cast<size_t>(mid & 0x0F);
         PartState& p = parts_[channel];
         bool program_changed = false;
+        bool routing_changed = false;
         size_t pos = 0;
         while (pos < len) {
             const int low = static_cast<int>(lo) + static_cast<int>(pos);
@@ -2833,15 +2951,15 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
                         ++pos;
                     }
                     break;
-                case 0x0B: p.volume = value; break;
+                case 0x0B: p.volume = value; routing_changed = true; break;
                 case 0x0C: p.velocity_sense_depth = value; break;
                 case 0x0D: p.velocity_sense_offset = value; break;
-                case 0x0E: p.pan = value; break;
+                case 0x0E: p.pan = value; routing_changed = true; break;
                 case 0x0F: p.note_limit_low = value; break;
                 case 0x10: p.note_limit_high = value; break;
                 case 0x11: p.dry_level = value; break;
-                case 0x12: p.chorus_send = value; break;
-                case 0x13: p.reverb_send = value; break;
+                case 0x12: p.chorus_send = value; routing_changed = true; break;
+                case 0x13: p.reverb_send = value; routing_changed = true; break;
                 case 0x14: p.variation_send = value; break;
                 case 0x15: p.vibrato_rate = value; break;
                 case 0x16: p.vibrato_depth = value; break;
@@ -2879,6 +2997,9 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
             refresh_voice_gain(static_cast<int>(channel));
             refresh_voice_pan(static_cast<int>(channel));
             refresh_voice_sends(static_cast<int>(channel));
+        }
+        if (routing_changed) {
+            refresh_insertion_routing_for_part(static_cast<int>(channel));
         }
         if (lo >= 0x18 && lo <= 0x19) refresh_voice_filter(static_cast<int>(channel));
         if ((lo >= 0x1D && lo <= 0x28) || lo == 0x23 || lo == 0x59 || lo == 0x60) {
@@ -2939,7 +3060,11 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
                     for (int ch = 0; ch < 16; ++ch) refresh_voice_pitch(ch);
                 }
                 return;
-            case 0x04: master_volume_ = static_cast<uint8_t>(clamp7(data[0])); return;
+            case 0x04:
+                master_volume_ = static_cast<uint8_t>(clamp7(data[0]));
+                for (int ch = 0; ch < 16; ++ch) refresh_voice_gain(ch);
+                refresh_insertion_routing_for_master();
+                return;
             case 0x05:
                 transpose_semitones_ = clamp_val(
                     static_cast<int>(data[0]) - 64, -24, 24);
@@ -2952,31 +3077,79 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
     if (hi == 0x40 && mid == 0x01) {
         const uint8_t value = data[0] & 0x7F;
         switch (lo) {
-            case 0x30: // REVERB MACRO: S-YXG50 uses the GS character table over its base reverb
-                xg_effects_[0].gs_reverb_macro = static_cast<int8_t>(value & 7u);
+            case 0x30: { // REVERB MACRO
+                XgEffectState& rev = xg_effects_[0];
+                rev.gs_reverb_macro = -1;
+                rev.character = 0;
+                rev.pre_lpf = 0;
+                rev.internal_type = kGsReverbTypeMap[value < 8 ? value : 7];
                 update_effect_config();
-                break;
-            case 0x31: xg_effects_[0].character = value; update_effect_config(); break; // REVERB CHARACTER
-            case 0x32: xg_effects_[0].pre_lpf = value; update_effect_config(); break; // REVERB PRE-LPF
-            case 0x33: xg_effects_[0].return_level = value; update_effect_config(); break; // REVERB LEVEL
-            case 0x34: xg_effects_[0].params[0] = value; update_effect_config(); break; // REVERB TIME
-            case 0x35: xg_effects_[0].params[14] = value; update_effect_config(); break; // DELAY FEEDBACK
-            case 0x36: case 0x37: break;
-            case 0x38: { // CHORUS MACRO: 0..7 -> Chorus1..4, FB, Flanger...
-                static constexpr uint8_t kChorusMacroToXg[8] = {1, 2, 3, 4, 5, 6, 7, 8};
-                xg_effects_[1].type_msb = kChorusMacroToXg[value & 7u];
-                xg_effects_[1].type_lsb = 0;
-                xg_effects_[1].internal_type = kChorusMacroToXg[value & 7u];
-                reset_effect_dsp();
+                const int idx = value < 8 ? value : 7;
+                for (int i = 0; i < 16; ++i) {
+                    rev.params[i] = kGsReverbMacroParams[idx][i];
+                }
                 update_effect_config();
                 break;
             }
-            case 0x39: xg_effects_[1].pre_lpf = value; update_effect_config(); break; // CHORUS PRE-LPF
+            case 0x31: { // REVERB CHARACTER
+                XgEffectState& rev = xg_effects_[0];
+                rev.gs_reverb_macro = -1;
+                rev.character = value;
+                rev.pre_lpf = 0;
+                rev.internal_type = kGsReverbTypeMap[value < 8 ? value : 7];
+                update_effect_config();
+                const int idx = value < 8 ? value : 7;
+                for (int i = 0; i < 16; ++i) {
+                    rev.params[i] = kGsReverbCharacterParams[idx][i];
+                }
+                update_effect_config();
+                break;
+            }
+            case 0x32: // REVERB PRE-LPF
+                xg_effects_[0].pre_lpf = 0;
+                xg_effects_[0].params[4] =
+                    kGsReverbPreLpfMap[value < 8 ? value : 7];
+                update_effect_config();
+                break;
+            case 0x33: xg_effects_[0].return_level = value; update_effect_config(); break; // REVERB LEVEL
+            case 0x34: // REVERB TIME
+                xg_effects_[0].params[0] = kGsReverbTimeMap[value & 0x7F];
+                update_effect_config();
+                break;
+            case 0x35: // DELAY FEEDBACK: ignored by the original driver
+                break;
+            case 0x36: case 0x37: break;
+            case 0x38: { // CHORUS MACRO
+                XgEffectState& cho = xg_effects_[1];
+                cho.type_msb = 1;
+                cho.type_lsb = 0;
+                cho.internal_type = 1;
+                update_effect_config();
+                const int idx = value < 8 ? value : 7;
+                for (int i = 0; i < 4; ++i) {
+                    cho.params[i] = kGsChorusMacroParams[idx][i];
+                }
+                update_effect_config();
+                break;
+            }
+            case 0x39: // CHORUS PRE-LPF: ignored by the original driver
+                break;
             case 0x3A: xg_effects_[1].return_level = value; update_effect_config(); break;
-            case 0x3B: xg_effects_[1].params[2] = value; update_effect_config(); break; // FEEDBACK
+            case 0x3B: // FEEDBACK
+                xg_effects_[1].params[2] = static_cast<uint8_t>(64 + (value >> 1));
+                update_effect_config();
+                break;
             case 0x3C: xg_effects_[1].params[3] = value; update_effect_config(); break; // DELAY
-            case 0x3D: xg_effects_[1].params[0] = value; update_effect_config(); break; // RATE
-            case 0x3E: xg_effects_[1].params[1] = value; update_effect_config(); break; // DEPTH
+            case 0x3D: // RATE
+                xg_effects_[1].params[0] = static_cast<uint8_t>(
+                    std::min(127, static_cast<int>(value) * 8 / 3));
+                update_effect_config();
+                break;
+            case 0x3E: // DEPTH
+                xg_effects_[1].params[1] = static_cast<uint8_t>(
+                    std::min(127, static_cast<int>(value) * 4 / 3));
+                update_effect_config();
+                break;
             case 0x3F: xg_effects_[1].send_to_reverb = value; update_effect_config(); break;
             default: break;
         }
@@ -3045,16 +3218,32 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
             case 0x14: p.assign_mode = value & 0x03u; break; // ASSIGN MODE
             case 0x15: p.part_mode = value & 0x03u; break; // USE FOR RHYTHM PART (0/1/2)
             case 0x16: p.note_shift = static_cast<int8_t>(static_cast<int>(value) - 64); break;
-            case 0x19: p.volume = value; refresh_voice_gain(channel); break;
+            case 0x19:
+                p.volume = value;
+                refresh_voice_gain(channel);
+                refresh_insertion_routing_for_part(channel);
+                break;
             case 0x1A: p.velocity_sense_depth = value; break;
             case 0x1B: p.velocity_sense_offset = value; break;
-            case 0x1C: p.pan = value; refresh_voice_pan(channel); break;
+            case 0x1C:
+                p.pan = value;
+                refresh_voice_pan(channel);
+                refresh_insertion_routing_for_part(channel);
+                break;
             case 0x1D: p.note_limit_low = value; break;
             case 0x1E: p.note_limit_high = value; break;
             case 0x1F: p.xg_raw[0x59] = value & 0x5F; break; // CC1 controller number
             case 0x20: p.xg_raw[0x60] = value & 0x5F; break; // CC2 controller number
-            case 0x21: p.chorus_send = value; refresh_voice_sends(channel); break;
-            case 0x22: p.reverb_send = value; refresh_voice_sends(channel); break;
+            case 0x21:
+                p.chorus_send = value;
+                refresh_voice_sends(channel);
+                refresh_insertion_routing_for_part(channel);
+                break;
+            case 0x22:
+                p.reverb_send = value;
+                refresh_voice_sends(channel);
+                refresh_insertion_routing_for_part(channel);
+                break;
             case 0x30: p.vibrato_rate = value; refresh_voice_pitch(channel); break;
             case 0x31: p.vibrato_depth = value; refresh_voice_pitch(channel); break;
             case 0x32: p.brightness = value; refresh_voice_filter(channel); break;
@@ -3178,11 +3367,17 @@ void NativeEngine::sysex(const std::vector<uint8_t>& bytes) {
                 parts_[9].assign_mode = 0;    // GS part 10 defaults to Single
             }
             reset_xg_effects();
-            xg_effects_[0].gs_reverb_macro = 4;
-            xg_effects_[0].character = 4;
-            xg_effects_[1].type_msb = 2;      // GS default Chorus Macro 2
+            xg_effects_[0].internal_type = 2;
+            xg_effects_[0].gs_reverb_macro = -1;
+            xg_effects_[0].character = 0;
+            xg_effects_[0].pre_lpf = 0;
+            xg_effects_[1].type_msb = 1;
             xg_effects_[1].type_lsb = 0;
-            xg_effects_[1].internal_type = 2;
+            xg_effects_[1].internal_type = 1;
+            update_effect_config();
+            for (int i = 0; i < 16; ++i) {
+                xg_effects_[0].params[i] = kGsReverbResetParams[i];
+            }
             update_effect_config();
             break;
         case SysExKind::XgReset:
@@ -3207,6 +3402,8 @@ void NativeEngine::sysex(const std::vector<uint8_t>& bytes) {
             if (bytes.size() >= 7) {
                 const int value = ((bytes[6] & 0x7F) << 7) | (bytes[5] & 0x7F);
                 master_volume_ = static_cast<uint8_t>(clamp7((value * 127 + 8191) / 16383));
+                for (int ch = 0; ch < 16; ++ch) refresh_voice_gain(ch);
+                refresh_insertion_routing_for_master();
             }
             break;
         case SysExKind::MasterTuning:
@@ -3770,6 +3967,7 @@ void NativeEngine::reset_controllers_part(int channel) {
         return;
     }
     parts_[static_cast<size_t>(channel)].apply_cc(121, 0);
+    refresh_insertion_routing_for_part(channel);
     // Releasing Hold1/Sostenuto can release notes that were waiting on them.
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] != channel) {
@@ -3852,6 +4050,86 @@ void NativeEngine::release_eg(int index, int channel) {
     apply_voice_eg(index, channel);
 }
 
+int NativeEngine::variation_control_param_index() const {
+    const XgEffectState& var = xg_effects_[2];
+    if (var.connection != 0 || var.part == 127 || var.part >= 16) return -1;
+    const int msb = var.type_msb & 0x7F;
+    if (msb == 0) return -1;
+    // sub_38FA0 checks MSB > 0x44 before selecting param 1:
+    // 0x45..0x47 and 0x49..0x4B target param 1; 0x4E targets param 3;
+    // 0x41..0x44, 0x48 and other types target param 10 (dry/wet).
+    if (msb > 0x44) {
+        if (msb <= 0x47) return 0;
+        if (msb <= 0x48) return 9;
+        if (msb <= 0x4B) return 0;
+        if (msb == 0x4E) return 2;
+    }
+    return 9;
+}
+
+uint8_t NativeEngine::variation_f4542() const {
+    // Driver sub_33224: byte_50208[variation type MSB] selects whether a
+    // system variation send adds the element pan compensation byte.
+    const XgEffectState& var = xg_effects_[2];
+    const int msb = var.type_msb & 0x7F;
+    switch (msb) {
+        case 0x07:
+        case 0x40:
+        case 0x43:
+        case 0x4D:
+        case 0x4E:
+            return 1;
+        case 0x41:
+        case 0x42:
+        case 0x46:
+            // byte_CF1CE: low byte of variation parameter 15.
+            return static_cast<uint8_t>(var.params[14] & 0x7Fu);
+        case 0x48:
+            return var.type_lsb == 8 ? 1 : 0;
+        case 0x08:
+            // byte_CF1B2: low byte of variation parameter 4 (cross delay
+            // input select == L&R).
+            return (var.params[3] & 0x7Fu) == 2 ? 1 : 0;
+        default:
+            return 0;
+    }
+}
+
+int NativeEngine::compute_variation_control_target() const {
+    const XgEffectState& var = xg_effects_[2];
+    if (var.connection != 0 || var.part >= 16) return 0;
+    const PartState& part = parts_[var.part];
+    const auto depth = [&](int i) {
+        return static_cast<int>(static_cast<int8_t>(var.control_depth[static_cast<size_t>(i)]));
+    };
+    int value = 0;
+    if (depth(1) != 0) {
+        value = depth(1) *
+                (static_cast<int>(static_cast<int16_t>(part.pitch_bend)) - 32) / 32;
+    }
+    if (depth(0) != 0) value += depth(0) * part.modulation / 64;
+    if (depth(2) != 0) value += depth(2) * part.channel_pressure / 64;
+    if (depth(3) != 0) value += depth(3) * part.ac_value[0] / 64;
+    if (depth(4) != 0) value += depth(4) * part.ac_value[1] / 64;
+    if (value > 127) value = 127;
+    if (value < -127) value = -127;
+    return value;
+}
+
+void NativeEngine::advance_variation_control() {
+    const XgEffectState& var = xg_effects_[2];
+    if (var.connection != 0 || var.part == 127 || var.part >= 16) return;
+    const int target = compute_variation_control_target();
+    if (target == static_cast<int>(var_control_smoothed_)) return;
+    var_control_target_ = static_cast<int8_t>(target);
+    if (target < static_cast<int>(var_control_smoothed_)) {
+        var_control_smoothed_ = static_cast<int8_t>(var_control_smoothed_ - 4);
+    } else {
+        var_control_smoothed_ = static_cast<int8_t>(var_control_smoothed_ + 4);
+    }
+    if (variation_control_param_index() >= 0) update_effect_config();
+}
+
 void NativeEngine::advance_eg_tick() {
     for (int i = 0; i < 512; ++i) {
         if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
@@ -3863,6 +4141,10 @@ void NativeEngine::advance_eg_tick() {
         filter_eg_advance(filter_eg_[static_cast<size_t>(i)], part);
         pitch_eg_advance(pitch_eg_[static_cast<size_t>(i)], part);
         apply_voice_eg(i, ch);
+    }
+    advance_variation_control();
+    if (effect_driver_.step_insertion_routing()) {
+        update_effect_config();
     }
     eg_frames_until_tick_ += static_cast<int32_t>(
         eg_tick_schedule_[(++eg_tick_index_) & 15u]);
@@ -3995,10 +4277,22 @@ void NativeEngine::refresh_voice_gain(int channel) {
                 level_part.soft_pedal = 0;
             }
         }
+        const bool variation_inserted =
+            xg_effects_[2].connection == 0 &&
+            xg_effects_[2].part != 127 &&
+            xg_effects_[2].part < 16 &&
+            static_cast<int>(xg_effects_[2].part) == channel;
+        int master_for_gain = static_cast<int>(master_volume_);
+        if (variation_inserted) {
+            level_part.volume = 127;
+            level_part.expression = 127;
+            level_part.soft_pedal = 0;
+            master_for_gain = 127;
+        }
         const uint32_t gain = part_gain_index(
             level_part, voice_sound117_[static_cast<size_t>(i)],
             voice_sound118_[static_cast<size_t>(i)],
-            part_aftertouch_amp_atten(part, note));
+            part_aftertouch_amp_atten(part, note), master_for_gain);
         put_u32(*voice, 76, gain);
         put_u32(*voice, 244, gain);
     }
@@ -4095,29 +4389,37 @@ void NativeEngine::refresh_voice_pan(int channel) {
         uint32_t left = 64, right = 64;
         int pan = part.pan;
         const int note = voice_note_[static_cast<size_t>(i)];
+        const uint8_t* elem = voice_element_[static_cast<size_t>(i)];
+        const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
         const DrumSetupOverride* d =
             (voice_is_drum_[static_cast<size_t>(i)] != 0 && note >= 0)
                 ? drum_setup_for(channel, note) : nullptr;
         if (d != nullptr && (d->mask & (1u << 7)) != 0) {
             pan = d->pan;
-            part_pan_levels(pan, nullptr, left, right);
-        } else {
-            const uint8_t* elem = voice_element_[static_cast<size_t>(i)];
-            part_pan_levels(pan, elem, left, right);
-            const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
-            if (voice_is_drum_[static_cast<size_t>(i)] != 0 &&
-                voice_ext_drum_[static_cast<size_t>(i)] == 0 &&
-                desc != nullptr &&
-                (d == nullptr || d->mask == 0)) {
-                const int dp = desc[4];
-                if (dp != 0) {
-                    int l = kDrumPanOffset[dp & 0x7F] + kPanNibble[pan];
-                    int r = kDrumPanOffset[127 - (dp & 0x7F)] + kPanNibble[127 - pan];
-                    if (l > 15) l = 15;
-                    if (r > 15) r = 15;
-                    left = 32u * static_cast<uint32_t>(l);
-                    right = 32u * static_cast<uint32_t>(r);
-                }
+        }
+        part_pan_levels(pan, elem, left, right);
+        const bool variation_inserted =
+            xg_effects_[2].connection == 0 &&
+            xg_effects_[2].part != 127 &&
+            xg_effects_[2].part < 16 &&
+            static_cast<int>(xg_effects_[2].part) == channel;
+        if (variation_inserted) {
+            part_pan_levels(64, elem, left, right);
+            left = left > 64 ? left - 64 : 0;
+            right = right > 64 ? right - 64 : 0;
+        }
+        if (voice_is_drum_[static_cast<size_t>(i)] != 0 &&
+            voice_ext_drum_[static_cast<size_t>(i)] == 0 &&
+            desc != nullptr &&
+            (d == nullptr || d->mask == 0)) {
+            const int dp = desc[4];
+            if (dp != 0) {
+                int l = kDrumPanOffset[dp & 0x7F] + kPanNibble[pan];
+                int r = kDrumPanOffset[127 - (dp & 0x7F)] + kPanNibble[127 - pan];
+                if (l > 15) l = 15;
+                if (r > 15) r = 15;
+                left = 32u * static_cast<uint32_t>(l);
+                right = 32u * static_cast<uint32_t>(r);
             }
         }
         put_u32(*voice, 80, left);
@@ -4164,7 +4466,17 @@ void NativeEngine::refresh_voice_sends(int channel) {
             xg_effects_[2].part != 127 &&
             static_cast<int>(xg_effects_[2].part) == channel;
         if (xg_effects_[2].connection == 0) {
-            var = variation_inserted ? 127 : 0;
+            // Driver sub_36F41: the inserted part is routed exclusively
+            // through the variation slot. Its direct dry path and its
+            // reverb/chorus sends are zeroed; non-selected parts keep dry and
+            // reverb/chorus sends but have zero variation send.
+            if (variation_inserted) {
+                rev = 0;
+                cho = 0;
+                var = 127;
+            } else {
+                var = 0;
+            }
         }
         // Insertion wiring (Variation Connection 0, selected Variation Part)
         // replaces the part's direct dry path with the variation slot; the
@@ -4176,8 +4488,26 @@ void NativeEngine::refresh_voice_sends(int channel) {
         const uint32_t cho_index = voice_is_drum_[static_cast<size_t>(i)] != 0
             ? static_cast<uint32_t>(cho & 0x7F)
             : static_cast<uint32_t>((cho >> 1) & 0x7F);
-        put_u32(*voice, 112, static_cast<uint32_t>(kSendLevel[cho_index]) * 8u);
-        put_u32(*voice, 116, static_cast<uint32_t>(kSendLevel[var & 0x7F]) * 8u);
+        int element_pan = 64;
+        const uint8_t* elem = voice_element_[static_cast<size_t>(i)];
+        if (elem != nullptr) {
+            const int code = elem[65] & 0x7F;
+            if (code < 15) element_pan = kElementPanOffset[code];
+        }
+        const int send_pan_off = kSendPanOffset[element_pan & 0x7F];
+        const bool routing43 = (xg_effects_[1].type_msb & 0x7Fu) == 0x43u;
+        auto send_byte = [&](uint32_t value, bool add_pan) -> uint32_t {
+            int v = static_cast<int>(kSendLevel[value & 0x7Fu]) +
+                    (add_pan ? send_pan_off : 0);
+            if (v > 255) v = 255;
+            return static_cast<uint32_t>(v);
+        };
+        const bool var_add_pan =
+            xg_effects_[2].connection == 1 && variation_f4542() == 0;
+        put_u32(*voice, 112,
+                send_byte(cho_index, !routing43) * 8u);
+        put_u32(*voice, 116,
+                send_byte(var & 0x7Fu, var_add_pan) * 8u);
     }
 }
 
@@ -4315,9 +4645,13 @@ void NativeEngine::control_change_part(int channel, int cc, int value) {
         case 67:
             refresh_voice_gain(channel);
             refresh_voice_envelope(channel);
+            if (cc == 7 || cc == 11) {
+                refresh_insertion_routing_for_part(channel);
+            }
             break;
         case 10:
             refresh_voice_pan(channel);
+            refresh_insertion_routing_for_part(channel);
             break;
         case 71:
         case 74:
@@ -4370,7 +4704,10 @@ void NativeEngine::control_change_part(int channel, int cc, int value) {
         case 91:
         case 93:
         case 94:
-            // Applied to the next note's voice template (sub_36F41).
+            // Applied to active voices (sub_36F41) and to the insertion
+            // routing when this part is selected.
+            refresh_voice_sends(channel);
+            refresh_insertion_routing_for_part(channel);
             break;
         case 120:
             all_sound_off(channel);
@@ -5195,13 +5532,31 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             if (sound117 == 0 && v3 != 0) sound117 = 1;
         }
         const int at_amp = part_aftertouch_amp_atten(part, note);
-        uint32_t gain = part_gain_index(part, sound117, sound118, at_amp);
+        const bool variation_inserted =
+            xg_effects_[2].connection == 0 &&
+            xg_effects_[2].part != 127 &&
+            xg_effects_[2].part < 16 &&
+            static_cast<int>(xg_effects_[2].part) == channel;
+        uint32_t gain = part_gain_index(
+            part, sound117, sound118, at_amp, static_cast<int>(master_volume_));
         if (drum_override != nullptr && (drum_override->mask & (1u << 6)) != 0) {
             PartState level_part = part;
             level_part.volume = drum_override->level;
             level_part.expression = 127;
             level_part.soft_pedal = 0;
-            gain = part_gain_index(level_part, sound117, sound118, at_amp);
+            gain = part_gain_index(
+                level_part, sound117, sound118, at_amp,
+                static_cast<int>(master_volume_));
+        }
+        if (variation_inserted) {
+            // sub_376C6/sub_377B6: the inserted part routes its volume and
+            // expression through the variation return routing (sub_38A61)
+            // and uses full level at the voice itself (part[283] = 0x80).
+            PartState level_part = part;
+            level_part.volume = 127;
+            level_part.expression = 127;
+            level_part.soft_pedal = 0;
+            gain = part_gain_index(level_part, sound117, sound118, at_amp, 127);
         }
         put_u32(*voice, 76, gain);
         put_u32(*voice, 244, gain);
@@ -5209,6 +5564,13 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         const int pan = (drum_override != nullptr && (drum_override->mask & (1u << 7)) != 0)
             ? drum_override->pan : part.pan;
         part_pan_levels(pan, elem, left, right);
+        if (variation_inserted) {
+            // sub_35D37: insertion removes the part pan from the voice; the
+            // part pan is applied by the variation routing instead.
+            part_pan_levels(64, elem, left, right);
+            left = left > 64 ? left - 64 : 0;
+            right = right > 64 ? right - 64 : 0;
+        }
         if (legacy_drum_voice && drum_descriptor != nullptr &&
             (drum_override == nullptr || drum_override->mask == 0)) {
             const int dp = drum_descriptor[4];
@@ -5248,33 +5610,43 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         }
         // Variation connection 0 is insertion: only the selected part is
         // routed through slice3 (and CC94 has no effect in that mode).
-        const bool variation_inserted =
-            xg_effects_[2].connection == 0 &&
-            xg_effects_[2].part != 127 &&
-            static_cast<int>(xg_effects_[2].part) == channel;
         if (xg_effects_[2].connection == 0) {
-            var_send = variation_inserted ? 127 : 0;
+            if (variation_inserted) {
+                rev_send = 0;
+                cho_send = 0;
+                var_send = 127;
+            } else {
+                var_send = 0;
+            }
         }
         // The inserted part's dry path moves into the variation slot; the
         // variation kernel performs the dry/wet mix (type 0 is silent).
         put_u32(*voice, 108,
                 static_cast<uint32_t>(variation_inserted ? 2040u : 0u));
         put_u32(*voice, 104, static_cast<uint32_t>(kSendLevel[rev_send & 0x7Fu]) * 8u);
-        // sub_36F41: chorus and variation sends add the pan-dependent
-        // compensation byte_4F498[element_pan]; the reverb send does not.
+        // sub_36F41: the reverb send never adds the pan compensation
+        // byte_4F498[element_pan]. Chorus adds it unless byte_F4543 is set
+        // (chorus type MSB 0x43); variation adds it only in system mode
+        // (connection == 1) when byte_F4542 is zero.
         int element_pan = 64;
         if (elem != nullptr) {
             const int code = elem[65] & 0x7F;
             if (code < 15) element_pan = kElementPanOffset[code];
         }
         const int send_pan_off = kSendPanOffset[element_pan & 0x7F];
-        auto send_byte = [&](uint8_t value) -> uint8_t {
-            int v = static_cast<int>(kSendLevel[value & 0x7Fu]) + send_pan_off;
+        const bool routing43 = (xg_effects_[1].type_msb & 0x7Fu) == 0x43u;
+        auto send_byte = [&](uint8_t value, bool add_pan) -> uint8_t {
+            int v = static_cast<int>(kSendLevel[value & 0x7Fu]) +
+                    (add_pan ? send_pan_off : 0);
             if (v > 255) v = 255;
             return static_cast<uint8_t>(v);
         };
-        put_u32(*voice, 112, static_cast<uint32_t>(send_byte(cho_send)) * 8u);
-        put_u32(*voice, 116, static_cast<uint32_t>(send_byte(var_send)) * 8u);
+        const bool var_add_pan =
+            xg_effects_[2].connection == 1 && variation_f4542() == 0;
+        put_u32(*voice, 112,
+                static_cast<uint32_t>(send_byte(cho_send, !routing43)) * 8u);
+        put_u32(*voice, 116,
+                static_cast<uint32_t>(send_byte(var_send, var_add_pan)) * 8u);
         if ((!is_drum || ext_drum_voice) && elem != nullptr && params_.tables != nullptr) {
             const FilterEgState& fe = filter_eg_[static_cast<size_t>(voice_index)];
             const MelodicFilter filter =
@@ -5626,49 +5998,44 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
     advance_mode2_smoothing(frames);
     const float block_seconds = output_rate_hz_ > 0
         ? static_cast<float>(frames) / static_cast<float>(output_rate_hz_) : 0.0f;
-    // Combine MW / Bend / CAT / AC1 / AC2 variation control depths with the
-    // matching per-part controller state. System/insertion variation controls
-    // sum across routed parts (unmodulated parts contribute zero, rather than
-    // diluting an active controller by 1/16).
-    float control_sum = 0.0f;
-    const XgEffectState& var_fx = xg_effects_[2];
-    for (int ch = 0; ch < 16; ++ch) {
-        if (var_fx.connection == 0 && var_fx.part != 127 &&
-            static_cast<int>(var_fx.part) != ch) {
-            continue;
+    // Ported driver kernels receive XG variation control depths through the
+    // driver's parameter update path (advance_variation_control ->
+    // sub_38F80/sub_3F0AC), not as a wet-drive gain. Only the non-driver
+    // simple fallback uses the legacy normalized control scalar.
+    if (variation_simple_selected_) {
+        float control_sum = 0.0f;
+        const XgEffectState& var_fx = xg_effects_[2];
+        for (int ch = 0; ch < 16; ++ch) {
+            if (var_fx.connection == 0 && var_fx.part != 127 &&
+                static_cast<int>(var_fx.part) != ch) {
+                continue;
+            }
+            const PartState& p = parts_[static_cast<size_t>(ch)];
+            const float vals[5] = {
+                static_cast<float>(p.modulation) / 127.0f,
+                (static_cast<float>(p.pitch_bend) - 8192.0f) / 8192.0f,
+                static_cast<float>(p.channel_pressure) / 127.0f,
+                static_cast<float>(p.ac_value[0]) / 127.0f,
+                static_cast<float>(p.ac_value[1]) / 127.0f,
+            };
+            for (int i = 0; i < 5; ++i) {
+                control_sum +=
+                    (static_cast<float>(var_fx.control_depth[static_cast<size_t>(i)]) /
+                     64.0f) * vals[i];
+            }
         }
-        const PartState& p = parts_[static_cast<size_t>(ch)];
-        const float vals[5] = {
-            static_cast<float>(p.modulation) / 127.0f,
-            (static_cast<float>(p.pitch_bend) - 8192.0f) / 8192.0f,
-            static_cast<float>(p.channel_pressure) / 127.0f,
-            static_cast<float>(p.modulation) / 127.0f,
-            static_cast<float>(p.channel_pressure) / 127.0f,
-        };
-        for (int i = 0; i < 5; ++i) {
-            control_sum += (static_cast<float>(var_fx.control_depth[static_cast<size_t>(i)]) / 64.0f) * vals[i];
-        }
+        var_simple_.control[0] =
+            std::max(-1.0f, std::min(1.0f, control_sum));
     }
-    var_simple_.control[0] =
-        std::max(-1.0f, std::min(1.0f, control_sum));
     var_simple_.sample_rate = params_.rate_hz > 0
         ? params_.rate_hz : output_rate_hz_;
-    // The simple variation family applies control depths internally. For the
-    // ported driver kernels, apply the same summed MW/bend/CAT/AC control as
-    // a wet-drive modulation around the nominal send gain.
     effects_.slice3_l = variation_send_l_;
     effects_.slice3_r = variation_send_r_;
-    if (!variation_simple_selected_) {
-        const float mod_gain = 1.0f + 0.5f * var_simple_.control[0];
-        effects_.slice3_l *= mod_gain;
-        effects_.slice3_r *= mod_gain;
-    }
-    // XG/GS master volume follows the driver's quadratic amplitude curve
-    // (RMS scales as (volume/127)^2), verified against original probes.
-    const int master_mv = static_cast<int>(master_volume_);
-    const int master_curve = (master_mv * master_mv * 4096) / (127 * 127);
-    const int ml = master_l * master_curve / 4096;
-    const int mr = master_r * master_curve / 4096;
+    // XG/GS master volume is folded into each voice's part level in the
+    // original driver (sub_376C6 part[282]/[283]); inserted parts bypass
+    // that path and carry master/volume/expression through variation routing.
+    const int ml = master_l;
+    const int mr = master_r;
     // Follow the driver's 432/448-frame render/drain schedule. The EG work
     // items advance at each command-17(0) drain, so render in schedule-sized
     // chunks and refresh filter/pitch voice state between chunks.

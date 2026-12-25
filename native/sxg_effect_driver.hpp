@@ -74,6 +74,17 @@ public:
     // MSB is 0x43 (otherwise 0); switches the variation->chorus routing
     // offset from 37 to 21.
     void set_routing_43_mode(bool enabled);
+    // sub_38A61: variation-insertion routing from the selected part's
+    // volume/expression/pan/sends and the XG master volume.
+    void apply_insertion_routing(int volume, int expression, int pan,
+                                 int reverb_send, int chorus_send,
+                                 int master_volume);
+    // sub_3878F: runtime part/master change updates routing targets only;
+    // sub_38E0F advances the smoothed routing words on each drain tick.
+    void set_insertion_routing_targets(int volume, int expression, int pan,
+                                       int reverb_send, int chorus_send,
+                                       int master_volume);
+    bool step_insertion_routing();
     // sub_1F2BB: update wet/dry mix complement for effect 0/1/2 and apply it
     // through sub_282F6 under the current effect family/index.
     void refresh_mix_balance(int which);
@@ -92,6 +103,8 @@ private:
     std::array<uint8_t, 256> applied_mask_{};
     std::array<uint8_t, 256> applied_family_{};
     std::array<uint8_t, 256> applied_index_{};
+    std::array<uint16_t, 6> insertion_routing_target_{};
+    std::array<uint16_t, 6> insertion_routing_current_{};
     bool routing_43_mode_ = false;
     bool resetting_ = false;
     std::vector<EffectWordEvent> effect_events_{};

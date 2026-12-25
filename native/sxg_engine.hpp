@@ -312,6 +312,12 @@ private:
     int applied_chorus_driver_type_ = -1;
     int applied_var_driver_family_ = -1;
     int applied_var_driver_index_ = -1;
+    bool insertion_routing_immediate_ = true;
+    // Driver variation-control state: byte_F4906 (smoothed signed control
+    // offset), byte_F4907 (target). Updated from the selected insertion part
+    // at each driver 432/448 drain tick (sub_3909A/sub_38FA0).
+    int8_t var_control_smoothed_ = 0;
+    int8_t var_control_target_ = 0;
     mode2::Mode2ChainState mode2_chain_;
     bool mode2_ready_ = false;
     bool mode2_reset_pending_ = false;
@@ -349,6 +355,8 @@ private:
     void apply_xg_parameter(uint32_t address, const uint8_t* data, size_t len);
     void apply_gs_parameter(uint32_t address, const uint8_t* data, size_t len);
     void update_effect_config();
+    void refresh_insertion_routing_for_part(int channel);
+    void refresh_insertion_routing_for_master();
     void rebuild_mode2_coefficients();
     void advance_mode2_smoothing(int frames);
     void refresh_voice_filter(int channel);
@@ -362,6 +370,10 @@ private:
     void advance_eg_tick();
     void apply_voice_eg(int index, int channel);
     void refresh_voice_eg_rates(int channel);
+    int variation_control_param_index() const;
+    uint8_t variation_f4542() const;
+    int compute_variation_control_target() const;
+    void advance_variation_control();
 };
 
 }  // namespace sxg
