@@ -1,0 +1,183 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include "sxg_effect_driver.hpp"
+#include "sxg_engine.hpp"
+
+#include <cstdint>
+#include <vector>
+
+namespace {
+
+std::vector<uint8_t> xg_param(uint32_t address,
+                              std::initializer_list<uint8_t> data) {
+    std::vector<uint8_t> out;
+    out.push_back(0xF0);
+    out.push_back(0x43);
+    out.push_back(0x10);
+    out.push_back(0x4C);
+    out.push_back(static_cast<uint8_t>((address >> 16) & 0x7F));
+    out.push_back(static_cast<uint8_t>((address >> 8) & 0x7F));
+    out.push_back(static_cast<uint8_t>(address & 0x7F));
+    out.insert(out.end(), data.begin(), data.end());
+    out.push_back(0xF7);
+    return out;
+}
+
+struct EffectTypeCase {
+    uint8_t msb;
+    uint8_t lsb;
+    int internal;
+};
+
+}  // namespace
+
+TEST_CASE("XG page-39 reverb types map to driver internal types", "[effect]") {
+    sxg::NativeEngine engine;
+    const EffectTypeCase cases[] = {
+        {0x00, 0x00, 0}, {0x01, 0x00, 1}, {0x01, 0x01, 2},
+        {0x02, 0x00, 3}, {0x02, 0x01, 4}, {0x02, 0x02, 5},
+        {0x03, 0x00, 6}, {0x03, 0x01, 7}, {0x04, 0x00, 8},
+        {0x10, 0x00, 9}, {0x11, 0x00, 10}, {0x13, 0x00, 12},
+        {0x12, 0x00, 0}, {0x05, 0x00, 0},
+    };
+    for (const auto& c : cases) {
+        engine.sysex(xg_param(0x020100, {c.msb, c.lsb}));
+        CHECK(engine.xg_effect(0).internal_type == c.internal);
+        CHECK(engine.xg_effect(0).active == (c.internal != 0));
+        CHECK((engine.effects().kernel_slice1 != nullptr) == (c.internal != 0));
+    }
+}
+
+TEST_CASE("XG page-39 chorus types map to driver internal types", "[effect]") {
+    sxg::NativeEngine engine;
+    const EffectTypeCase cases[] = {
+        {0x00, 0x00, 0}, {0x01, 0x00, 0},
+        {0x41, 0x00, 1}, {0x41, 0x01, 2}, {0x41, 0x02, 3},
+        {0x41, 0x03, 0x0F}, {0x41, 0x07, 0x13}, {0x41, 0x08, 0x0C},
+        {0x42, 0x00, 4}, {0x42, 0x01, 5}, {0x42, 0x02, 6},
+        {0x42, 0x08, 0x0D},
+        {0x43, 0x00, 7}, {0x43, 0x01, 8}, {0x43, 0x07, 0x14},
+        {0x43, 0x08, 0x0E},
+    };
+    for (const auto& c : cases) {
+        engine.sysex(xg_param(0x020120, {c.msb, c.lsb}));
+        CHECK(engine.xg_effect(1).internal_type == c.internal);
+        CHECK(engine.xg_effect(1).active == (c.internal != 0));
+        CHECK((engine.effects().kernel_slice2 != nullptr) == (c.internal != 0));
+    }
+}
+
+TEST_CASE("XG page-39 variation types map and wire driver kernels", "[effect]") {
+    sxg::NativeEngine engine;
+    struct VarCase {
+        uint8_t msb;
+        uint8_t lsb;
+        int family;
+        int index;
+        bool active;
+    };
+    const VarCase cases[] = {
+        {0x00, 0x00, 0, 0, false},
+        {0x01, 0x00, 3, 1, true}, {0x01, 0x01, 3, 2, true},
+        {0x02, 0x00, 3, 3, true}, {0x02, 0x01, 3, 4, true},
+        {0x02, 0x02, 3, 5, true}, {0x03, 0x00, 3, 6, true},
+        {0x03, 0x01, 3, 7, true}, {0x04, 0x00, 3, 8, true},
+        {0x05, 0x00, 0, 14, true}, {0x06, 0x00, 0, 15, true},
+        {0x07, 0x00, 0, 16, true}, {0x08, 0x00, 0, 17, true},
+        {0x09, 0x00, 2, 1, true}, {0x09, 0x01, 2, 2, true},
+        {0x0A, 0x00, 2, 3, true}, {0x0B, 0x00, 2, 4, true},
+        {0x14, 0x00, 3, 10, true}, {0x14, 0x01, 3, 11, true},
+        {0x14, 0x02, 3, 12, true},
+        {0x40, 0x00, 0, 1, true}, {0x4F, 0x00, 0, 1, true},
+        {0x41, 0x00, 0, 2, true}, {0x41, 0x01, 0, 3, true},
+        {0x41, 0x02, 0, 4, true}, {0x41, 0x08, 0, 20, true},
+        {0x42, 0x00, 0, 5, true}, {0x42, 0x01, 0, 6, true},
+        {0x42, 0x02, 0, 7, true}, {0x42, 0x08, 0, 21, true},
+        {0x43, 0x00, 0, 8, true}, {0x43, 0x01, 0, 9, true},
+        {0x43, 0x08, 0, 22, true},
+        {0x44, 0x00, 0, 10, true}, {0x45, 0x00, 0, 11, true},
+        {0x46, 0x00, 0, 12, true}, {0x47, 0x00, 0, 13, true},
+        {0x48, 0x00, 1, 1, true}, {0x48, 0x08, 1, 2, true},
+        {0x49, 0x00, 2, 5, true}, {0x4A, 0x00, 2, 6, true},
+        {0x4B, 0x00, 2, 7, true}, {0x4C, 0x00, 2, 8, true},
+        {0x4D, 0x00, 0, 19, true}, {0x4E, 0x00, 3, 9, true},
+    };
+    for (const auto& c : cases) {
+        engine.sysex(xg_param(0x020140, {c.msb, c.lsb}));
+        CHECK(engine.xg_effect(2).var_family == c.family);
+        CHECK(engine.xg_effect(2).var_index == c.index);
+        CHECK(engine.xg_effect(2).active == c.active);
+        if (c.active) {
+            CHECK(engine.effects().kernel_slice3 != nullptr);
+        }
+    }
+}
+
+TEST_CASE("Variation parameter ranges follow the driver tables", "[effect]") {
+    sxg::NativeEngine engine;
+
+    // 2-band EQ stereo (family 0 index 19) parameter 1 is EQ Low Frequency
+    // with the driver's 8..40 table range.
+    engine.sysex(xg_param(0x020140, {0x4D, 0x00}));
+    engine.sysex(xg_param(0x020142, {0x00, 0x7F}));  // request 127
+    CHECK(engine.xg_effect(2).params[0] == 40);
+    engine.sysex(xg_param(0x020142, {0x00, 0x00}));  // request 0
+    CHECK(engine.xg_effect(2).params[0] == 8);
+
+    // Delay L,C,R (family 0 index 14) parameter 1 is a 14-bit delay value
+    // clamped to the driver table's 1..7200 range.
+    engine.sysex(xg_param(0x020140, {0x05, 0x00}));
+    engine.sysex(xg_param(0x020142, {0x7F, 0x7F}));
+    CHECK(engine.xg_effect(2).params[0] == 7200);
+    engine.sysex(xg_param(0x020142, {0x00, 0x00}));
+    CHECK(engine.xg_effect(2).params[0] == 1);
+
+    // Reverb HALL1 reverb time is 0..69.
+    engine.sysex(xg_param(0x020100, {0x01, 0x00}));
+    engine.sysex(xg_param(0x020102, {0x7F}));
+    CHECK(engine.xg_effect(0).params[0] == 69);
+
+    // Chorus type 41/08 (internal 12) uses the long-delay table; feedback
+    // (parameter 3) is clamped to 1..127.
+    engine.sysex(xg_param(0x020120, {0x41, 0x08}));
+    engine.sysex(xg_param(0x020124, {0x00}));
+    CHECK(engine.xg_effect(1).params[2] == 1);
+
+    // THRU (0x40/00) has no valid parameter writes.
+    engine.sysex(xg_param(0x020140, {0x40, 0x00}));
+    engine.sysex(xg_param(0x020142, {0x00, 0x40}));
+    CHECK(engine.xg_effect(2).params[0] == 0);
+}
+
+TEST_CASE("EffectDriver exposes driver parameter clamps and defaults", "[effect]") {
+    sxg::EffectDriver driver;
+    driver.reset(3);
+
+    // Variation 2-band EQ: parameter 0 (EQ Low Frequency) range 8..40.
+    driver.set_variation_type(0, 19);
+    CHECK(driver.get_param(2, 0) >= 8);
+    CHECK(driver.get_param(2, 0) <= 40);
+    int value = 127;
+    REQUIRE(driver.clamp_param(2, 0, value));
+    CHECK(value == 40);
+    value = 0;
+    REQUIRE(driver.clamp_param(2, 0, value));
+    CHECK(value == 8);
+
+    // Internal family 0 index 0x12 has no driver parameter table; writes
+    // are rejected while family 2 index 8 (3-band EQ mono) accepts them.
+    driver.set_variation_type(0, 0x12);
+    value = 1;
+    CHECK_FALSE(driver.clamp_param(2, 0, value));
+    driver.set_variation_type(2, 8);
+    value = 0;
+    REQUIRE(driver.clamp_param(2, 0, value));
+    CHECK(value == 52);
+
+    // Reverb type 9 (WHITE ROOM) defaults to its 16 driver template words.
+    driver.set_reverb_type(9);
+    CHECK(driver.get_param(0, 0) != 0);
+    CHECK(driver.reverb_type() == 9);
+    driver.set_chorus_type(12);
+    CHECK(driver.chorus_type() == 12);
+}

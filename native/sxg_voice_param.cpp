@@ -68,23 +68,33 @@ void update_filter(VoiceParamState* v) {
     }
 }
 
-void recalc_pitch(VoiceParamState* v, int32_t rate_hz) {
+int32_t pitch_lfo_scaled(VoiceParamState* v, int32_t rate_hz) {
     const int32_t a = I(v, 340);
     const int32_t v4 = (a >> 9) & 7;
     const int32_t v5 = (a >> 12) & 0xF;
-    int32_t v9 = 705600 * (a & 0xFFF) / rate_hz;
     int32_t v6 = (v4 * (705600 * static_cast<uint8_t>(I(v, 344)) / rate_hz)) >> 2;
     if (v5 != 0) {
         if (v5 >= 8) {
-            const int shift = 16 - v5;
-            v9 >>= shift;
-            v6 >>= shift;
+            v6 >>= (16 - v5);
         } else {
-            v9 <<= v5;
             v6 <<= v5;
         }
     }
-    SI(v, 356, v6);
+    return v6;
+}
+
+void recalc_pitch(VoiceParamState* v, int32_t rate_hz) {
+    const int32_t a = I(v, 340);
+    const int32_t v5 = (a >> 12) & 0xF;
+    int32_t v9 = 705600 * (a & 0xFFF) / rate_hz;
+    if (v5 != 0) {
+        if (v5 >= 8) {
+            v9 >>= (16 - v5);
+        } else {
+            v9 <<= v5;
+        }
+    }
+    SI(v, 356, pitch_lfo_scaled(v, rate_hz));
     SI(v, 60, v9);
     update_filter(v);
 }
@@ -101,6 +111,12 @@ void set_filter_enable(VoiceParamState* v, int a2) {
 }
 
 }  // namespace
+
+void refresh_pitch_lfo(VoiceParamState& voice, int32_t rate_hz) {
+    if (rate_hz <= 0) return;
+    SI(&voice, 356, pitch_lfo_scaled(&voice, rate_hz));
+    update_filter(&voice);
+}
 
 void reset_voice(VoiceParamEngine& engine, VoiceParamState* voice) {
     if (voice == nullptr || engine.tables == nullptr) {
@@ -298,7 +314,8 @@ int select_steal_candidate_reserved(
     const VoiceParamEngine& engine, int limit,
     const std::array<int8_t, 512>& voice_channel,
     const std::array<int, 16>& part_counts,
-    const std::array<int, 16>& part_reserve) {
+    const std::array<int, 16>& part_reserve,
+    const std::array<uint8_t, 512>* low_priority) {
     if (limit < 1) limit = 1;
     if (limit > 512) limit = 512;
     auto better = [&](int candidate, int current) -> bool {
@@ -319,6 +336,9 @@ int select_steal_candidate_reserved(
         if (v4 != 0) return v6 < old64;
         return v6 > old64;
     };
+    // Released/one-shot-off/finished voices are consumable even when their
+    // part is at its reservation floor; active held voices keep the floor.
+    int low = -1;
     int preferred = -1;
     int fallback = -1;
     uint32_t bit = 1;
@@ -329,6 +349,11 @@ int select_steal_candidate_reserved(
             bit = 1;
         }
         if ((bit & engine.active_mask[static_cast<size_t>(group)]) == 0) {
+            bit <<= 1;
+            continue;
+        }
+        if (low_priority != nullptr && (*low_priority)[static_cast<size_t>(i)] != 0) {
+            if (better(i, low)) low = i;
             bit <<= 1;
             continue;
         }
@@ -343,6 +368,7 @@ int select_steal_candidate_reserved(
         }
         bit <<= 1;
     }
+    if (low >= 0) return low;
     return preferred >= 0 ? preferred : fallback;
 }
 

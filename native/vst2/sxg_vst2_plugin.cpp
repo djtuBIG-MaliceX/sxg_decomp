@@ -170,7 +170,7 @@ private:
 
     void open() {
         if (!m_synth.loaded()) {
-            m_synth.load(module_directory(), "syxg50_vst2");
+            m_synth.load(module_directory(), "sxg_plugin_vst2");
         }
         if (m_host != nullptr) {
             m_host(&m_effect, host_want_midi, 0, 1, nullptr, 0.0f);

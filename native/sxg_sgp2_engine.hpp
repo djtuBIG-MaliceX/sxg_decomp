@@ -204,6 +204,8 @@ private:
         int lfo_delay_counter = 0;
         int lfo_delay_target = 0;
         int lfo_fade_target = 0;
+        bool lfo_wave8_latch = false;
+        double lfo_wave8_sample = 0.0;
         bool pitch_eg_available = false;
         int pitch_eg_state = 0;
         int pitch_eg_level = 0;
@@ -215,6 +217,9 @@ private:
         double bend_range_cents = 200.0;
         double setup_gain_l = 0.0;
         double setup_gain_r = 0.0;
+        // Setup level before the part curve (sub_10019CB0), refilled by
+        // apply_part_gains from the current part volume/expression state.
+        int setup_level_base = 0;
         // Reference dry-bus Q12 attenuation levels (element+532 + pan).
         // Chorus sends use the same level with the CC93 attenuation table.
         int dry_base_level = 0;
@@ -255,6 +260,8 @@ private:
     void reset_reverb();
     void process_reverb_chunk(double* dry_l, double* dry_r,
                               const double* send_mono);
+    void reset_effect1_parameters();
+    void apply_effect1_parameters();
     void reset_chorus();
     void process_chorus_chunk(double* dry_l, double* dry_r,
                               const double* send_l, const double* send_r);
@@ -269,6 +276,14 @@ private:
     bool allow_extended_pitch_bend_ = false;
     uint32_t next_age_ = 1;
     int tick_phase_ = 0;
+    // Shared LFO sampled source (sub_100323F0): a 32-bit LFSR pair whose
+    // value is exposed to waveform 3/8/12 voices through manager+108.
+    uint32_t lfo_rand_x_ = 1;
+    uint32_t lfo_rand_y_ = 0;
+    double lfo_shared_value_ = 0.0;
+    void init_lfo_shared_source();
+    void step_lfo_shared_source();
+    int part_level_curve(int channel) const;
     std::array<Part, kPartCount> parts_{};
     std::array<Voice, kMaxVoices> voices_{};
 
@@ -300,6 +315,12 @@ private:
     bool chorus_mix_latched_ = false;
     int chorus_quiet_counter_ = 0;
     uint64_t effect_sample_pos_ = 0;
+    // XG Effect1 parameter block (02 01 00..7F) and decoded algorithms.
+    std::array<uint8_t, 128> effect1_params_{};
+    int reverb_algorithm_ = 1;
+    int chorus_algorithm_ = 1;
+    bool reverb_enabled_ = true;
+    bool chorus_enabled_ = true;
 };
 
 }  // namespace sxg

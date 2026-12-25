@@ -17,6 +17,44 @@ below before interpreting native residuals.
   similarity (`specC`), and L/R correlation + side/mid RMS ratio. `LRcorr=a/b`
   and `side/mid=a/b` list `A/B` for the two files in that comparison.
 
+## 2026-12-25 page-39 audit and Yaponskaya parity recheck
+
+- Audited `db50xge-ownersmanual.pdf` page-39 effect type lists and the
+  page-40..43 parameter/base-range tables against the source driver.
+- Fixed `NativeEngine` Effect1 dispatch to cover all page-39 reverb, chorus,
+  and variation types: reverb `10/00`, `11/00`, `13/00` -> internal 9/10/12;
+  chorus `41/42/43` LSB `03..08` plus `43/07` -> internal 12..20; variation
+  `41/08` -> f0:20, `42/08` -> f0:21, `43/08` -> f0:22, `43/01` -> f0:9,
+  `48/08` -> f1:2, `40/00`/unknown nonzero -> THRU f0:1. All 42 active
+  page-39 variation mappings now wire driver kernels.
+- `native/sxg_effect_driver.cpp`: replaced all 14 stub builders; fixed the
+  family-0 index `0x13` clamp table (`0x49770`), `b_1cf3d` mode-0 EQ
+  fallthrough, `b_1c8bd` phaser1 stages, and `f1ebda` sign/comparison.
+  Differential check vs the Unicorn original: 43 type/parameter cases, 0
+  coefficient mismatches outside startup-smoothing baseline IDs.
+- Added `tests/effect_test.cpp` (`sxg_effect_tests`, 288 assertions / 5
+  cases): mapping coverage, driver parameter clamps/defaults, enable/disable
+  wiring.
+- Re-ran 30 s parity on F-Zero and all 29 Yaponskaya XG MIDIs with the final
+  build (44.1 kHz, block 512, poly 512; raw metrics in
+  `.work/final_parity/metrics.json`):
+
+| Comparison | RMS ratio median / mean | Envelope corr median / mean | Spectral corr median / mean |
+|---|---:|---:|---:|
+| native / VST | 0.928 / 0.952 | 0.946 / 0.920 | 0.992 / 0.980 |
+| native / original | 0.988 / 0.997 | 0.953 / 0.940 | 0.984 / 0.938 |
+| original / VST | 0.955 / 0.954 | 0.962 / 0.948 | 0.995 / 0.951 |
+
+- F-Zero: native/VST `0.939 / 0.946 / 0.996`, native/original
+  `0.968 / 0.962 / 0.995` (matches the prior FLANGER2 + AMP SIM result; no
+  regression from the LFO/controller pass).
+- Largest native/VST residuals remain `527.mid` RMS `1.560` (pre-existing
+  native dry-level offset ~1.47x original with variation off, amplified by
+  DISTORTION), `Arizu No Moerukami` `0.664`, `Robo No Koi` `0.798`; the remaining files
+  track VST/original closely. Documented model gaps:
+  startup coefficient smoothing ramp, `sub_28320`/`sub_211F9` secondary
+  coefficient bookkeeping, and GS macro reverb/chorus character approximation.
+
 ## Effect driver port (native)
 
 `native/sxg_effect_driver.{hpp,cpp}` and `native/sxg_effect_sync.{hpp,cpp}` now

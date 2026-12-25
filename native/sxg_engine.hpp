@@ -114,6 +114,8 @@ public:
     void reset_voices();
     void set_metadata(const Metadata* metadata) { metadata_ = metadata; }
     void set_sample_rate(int rate_hz);
+    static constexpr int kMinPolyphony = 32;
+    static constexpr int kMaxPolyphony = 512;
     void set_polyphony(int voices);
     int polyphony() const { return polyphony_; }
     void set_xg_channel10_melodic_bank_select(bool allow) {
@@ -233,6 +235,10 @@ private:
     std::array<std::array<DrumSetupOverride, 128>, 2> gs_drum_setup_{};
     std::array<int16_t, 512> voice_note_{};
     std::array<int8_t, 512> voice_channel_{};
+    // Set for one-shot percussion after Note Off: the sample may keep
+    // sounding, but its voice slot is the first reusable candidate when the
+    // pool is exhausted. Released and finished voices are detected as well.
+    std::array<uint8_t, 512> voice_low_priority_{};
     std::array<uint8_t, 512> voice_release_base_{};
     std::array<int8_t, 512> voice_sound106_{};
     std::array<uint8_t, 512> voice_drum_{};
@@ -251,6 +257,7 @@ private:
     std::array<uint8_t, 512> voice_sostenuto_captured_{};
     std::array<int8_t, 16> part_last_note_{};
     std::array<int8_t, 16> part_last_pressed_note_{};
+    std::array<uint8_t, 16> part_reserve_custom_{};
     std::array<uint8_t, 16> part_last_velocity_{};
     // XG Level 1 voices use at most 2 layers/voice slots per note; newer
     // XG devices can use more layers, so keep a little headroom here.
@@ -320,6 +327,8 @@ private:
     const DrumSetupOverride* drum_setup_for(int channel, int note) const;
     void clear_voice_metadata(int index);
     void deactivate_index(int index);
+    void refresh_default_part_reserves();
+    int default_part_reserve(int channel) const;
     void reset_xg_effects();
     void reset_effect_dsp();
     void apply_xg_parameter(uint32_t address, const uint8_t* data, size_t len);

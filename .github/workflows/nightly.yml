@@ -78,8 +78,8 @@ jobs:
           }
           $nativePlay = 'build-win32/native/Release/sxg_native_play.exe'
           $nativeTool = 'build-win32/native/Release/sxg_native_tool.exe'
-          $clap = 'build-win32/native/Release/syxg50_clap.clap'
-          $vst2 = 'build-win32/native/Release/syxg50_vst2.dll'
+          $clap = 'build-win32/native/Release/sxg_plugin_clap.clap'
+          $vst2 = 'build-win32/native/Release/sxg_plugin_vst2.dll'
           $vst2Probe = 'build-win32/native/Release/sxg_vst2_probe.exe'
           $originalPlay = 'build-win32/original/Release/sxg_original_play.exe'
           $vstPlay = 'build-win32/original/Release/sxg_vst_play.exe'
@@ -102,8 +102,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
           Copy-Item build-win32/native/Release/sxg_native_play.exe $stage
           Copy-Item build-win32/native/Release/sxg_native_tool.exe $stage
-          Copy-Item build-win32/native/Release/syxg50_clap.clap $stage
-          Copy-Item build-win32/native/Release/syxg50_vst2.dll $stage
+          Copy-Item build-win32/native/Release/sxg_plugin_clap.clap $stage
+          Copy-Item build-win32/native/Release/sxg_plugin_vst2.dll $stage
           Copy-Item build-win32/native/Release/sxg_vst2_probe.exe $stage
           Copy-Item build-win32/original/Release/sxg_original_play.exe $stage
           Copy-Item build-win32/original/Release/sxg_vst_play.exe $stage
@@ -179,8 +179,8 @@ jobs:
           }
           $nativePlay = 'build-win64/native/Release/sxg_native_play.exe'
           $nativeTool = 'build-win64/native/Release/sxg_native_tool.exe'
-          $clap = 'build-win64/native/Release/syxg50_clap.clap'
-          $vst2 = 'build-win64/native/Release/syxg50_vst2.dll'
+          $clap = 'build-win64/native/Release/sxg_plugin_clap.clap'
+          $vst2 = 'build-win64/native/Release/sxg_plugin_vst2.dll'
           $vst2Probe = 'build-win64/native/Release/sxg_vst2_probe.exe'
           $originalPlay = 'build-win64/original/Release/sxg_original_play.exe'
           $vstPlay = 'build-win64/original/Release/sxg_vst_play.exe'
@@ -201,8 +201,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage, dist, "$stage/worker" | Out-Null
           Copy-Item build-win64/native/Release/sxg_native_play.exe $stage
           Copy-Item build-win64/native/Release/sxg_native_tool.exe $stage
-          Copy-Item build-win64/native/Release/syxg50_clap.clap $stage
-          Copy-Item build-win64/native/Release/syxg50_vst2.dll $stage
+          Copy-Item build-win64/native/Release/sxg_plugin_clap.clap $stage
+          Copy-Item build-win64/native/Release/sxg_plugin_vst2.dll $stage
           Copy-Item build-win64/native/Release/sxg_vst2_probe.exe $stage
           Copy-Item build-win64/original/Release/sxg_original_play.exe $stage
           Copy-Item build-win64/original/Release/sxg_vst_play.exe $stage
@@ -256,7 +256,7 @@ jobs:
           set -e
           stage=stage/syxg50-linux-x86
           mkdir -p "$stage/worker" dist
-          cp build-linux-x86/native/sxg_native_play build-linux-x86/native/sxg_native_tool build-linux-x86/native/syxg50_clap.clap "$stage/"
+          cp build-linux-x86/native/sxg_native_play build-linux-x86/native/sxg_native_tool build-linux-x86/native/sxg_plugin_clap.clap "$stage/"
           cp build-linux-x86/original/sxg_original_play build-linux-x86/original/sxg_vst_play "$stage/"
           cp build-linux-x86/original/sxg_original_worker build-linux-x86/original/sxg_vst_worker "$stage/worker/"
           cp config.ini LICENSE.md "$stage/"
@@ -313,14 +313,14 @@ jobs:
           ./build-linux/native/sxg_native_tool --help >/dev/null 2>&1 || test $? -eq 2
           ./build-linux/original/sxg_original_play --help >/dev/null 2>&1
           ./build-linux/original/sxg_vst_play --help >/dev/null 2>&1 || test $? -eq 2
-          test -f build-linux/native/syxg50_clap.clap
+          test -f build-linux/native/sxg_plugin_clap.clap
 
       - name: Package Linux archive
         run: |
           set -e
           stage=stage/syxg50-linux-x64
           mkdir -p "$stage/worker" dist
-          cp build-linux/native/sxg_native_play build-linux/native/sxg_native_tool build-linux/native/syxg50_clap.clap "$stage/"
+          cp build-linux/native/sxg_native_play build-linux/native/sxg_native_tool build-linux/native/sxg_plugin_clap.clap "$stage/"
           cp build-linux/original/sxg_original_play build-linux/original/sxg_vst_play "$stage/"
           cp worker/sxg_original_worker worker/sxg_vst_worker "$stage/worker/"
           cp config.ini LICENSE.md "$stage/"
@@ -356,7 +356,7 @@ jobs:
   #         set -e
   #         ./build-macos/native/sxg_native_play --help >/dev/null 2>&1
   #         ./build-macos/native/sxg_native_tool --help >/dev/null 2>&1 || test $? -eq 2
-  #         test -d build-macos/native/syxg50_clap.clap
+  #         test -d build-macos/native/sxg_plugin_clap.clap
   #
   #     - name: Package macOS archive
   #       run: |
@@ -364,7 +364,7 @@ jobs:
   #         stage=stage/syxg50-macos-x64
   #         mkdir -p "$stage" dist
   #         cp build-macos/native/sxg_native_play build-macos/native/sxg_native_tool "$stage/"
-  #         cp -R build-macos/native/syxg50_clap.clap "$stage/"
+  #         cp -R build-macos/native/sxg_plugin_clap.clap "$stage/"
   #         cp config.ini LICENSE.md "$stage/"
   #         tar -C stage -czf dist/syxg50-macos-x64.tar.gz syxg50-macos-x64
   #

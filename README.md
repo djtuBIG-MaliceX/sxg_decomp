@@ -137,17 +137,17 @@ cmake -S . -B build
 cmake --build build --config Release
 ```
 
-The build produces `build/syxg50_clap.clap`, a CLAP synthesizer instrument with
+The build produces `build/sxg_plugin_clap.clap`, a CLAP synthesizer instrument with
 MIDI input and stereo audio output. It uses the `extern/clap` submodule for the
 CLAP headers. On Windows the build also produces
-`build/native/Release/syxg50_vst2.dll`, a VST 2.4 instrument with unique ID
+`build/native/Release/sxg_plugin_vst2.dll`, a VST 2.4 instrument with unique ID
 `GXYS` and no editor. The VST2 ABI is declared independently in
 `native/vst2/sxg_vst2_abi.h`; no Steinberg VST2 SDK is used or bundled. Supply
 the original `sxgbin41.tbl` and `sxgwave4.tbl` through `SYXG50_DATA_DIR`, the
 current directory, or an ancestor of the plugin path:
 
 ```bash
-SYXG50_DATA_DIR=/path/to/original/files savihost syxg50_clap.clap
+SYXG50_DATA_DIR=/path/to/original/files savihost sxg_plugin_clap.clap
 ```
 
 `sxg_vst2_probe.exe` loads the VST2 DLL without a DAW and checks its ABI,
@@ -185,8 +185,8 @@ sxg_native_play --offline --fast-midi --wav out.fast.wav song.mid
 
 ### Native configuration (`config.ini`)
 
-`sxg_native_play`, `sxg_native_tool native-render`, `syxg50_clap.clap`, and the
-Windows `syxg50_vst2.dll` load defaults from `config.ini`. Search order is
+`sxg_native_play`, `sxg_native_tool native-render`, `sxg_plugin_clap.clap`, and the
+Windows `sxg_plugin_vst2.dll` load defaults from `config.ini`. Search order is
 `SYXG50_CONFIG` override, the executable/plugin directory and its ancestors,
 then the current working directory. For the CLAP and VST2 plugins the
 directory containing the plugin comes before the working directory. CLI flags
@@ -196,7 +196,7 @@ The root example [`config.ini`](config.ini) carries these `[native]` keys:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `polyphony` | `512` | Default voice limit, clamped to 24..512 |
+| `polyphony` | `512` | Default voice limit, clamped to 32..512 |
 | `meta_bank` | `sxgbin41.tbl` | Default metadata table; accepts classic SXG tables or SXG-Create-NF big-layout tables such as `SXGMU1KX.TBL` (relative or absolute path) |
 | `wave_bank` | `sxgwave4.tbl` | Default wave bank; accepts encrypted `.tbl`, `rom/decrypted/*.plain.bin`, or SXG-Create-NF unsigned U8/U16 `.UPCM` data (auto-detected) |
 | `waveset` | `4MB` | Fallback bank selection (`2MB`/`4MB`) when explicit bank keys are absent |
@@ -305,9 +305,10 @@ build-win32/original/Release/sxg_vst_play.exe \
 ```
 
 The portable `Sgp2Engine` backend handles SGP2 sample/zone selection, the
-reference root-key/coarse-fine pitch model (`sample+0/+1/+2`, with drum parts
-using only the sample pitch offset), stored-region looping with byte-6
-one-shot selection, 16-bit cubic sample interpolation, the SGP2 amplitude EG
+reference pitch model (`sample+0/+1/+2` coarse/fine, parameter base-block
+coarse/fine, played key; percussion voices use the fixed key-60 path from
+`sub_100196A0`), stored-region looping with byte-6 one-shot selection, 16-bit
+cubic sample interpolation, the SGP2 amplitude EG
 state machine (parameter-tree sub-block rates/levels and the reference
 128-entry rate tables), setup level/pan curves (`sub_1000C7C0`/`sub_1000C110`
 and the pan attenuation module), per-layer stereo balances, drum-bank playback,

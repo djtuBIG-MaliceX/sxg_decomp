@@ -147,6 +147,11 @@ private:
     void b_1d1c3(uint16_t a1, uint16_t a2);
     void b_1d597();
     void b_1d0ae();
+    void b_1bc23(const uint8_t* ids, int a2);
+    void b_1bc6a(const uint8_t* ids, int a2);
+    void b_1bdaf(const uint8_t* ids);
+    int16_t b_1d08e(int a1) const;
+    void b_1e027(int16_t a1);
     void e1fd(int a1);
 
     void rebuild(int which, int param);

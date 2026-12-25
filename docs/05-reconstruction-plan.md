@@ -33,7 +33,7 @@ Suggested flags (exact spelling can be finalized before implementation):
 | CLI flag | `config.ini` key | Values | Driver meaning |
 |---|---|---|---|
 | `--rate` | `sample_rate` | `11025`, `22050`, `44100` | `fs` 0/1/2 |
-| `--poly` | `polyphony` | `24..512` (panel presets 32/48/64/96/128/256/512) | `poly` |
+| `--poly` | `polyphony` | `32..512` (panel presets 32/48/64/96/128/256/512) | `poly` |
 | `--cpu-limit` | `cpu_limit` | `40..90` percent | `cpuload` |
 | `--reverb` / `--no-reverb` | `reverb` | 0/1 | `reverb` |
 | `--chorus` / `--no-chorus` | `chorus` | 0/1 | `chorus` |
@@ -57,7 +57,7 @@ Rules:
 - Reverb/chorus/variation on the XGlite-capable/reduced branch must follow the
   driver's `sub_15BD3` behavior (see [`03-ioctl-config.md`](03-ioctl-config.md))
   rather than blindly applying flags when the engine feature mask disables them.
-- `poly` is clamped to 24..512; `cpuload` to 40..90; `fs` to 0..2.
+- `poly` is clamped to 32..512; `cpuload` to 40..90; `fs` to 0..2.
 - The engine's internal 44.1 kHz resampling and voice-limit behavior should be
   honored exactly for the reference output; a future extended mode may
   decouple output rate from the synth rate.

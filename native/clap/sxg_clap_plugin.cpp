@@ -31,7 +31,7 @@ bool load_engine(PluginState& p) {
         plugin_dir = (ec ? std::filesystem::path(g_plugin_path) : absolute)
                          .parent_path();
     }
-    return p.synth.load(plugin_dir, "syxg50_clap");
+    return p.synth.load(plugin_dir, "sxg_plugin_clap");
 }
 
 void handle_event(PluginState& p, const clap_event_header_t* ev) {

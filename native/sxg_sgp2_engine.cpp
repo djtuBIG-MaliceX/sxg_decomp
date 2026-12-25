@@ -117,9 +117,12 @@ int signed7(uint8_t value) {
                       : static_cast<int>(value) - 128;
 }
 
-int signed8_curve(uint8_t value) {
-    return value < 128 ? static_cast<int>(value)
-                       : static_cast<int>(value) - 256;
+// word_100630A0: 0..126 map to themselves, 127 maps to 128, 128..255 to
+// -128..-1.  Used by every reference key/velocity/pan level curve.
+int level_curve_value(uint8_t value) {
+    if (value < 127) return static_cast<int>(value);
+    if (value == 127) return 128;
+    return static_cast<int>(value) - 256;
 }
 
 int floor_div_pow2(int value, int shift) {
@@ -144,17 +147,6 @@ double level_to_gain(int level) {
         return static_cast<double>(mantissa) / denom;
     }
     return 0.0;
-}
-
-// Reference part volume/expression curve: controller value -> bipolar
-// attenuation table entry doubled, biased around 66, evaluated through the
-// Q12 level-to-gain lookup. CC7 is normalized to its default 100 and CC11
-// is normalized to its default 127.
-double sgp2_part_controller_gain(int value) {
-    const int atten = static_cast<int>(sgp2::kSgp2SendAttenuation[
-        static_cast<size_t>(std::clamp(value, 0, 127))]);
-    return level_to_gain((66 + 2 * atten) << 12) /
-           level_to_gain(66 << 12);
 }
 
 // Mirrors sub_10031AB0: convert a linear gain back to the Q12 attenuation
@@ -216,6 +208,38 @@ void Sgp2Engine::configure(const sgp2::Metadata& metadata,
     ready_ = wave_ != nullptr && wave_bytes_ >= 2 &&
              wave_bank_.samples.size() >= metadata_.samples.size();
     reset();
+    init_lfo_shared_source();
+}
+
+// sub_10031CF0 / sub_100323F0 manager constructor: the shared LFSR starts at
+// (x=1, y=0) and exposes value = x * 2^-35 + y / 8 (clamped to 1.0).
+void Sgp2Engine::init_lfo_shared_source() {
+    lfo_rand_x_ = 1;
+    lfo_rand_y_ = 0;
+    lfo_shared_value_ = static_cast<double>(lfo_rand_x_) *
+                            2.9103830456733704e-11 +
+                        static_cast<double>(lfo_rand_y_) * 0.125;
+}
+
+// One sub_100323F0 step (called once per voice slot in sub_10036B00).
+void Sgp2Engine::step_lfo_shared_source() {
+    const uint32_t old_x = lfo_rand_x_;
+    const uint32_t old_y = lfo_rand_y_;
+    uint32_t new_x = 0;
+    uint32_t new_y = 0;
+    if (old_x == 0 && old_y == 0) {
+        new_x = 1;
+        new_y = 0;
+    } else {
+        new_y = (old_x >> 31) | ((old_y & 3u) << 1);
+        new_x = (old_x << 1) ^ ((old_x >> 1) & 1u) ^ ((old_y >> 2) & 1u);
+    }
+    lfo_rand_x_ = new_x;
+    lfo_rand_y_ = new_y;
+    double v = static_cast<double>(new_x) * 2.9103830456733704e-11 +
+               static_cast<double>(new_y) * 0.125;
+    if (v > 1.0) v = 1.0;
+    lfo_shared_value_ = v;
 }
 
 void Sgp2Engine::set_sample_rate(int rate_hz) {
@@ -406,8 +430,47 @@ void Sgp2Engine::reset() {
     reset_all_parts();
     next_age_ = 1;
     tick_phase_ = 0;
+    reset_effect1_parameters();
     reset_reverb();
     reset_chorus();
+}
+
+void Sgp2Engine::reset_effect1_parameters() {
+    for (size_t i = 0; i < effect1_params_.size(); ++i) {
+        effect1_params_[i] = sgp2::kSgp2Effect1Defaults[i];
+    }
+    apply_effect1_parameters();
+}
+
+void Sgp2Engine::apply_effect1_parameters() {
+    // sub_1002CF20: Effect1 (reverb) type MSB/LSB -> algorithm ID.
+    const int rev_msb = effect1_params_[0];
+    const int rev_lsb = effect1_params_[1];
+    int rev_algo = 0;
+    if (rev_lsb < 10) {
+        if (rev_msb == 18) {
+            rev_algo = 0;
+        } else if (rev_msb < 16) {
+            if (rev_msb <= 4) {
+                rev_algo = sgp2::kSgp2Effect1TypeMap[10 * rev_msb + rev_lsb];
+            }
+        } else if (rev_msb < 20) {
+            rev_algo = sgp2::kSgp2Effect1TypeMapHigh[
+                10 * (rev_msb - 16) + rev_lsb];
+        }
+    }
+    reverb_algorithm_ = rev_algo;
+    reverb_enabled_ = rev_algo != 0;
+    // sub_1002CF90: Effect2 (chorus) type MSB/LSB -> algorithm ID.
+    const int cho_msb = effect1_params_[32];
+    const int cho_lsb = effect1_params_[33];
+    int cho_algo = 0;
+    if (cho_msb >= 65 && cho_msb <= 67 && cho_lsb < 10) {
+        cho_algo = sgp2::kSgp2Effect2TypeMap[
+            10 * (cho_msb - 65) + cho_lsb];
+    }
+    chorus_algorithm_ = cho_algo;
+    chorus_enabled_ = cho_algo != 0;
 }
 
 void Sgp2Engine::reset_reverb() {
@@ -443,6 +506,9 @@ void Sgp2Engine::reset_chorus() {
 
 void Sgp2Engine::process_reverb_chunk(double* dry_l, double* dry_r,
                                       const double* send_mono) {
+    if (!reverb_enabled_) {
+        return;
+    }
     // SGP2.OLD reverb type 1, SIMD renderer (vtable 0x10094CB0).
     // Send trim ramps linearly every 512 frames from 0 to p58 0x110 (-2.0).
     const int block_index = static_cast<int>(effect_sample_pos_ / 512u);
@@ -694,6 +760,9 @@ void Sgp2Engine::process_reverb_chunk(double* dry_l, double* dry_r,
 void Sgp2Engine::process_chorus_chunk(double* dry_l, double* dry_r,
                                       const double* send_l,
                                       const double* send_r) {
+    if (!chorus_enabled_) {
+        return;
+    }
     // SGP2.OLD chorus type 1, SIMD renderer (vtable 0x10094CB0).
     // The send trim starts at zero and ramps linearly every 512 frames to
     // the steady-state p58 coefficient (-206/64) in the reference effect
@@ -851,18 +920,32 @@ void Sgp2Engine::process_chorus_chunk(double* dry_l, double* dry_r,
     }
 }
 
+// sub_1001A750 / sub_10019CB0 (curve 0/255) part level curve.  The reference
+// folds CC7 volume and CC11 expression into the setup level through the
+// 257-entry attenuation table; with the shipped part config the per-key table
+// and curve offsets are zero, so the curve reduces to this attenuation value.
+int Sgp2Engine::part_level_curve(int channel) const {
+    const Part& p = parts_[static_cast<size_t>(clamp_channel(channel))];
+    auto scale = [](int value) -> int {
+        value = std::clamp(value, 0, 127);
+        return value >= 127 ? 256 : 2 * value;
+    };
+    const int combined = (scale(p.volume) * scale(p.expression)) >> 8;
+    const int idx = std::clamp(combined, 0, 255);
+    return static_cast<int>(sgp2::kSgp2PartGainAttenuation[idx]);
+}
+
 void Sgp2Engine::apply_part_gains(int channel) {
     const int ch = clamp_channel(channel);
     const Part& p = parts_[static_cast<size_t>(ch)];
-    const double volume_factor =
-        (100.0 / 127.0) * sgp2_part_controller_gain(p.volume) /
-        sgp2_part_controller_gain(100);
-    const double expression_factor =
-        sgp2_part_controller_gain(p.expression);
+    const int part_curve = part_level_curve(ch);
     for (auto& voice : voices_) {
         if (!voice.active || voice.channel != ch) {
             continue;
         }
+        const int base_level = clamp_int(
+            voice.setup_level_base + part_curve, 0, 255);
+        voice.dry_base_level = base_level;
         // CC10 shifts the setup pan position by (value - 64), saturating at
         // the outer endpoints; the pan attenuation table then replaces the
         // equal-power mix used by the old approximation.
@@ -881,10 +964,9 @@ void Sgp2Engine::apply_part_gains(int channel) {
         voice.setup_gain_l = level_to_gain(voice.dry_level_l << 12);
         voice.setup_gain_r = level_to_gain(voice.dry_level_r << 12);
 
-        // Level/velocity and pan attenuation come from the setup curve port
-        // (C290/C310/C350 and the pan module); volume/expression use the
-        // reference attenuation-domain controller gain curve.
-        voice.gain = kSgp2SetupGainScale * volume_factor * expression_factor;
+        // Setup level/pan and part curve (sub_10019CB0) already include
+        // CC7/CC11; the sole remaining scalar is the calibrated bus scale.
+        voice.gain = kSgp2SetupGainScale;
         voice.pan_l = voice.setup_gain_l;
         voice.pan_r = voice.setup_gain_r;
         // Filter setup cutoff (element+316) already includes the part CC74
@@ -1049,17 +1131,42 @@ void Sgp2Engine::update_lfo_tick(Voice& voice) {
     v5 = clamp_int(v5, 0, voice.lfo_max_fixed[1]);
     v14 = clamp_int(v14, 0, voice.lfo_max_fixed[2]);
 
-    const double w0 = wave(0);
-    const double w1 = wave(1);
-    const double w2 = wave(2);
+    double w0 = 0.0;
+    double w1 = 0.0;
+    double w2 = 0.0;
+    if (voice.lfo_wave_type == 8) {
+        // sub_100366E0: waveform 8 samples the shared LFSR value when the
+        // phase crosses a 0xC0000 quadrant boundary (or at voice init).
+        if (voice.lfo_wave8_latch) {
+            voice.lfo_wave8_sample = lfo_shared_value_;
+            voice.lfo_wave8_latch = false;
+        }
+        w0 = voice.lfo_wave8_sample * voice.lfo_slope[0] +
+             voice.lfo_bias[0];
+        w1 = voice.lfo_wave8_sample * voice.lfo_slope[1] +
+             voice.lfo_bias[1];
+        w2 = voice.lfo_wave8_sample * voice.lfo_slope[2] +
+             voice.lfo_bias[2];
+    } else {
+        w0 = wave(0);
+        w1 = wave(1);
+        w2 = wave(2);
+    }
     voice.lfo_pitch_output = static_cast<int>(v13 * w0);
     voice.lfo_amp_output = static_cast<int>(v5 * w1);
     voice.lfo_filter_sub = static_cast<int>(v14 * w2);
     voice.lfo_filter_add = voice.lfo_output3_enabled
         ? static_cast<int>(v14 * 0.5)
         : 0;
-    voice.lfo_phase =
-        (voice.lfo_phase + voice.lfo_phase_inc) & 0xFFFFFu;
+    {
+        const uint32_t old_phase = voice.lfo_phase;
+        voice.lfo_phase =
+            (voice.lfo_phase + voice.lfo_phase_inc) & 0xFFFFFu;
+        if (voice.lfo_wave_type == 8 &&
+            ((old_phase ^ voice.lfo_phase) & 0xC0000u) != 0) {
+            voice.lfo_wave8_latch = true;
+        }
+    }
 }
 
 void Sgp2Engine::update_pitch_eg_tick(Voice& voice) {
@@ -1465,22 +1572,31 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     // Exact SGP2 pitch model (sub_10014D20/sub_10014F80/sub_10034310):
     // element+268 is a cents offset combining the played key, sample root
     // key (+0 & 0x7F), sample coarse/fine bytes (+1/+2, signed 7-bit), the
-    // sample byte3 term, and (for melodic parts) key scaling. Playback ratio
-    // is 2^(cents/1200), not equal-tempered normalization to the note pitch.
+    // parameter base-block coarse/fine bytes (+26/+27), and the sample byte3
+    // term. Playback ratio is 2^(cents/1200), not equal-tempered
+    // normalization to the note pitch.
     double cents = 0.0;
     const int coarse = static_cast<int>(rec.pitch_coarse);
     const int fine = static_cast<int>(rec.pitch_fine);
     const int sample_pitch = 100 * coarse + (25 * fine) / 32;
-    // Reference probe: drum voices receive only the sample coarse/fine pitch
-    // offset in element+268 (e.g. snare D2/E2 = -352/-498 cents); the played
-    // key is not transposed against the sample root key.
-    if (drum_voice || rec.root_special) {
+    const uint32_t base_off = metadata_.param_base_block(param_index);
+    int base_pitch = 0;
+    if (!rec.root_special && base_off != 0 &&
+        base_off + 28 <= metadata_.bytes.size()) {
+        const uint8_t* base = metadata_.bytes.data() + base_off;
+        base_pitch = 100 * signed7(base[26] & 0x7Fu) +
+                     (25 * signed7(base[27] & 0x7Fu)) / 32;
+    }
+    if (rec.root_special) {
         cents = static_cast<double>(sample_pitch);
     } else {
+        // sub_100196A0 forces a percussion voice's key to 60, so
+        // sub_10014D20 computes 100 * (60 - sample_root) for drums; melodic
+        // voices use the played/transposed key directly.
+        const int pitch_key = drum_voice ? 60 : static_cast<int>(key);
         cents = 100.0 * static_cast<double>(
-                             static_cast<int>(key) -
-                             static_cast<int>(rec.root_key)) +
-                static_cast<double>(sample_pitch);
+                             pitch_key - static_cast<int>(rec.root_key)) +
+                static_cast<double>(sample_pitch + base_pitch);
     }
     // element+260/voice+316: sample byte3 contributes a small pitch term.
     cents += static_cast<double>(signed7(rec.pitch_byte3)) * 1.171875;
@@ -1501,7 +1617,6 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
         voice->pitch_eg_target[i] = 0;
         voice->pitch_eg_step[i] = 0;
     }
-    const uint32_t base_off = metadata_.param_base_block(param_index);
     if (base_off != 0 && base_off + 25 <= metadata_.bytes.size()) {
         const uint8_t* base = metadata_.bytes.data() + base_off;
         const int base_word[4] = {
@@ -1541,7 +1656,7 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                 const int mult = (base[22] & 0x0F) + 1;
                 level_scale = (lvl * mult) / 16;
             }
-            const int half = base[1];
+            const int half = level_curve_value(base[1]);
             auto to_fixed = [&](int word) -> int {
                 if (word == 0 || half == 0 || level_scale == 0) {
                     return 0;
@@ -1571,16 +1686,22 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                 to_fixed(static_cast<int16_t>(base_word[2]));
             voice->pitch_eg_target[2] =
                 to_fixed(static_cast<int16_t>(base_word[3]));
-            voice->pitch_eg_target[3] = 0;
+            // sub_10015c40: release target from base word +16 and release
+            // rate index (+7 + key/velocity scales), stored in element+290
+            // and element+280.  Standard setup (sub_10015290) never fills
+            // these fields, so port the helper's computations here.
+            const int16_t release_word = static_cast<int16_t>(
+                static_cast<uint16_t>(base[16]) |
+                (static_cast<uint16_t>(base[17]) << 8));
+            voice->pitch_eg_target[3] = to_fixed(release_word);
             voice->pitch_eg_step[0] =
                 step_for(key_scale + vel_scale + base[4]);
             voice->pitch_eg_step[1] =
                 step_for(key_scale + vel_scale + base[5]);
             voice->pitch_eg_step[2] =
                 step_for(key_scale + vel_scale + base[6]);
-            // Standard pitch EG setup leaves element+280 (release rate)
-            // at zero; release interpolation therefore holds the pitch.
-            voice->pitch_eg_step[3] = 0;
+            voice->pitch_eg_step[3] = step_for(
+                key_scale + vel_scale + static_cast<int>(base[7] & 0x7Fu));
             const int delay_units = clamp_int(
                 static_cast<int>((base[2] | (base[3] << 8)) & 0x7FF),
                 0, 1000);
@@ -1706,6 +1827,21 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
             voice->lfo_bias[0] = 0.0;
             voice->lfo_bias[1] = 0.5;
             voice->lfo_bias[2] = 0.5;
+        } else if (voice->lfo_wave_type == 8) {
+            // sub_10036660: waveform 8 (shared sampled source) uses +-0.5
+            // slopes; channel 1/2 signs are inverted relative to the raw
+            // descriptor bits and channel 2 is centered at 0.5.
+            voice->lfo_phase_off[0] = 0;
+            voice->lfo_phase_off[1] = 0;
+            voice->lfo_phase_off[2] = 0;
+            voice->lfo_slope[0] = sign[0] ? -0.5 : 0.5;
+            voice->lfo_slope[1] = sign[1] ? 0.5 : -0.5;
+            voice->lfo_slope[2] = sign[2] ? 0.5 : -0.5;
+            voice->lfo_bias[0] = 0.0;
+            voice->lfo_bias[1] = 0.5;
+            voice->lfo_bias[2] = 0.5;
+            voice->lfo_wave8_latch = true;
+            voice->lfo_wave8_sample = lfo_shared_value_;
         } else {
             voice->lfo_phase_off[0] = 0x40000u;
             voice->lfo_phase_off[1] = 0;
@@ -1774,7 +1910,7 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
         const uint8_t v_key = metadata_.curve_byte(curve_key, key);
         if (v_key != 0) {
             const int n = (static_cast<int>(setup_sub[30]) >> 4) + 1;
-            level_add += (n * signed8_curve(v_key)) / -8;
+            level_add += (n * level_curve_value(v_key)) / -8;
         }
         const uint16_t curve_vel =
             static_cast<uint16_t>(setup_sub[16] | (setup_sub[17] << 8));
@@ -1784,7 +1920,7 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
             metadata_.curve_byte(curve_vel, static_cast<uint8_t>(vel_index));
         if (v_vel != 0) {
             const int n = (static_cast<int>(setup_sub[31]) >> 4) + 1;
-            level_add += (n * signed8_curve(v_vel)) / -8;
+            level_add += (n * level_curve_value(v_vel)) / -8;
         }
     }
     const int c290 = base_level + level_add;
@@ -1792,11 +1928,11 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                static_cast<int>(group_meta.raw[6]);
     if (c310 < 0) c310 = 0;
     if (c310 > 255) c310 = 255;
-    // Default part key-scaling offset from sub_10019CB0 (key 60 -> 11).
-    const int part_curve = 11;
-    level = c310 + part_curve;
-    if (level < 0) level = 0;
-    if (level > 255) level = 255;
+    // Level before the part curve (sub_10019CB0 curve 0/255).  The reference
+    // adds the curve at part level; apply_part_gains recomputes it from the
+    // current CC7/CC11 state so volume/expression changes stay exact.
+    voice->setup_level_base = c310;
+    level = c310;
 
     int pan_position = (static_cast<int>(entry_meta.raw[5] & 0x7Fu) - 64) +
                        static_cast<int>(group_meta.raw[7] & 0x7Fu);
@@ -1805,14 +1941,15 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
             metadata_.curve_byte(param.secondary_sample_index, key);
         if (sec != 0) {
             const int n = (static_cast<int>(param_raw[10]) >> 4) + 1;
-            pan_position += floor_div_pow2(n * signed8_curve(sec), 4);
+            pan_position += floor_div_pow2(n * level_curve_value(sec), 4);
         }
     }
     if (pan_position < 1) pan_position = 1;
     if (pan_position > 127) pan_position = 127;
     // Preserve the tone/range-curve pan position; part CC10 offsets it.
     voice->base_pan_position = pan_position;
-    voice->dry_base_level = level;
+    voice->dry_base_level = clamp_int(
+        level + part_level_curve(voice->channel), 0, 255);
     // Layer 0 offset is element+532 (= 8 for the shipped setup). The actual
     // pan attenuation and part gain are filled by apply_part_gains below.
 
@@ -1843,7 +1980,7 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                 const uint8_t v = metadata_.curve_byte(key_curve, key);
                 if (v != 0) {
                     const int n = (static_cast<int>(fd[18]) >> 4) + 1;
-                    filter_mod += (75 * n * signed8_curve(v)) / 16;
+                    filter_mod += (75 * n * level_curve_value(v)) / 16;
                 }
             }
             const uint16_t vel_curve =
@@ -1853,7 +1990,7 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                     vel_curve, static_cast<uint8_t>(voice->velocity));
                 if (v != 0) {
                     const int n = (static_cast<int>(fd[18]) & 0xF) + 1;
-                    filter_mod += (75 * n * signed8_curve(v)) / 16;
+                    filter_mod += (75 * n * level_curve_value(v)) / 16;
                 }
             }
             // Part CC74 adds a linear +-4800 cutoff offset centered at 64;
@@ -1883,7 +2020,7 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                         rc, static_cast<uint8_t>(voice->velocity));
                     if (v != 0) {
                         const int n = (static_cast<int>(fd[19]) & 0xF) + 1;
-                        res += (124 * n * signed8_curve(v)) / 2048;
+                        res += (124 * n * level_curve_value(v)) / 2048;
                     }
                 }
                 res = std::clamp(res, 16, 140);
@@ -2348,11 +2485,30 @@ void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
         gs_reset = true;
     }
     if (!reset_parts) {
+        // XG parameter change: F0 43 1n 4C hh mm ll dd... F7.  Address
+        // 02 01 00..7F is the Effect1 block; apply type and parameter edits.
+        if (bytes.size() >= 9 && bytes[1] == 0x43 && bytes[3] == 0x4C) {
+            const int hh = bytes[4];
+            const int mm = bytes[5];
+            const int ll = bytes[6];
+            const size_t data_end = bytes.back() == 0xF7
+                ? bytes.size() - 1 : bytes.size();
+            if (hh == 0x02 && mm == 0x01 && ll < 0x80) {
+                for (size_t i = 7, off = static_cast<size_t>(ll);
+                     i < data_end && off < effect1_params_.size();
+                     ++i, ++off) {
+                    effect1_params_[off] = bytes[i] & 0x7Fu;
+                }
+                apply_effect1_parameters();
+            }
+        }
         return;
     }
     voices_ = {};
     reset_all_parts();
+    reset_effect1_parameters();
     reset_reverb();
+    reset_chorus();
     // SGP2 uses bank MSB 127 for GM/XG channel-10 drums, but selects the
     // GM2/GS drum bank (bank MSB 120) after GM2 and GS resets.
     if (gm2_reset || gs_reset) {
@@ -2733,7 +2889,11 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
         double reverb_in[64] = {};
         for (int f = 0; f < chunk_len; ++f) {
         if (tick_phase_ == 0) {
-            for (auto& voice : voices_) {
+            for (size_t slot = 0; slot < voices_.size(); ++slot) {
+                // sub_10036B00 advances the shared LFO source once per one
+                // of the 64 voice slots, then ticks the active slot.
+                step_lfo_shared_source();
+                auto& voice = voices_[slot];
                 if (!voice.active) {
                     continue;
                 }

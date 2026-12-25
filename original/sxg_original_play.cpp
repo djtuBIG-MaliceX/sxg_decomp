@@ -75,7 +75,7 @@ int usage() {
         << "  --meta PATH        metadata table (default: sxgbin41.tbl)\n"
         << "  --wave PATH        wave table (default: sxgwave4.tbl)\n"
         << "  --rate HZ          11025, 22050 or 44100 (default: 44100)\n"
-        << "  --poly N           polyphony, 24..512 (default: 512)\n"
+        << "  --poly N           polyphony, 32..512 (default: 512)\n"
         << "  --cpuload N        CPU limit, 40..90 (default: 90)\n"
         << "  --no-reverb / --no-chorus / --no-variation\n"
         << "  --block FRAMES     render block size, 64..4096 (default: 512)\n"
@@ -232,7 +232,7 @@ bool parse_args(int argc, char** argv, Options& opt) {
         std::cerr << "error: unsupported sample rate " << opt.rate << "\n";
         return false;
     }
-    opt.polyphony = std::max(24, std::min(512, opt.polyphony));
+    opt.polyphony = std::max(32, std::min(512, opt.polyphony));
     opt.cpu_limit = std::max(40, std::min(90, opt.cpu_limit));
     opt.block_frames = std::max(64, std::min(4096, opt.block_frames));
     return true;

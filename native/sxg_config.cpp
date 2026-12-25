@@ -257,7 +257,7 @@ bool load_native_config(const std::filesystem::path& path, NativeConfig& out,
                             "' (expected an integer)");
             }
             parsed.polyphony = static_cast<int>(
-                voices < 24 ? 24 : (voices > 512 ? 512 : voices));
+                voices < 32 ? 32 : (voices > 512 ? 512 : voices));
         } else if (key == "meta" || key == "meta_bank" ||
                    key == "metadata" || key == "metadata_bank") {
             parsed.meta_bank = value;

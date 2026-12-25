@@ -47,7 +47,8 @@ int select_steal_candidate_reserved(
     const VoiceParamEngine& engine, int limit,
     const std::array<int8_t, 512>& voice_channel,
     const std::array<int, 16>& part_counts,
-    const std::array<int, 16>& part_reserve);
+    const std::array<int, 16>& part_reserve,
+    const std::array<uint8_t, 512>* low_priority = nullptr);
 int release_voice(VoiceParamEngine& engine, int value);
 
 // Applies sub_16DE4(encoded, value). `voice_start` is invoked for the
@@ -60,5 +61,10 @@ int apply_voice_param(VoiceParamEngine& engine, uint32_t encoded, uint32_t value
 int apply_voice_param_bulk(VoiceParamEngine& engine, const uint32_t* pairs,
                            size_t count,
                            void (*voice_start)(VoiceParamEngine&, int) = nullptr);
+
+// Recomputes voice field 356 (pitch-LFO rate) and the derived LFO depth
+// fields (92/96/100) from the stored pitch word (340) and pitch-LFO depth
+// byte (344), without touching the voice's base pitch rate.
+void refresh_pitch_lfo(VoiceParamState& voice, int32_t rate_hz);
 
 }  // namespace sxg

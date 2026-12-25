@@ -80,7 +80,7 @@ int usage() {
         << "  --wave PATH        wave table (default: config.ini wave_bank or\n"
         << "                     sxgwave4.tbl)\n"
         << "  --rate HZ          11025, 22050 or 44100 (default: 44100)\n"
-        << "  --poly N           polyphony, 24..512 (default: 512)\n"
+        << "  --poly N           polyphony, 32..512 (default: 512)\n"
         << "  --block FRAMES     render block size, 64..4096 (default: 512)\n"
         << "  --tail SEC         seconds after last MIDI event (default: 2)\n"
         << "  --duration SEC     stop after SEC seconds (default: full song + tail;\n"
@@ -219,7 +219,7 @@ bool parse_args(int argc, char** argv, Options& opt) {
         std::cerr << "error: unsupported sample rate " << opt.rate << "\n";
         return false;
     }
-    opt.polyphony = std::max(24, std::min(512, opt.polyphony));
+    opt.polyphony = std::max(32, std::min(512, opt.polyphony));
     opt.block_frames = std::max(64, std::min(4096, opt.block_frames));
     return true;
 }
@@ -305,7 +305,7 @@ bool load_native_playback_config(Options& opt) {
     if (!opt.polyphony_set && opt.native_config.polyphony) {
         opt.polyphony = *opt.native_config.polyphony;
     }
-    opt.polyphony = std::max(24, std::min(512, opt.polyphony));
+    opt.polyphony = std::max(32, std::min(512, opt.polyphony));
 
     auto resolve_bank = [&](std::string& target,
                             const std::optional<std::string>& configured) {
@@ -495,7 +495,7 @@ int run_playback(const Options& opt) {
     if (engine.is_sgp2) {
         const auto sgp2_meta = sxg::sgp2::Metadata::parse(meta_bytes);
         const int poly = opt.polyphony_set
-            ? std::max(1, std::min(opt.polyphony, 64))
+            ? std::max(32, std::min(opt.polyphony, 64))
             : 32;
         engine.sgp2.configure(
             sgp2_meta, sxg::bank::WaveBank::from_sgp2(sgp2_meta, wave_bytes),

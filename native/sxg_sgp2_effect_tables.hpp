@@ -19,4 +19,42 @@ inline constexpr uint8_t kSgp2SendAttenuation[128] = {
     3, 3, 3, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 0, 0, 0,
 };
 
+// XG Effect1 block defaults (VA 0x1008FD68, 128 bytes) loaded by
+// sub_1002C9F0 on GM/XG/GS reset.  Offsets 0/1 are the Effect1 type
+// MSB/LSB, 32/33 the Effect2 (chorus) type, 64/65 the Effect3 type.
+inline constexpr uint8_t kSgp2Effect1Defaults[128] = {
+    1, 0, 18, 10, 8, 13, 49, 0, 0, 0, 0, 127, 64, 64, 0, 0,
+    0, 4, 52, 8, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    65, 0, 6, 54, 77, 106, 0, 28, 64, 46, 64, 127, 64, 64, 0, 0,
+    48, 64, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    5, 0, 26, 5, 13, 3, 39, 8, 39, 8, 0, 74, 0, 127, 0, 10,
+    0, 0, 0, 0, 0, 32, 64, 64, 0, 0, 0, 127, 64, 64, 64, 64,
+    64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 60, 28, 64, 46, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+};
+
+// byte_1008FE10: Effect1 type MSB 0..4, LSB 0..9 -> internal algorithm ID.
+inline constexpr uint8_t kSgp2Effect1TypeMap[50] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    1, 2, 1, 1, 1, 1, 16, 17, 1, 1,
+    3, 4, 5, 3, 3, 13, 14, 15, 3, 3,
+    6, 7, 6, 6, 6, 6, 6, 6, 6, 6,
+    8, 8, 8, 8, 8, 8, 8, 18, 8, 8,
+};
+
+// byte_1008FDE8: Effect1 type MSB 16..19, LSB 0..9 -> internal algorithm ID.
+inline constexpr uint8_t kSgp2Effect1TypeMapHigh[40] = {
+    9, 9, 9, 9, 9, 9, 9, 9, 9, 9,
+    10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    12, 12, 12, 12, 12, 12, 12, 12, 12, 12,
+};
+
+// byte_1008FE44: Effect2 (chorus) type MSB 0x41..0x43, LSB 0..9 -> ID.
+inline constexpr uint8_t kSgp2Effect2TypeMap[30] = {
+    1, 2, 3, 15, 16, 17, 18, 19, 12, 1,
+    4, 5, 6, 4, 4, 4, 4, 4, 13, 4,
+    7, 8, 7, 7, 7, 7, 7, 20, 14, 7,
+};
+
 }  // namespace sxg::sgp2

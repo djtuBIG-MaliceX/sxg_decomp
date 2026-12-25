@@ -1,10 +1,13 @@
 #include "sxg_sgp2.hpp"
 #include "sxg_sgp2_engine.hpp"
 #include "sxg_wave_bank.hpp"
+#include "sxg_sgp2_effect_tables.hpp"
+#include "sxg_sgp2_setup_tables.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -563,4 +566,159 @@ TEST_CASE("SGP2 capital-tone fallback follows reference rules") {
     channel10.all_sound_off();
     channel10.program_change(9, 26);
     REQUIRE(channel10.note_on(9, 59, 100));
+}
+
+TEST_CASE("SGP2 drum pitch centers at key 60 and applies parameter base tuning") {
+    // Bank 127/0 drum voice: sample root 46 (A#2), sample coarse -24
+    // semitones, fine +4; parameter base-block coarse +4 semitones. The
+    // reference pitch at key 46 is:
+    //   (-24*100 + 25*4/32) + 4*100 + 100*(60 - 46) = -597 cents.
+    auto bytes = make_metadata(true);
+    const uint32_t sec0 = 0x40;
+    const uint32_t sec1 = sec0 + 0x4000;
+    const uint32_t sec2 = sec1 + 0x5700;
+    const uint32_t voice0_off = sec2 + 2 * 4;
+    const uint32_t sec3 = voice0_off + 2 * 44;
+    const uint32_t table3 = sec3;
+    const uint32_t param_off = table3 + 4;
+    const uint32_t sec4 = param_off + 20;
+    const uint32_t sec6 = sec4 + 4 * 128 + 128;
+    const uint32_t sample = sec6;
+    bytes[sample + 0] = 46;    // root key
+    bytes[sample + 1] = 0x68;  // signed-7-bit -24 semitones
+    bytes[sample + 2] = 0x04;  // fine +4
+    bytes[sample + 6] = 0x80;  // one-shot
+    put_le32(bytes, sample + 8, 1024);   // anchor = frame 1024
+    put_le32(bytes, sample + 12, 1024);  // attack = 1024 frames
+    put_le32(bytes, sample + 16, 1024);  // body = 1024 frames
+    // Base block begins at param_off + 28; its coarse byte is +26.
+    bytes[param_off + 28 + 26] = 4;
+
+    const auto meta = sxg::sgp2::Metadata::parse(bytes);
+    std::vector<uint8_t> wave(3072 * 2, 0);
+    for (size_t f = 0; f < 3072; ++f) {
+        const double v = 10000.0 * std::sin(
+            2.0 * 3.14159265358979323846 * static_cast<double>(f) / 64.0);
+        const int16_t s = static_cast<int16_t>(v);
+        wave[f * 2] = static_cast<uint8_t>(static_cast<uint16_t>(s) & 0xFF);
+        wave[f * 2 + 1] =
+            static_cast<uint8_t>(static_cast<uint16_t>(s) >> 8);
+    }
+
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 32);
+    engine.control_change(9, 91, 0);
+    engine.control_change(9, 93, 0);
+    engine.control_change(9, 0, 127);
+    engine.control_change(9, 32, 0);
+    engine.program_change(9, 0);
+    REQUIRE(engine.note_on(9, 46, 100));
+    std::vector<int16_t> pcm(4096 * 2, 0);
+    REQUIRE(engine.render_block(4096, pcm.data()));
+
+    std::vector<double> mono(pcm.size() / 2);
+    for (size_t i = 0; i < mono.size(); ++i) {
+        mono[i] = 0.5 * (static_cast<double>(pcm[i * 2]) +
+                         static_cast<double>(pcm[i * 2 + 1]));
+    }
+    size_t onset = 0;
+    while (onset < mono.size() && std::abs(mono[onset]) < 500.0) ++onset;
+    REQUIRE(onset + 2600 < mono.size());
+    size_t first_cross = 0, last_cross = 0;
+    int crossings = 0;
+    double previous = mono[onset + 200];
+    for (size_t i = onset + 201; i < onset + 2400; ++i) {
+        const double current = mono[i];
+        if (previous < 0.0 && current >= 0.0) {
+            const double frac = -previous / (current - previous);
+            const double t = static_cast<double>(i - 1) + frac;
+            if (crossings == 0) first_cross = static_cast<size_t>(t);
+            last_cross = static_cast<size_t>(t);
+            ++crossings;
+        }
+        previous = current;
+    }
+    REQUIRE(crossings >= 8);
+    const double measured_hz =
+        static_cast<double>(crossings - 1) * 44100.0 /
+        static_cast<double>(last_cross - first_cross);
+    const double sample_hz = 44100.0 / 64.0;
+    const double expected_hz =
+        sample_hz * std::pow(2.0, -597.0 / 1200.0);
+    CHECK(std::abs(measured_hz - expected_hz) < expected_hz * 0.03);
+}
+
+TEST_CASE("SGP2 part level curve follows the reference volume/expression table") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_metadata());
+    std::vector<uint8_t> wave(64, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t v = 12000;
+        wave[f * 2] = static_cast<uint8_t>(v & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    }
+    auto render = [&](int volume, int expression) {
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave, 44100, 32);
+        engine.control_change(0, 91, 0);
+        engine.control_change(0, 93, 0);
+        engine.control_change(0, 7, volume);
+        engine.control_change(0, 11, expression);
+        REQUIRE(engine.note_on(0, 60, 100));
+        std::vector<int16_t> pcm(64 * 2, 0);
+        engine.render_block(64, pcm.data());
+        int peak = 0;
+        for (int16_t v : pcm) peak = std::max(peak, std::abs(static_cast<int>(v)));
+        return peak;
+    };
+    // The reference table folds CC7=100/CC11=127 to level 11 and
+    // CC7=127/CC11=127 to level 0; at level 32 the attenuation table is 0
+    // while at 43 it is 8 (part curve == table entry difference).
+    const int p100 = render(100, 127);
+    const int p127 = render(127, 127);
+    const int p32 = render(32, 127);
+    REQUIRE(p100 > 0);
+    REQUIRE(p127 > p100);
+    REQUIRE(p100 > p32);
+    // Exact reference curve values: attenuation table[200] = 11,
+    // table[255] = 0, table[64] = 64.
+    REQUIRE(sxg::sgp2::kSgp2PartGainAttenuation[200] == 11);
+    REQUIRE(sxg::sgp2::kSgp2PartGainAttenuation[255] == 0);
+    REQUIRE(sxg::sgp2::kSgp2PartGainAttenuation[64] == 64);
+}
+
+TEST_CASE("SGP2 XG Effect1 type edits disable and reset the effect chains") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_metadata());
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t v = 9000;
+        wave[f * 2] = static_cast<uint8_t>(v & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    }
+    auto first_sample = [&](sxg::Sgp2Engine& engine) {
+        REQUIRE(engine.note_on(0, 60, 100));
+        std::vector<int16_t> pcm(64 * 2, 0);
+        engine.render_block(64, pcm.data());
+        for (int16_t v : pcm) {
+            if (v != 0) return static_cast<int>(v);
+        }
+        return 0;
+    };
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 32);
+    engine.control_change(0, 91, 0);
+    engine.control_change(0, 93, 0);
+    const int default_first = first_sample(engine);
+    engine.all_sound_off();
+    // Effect2 (chorus) type MSB/LSB at 02 01 20/21 -> 0 disables the chain
+    // (sub_1002CF90 maps 0x41/0 -> algorithm 1 and 0/0 -> 0).
+    engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x02, 0x01, 0x20, 0x00, 0xF7});
+    engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x02, 0x01, 0x21, 0x00, 0xF7});
+    const int disabled_first = first_sample(engine);
+    engine.all_sound_off();
+    // XG System On resets Effect1 to the reference default table (type 1).
+    engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x00, 0x00, 0x7E, 0x00, 0xF7});
+    const int reset_first = first_sample(engine);
+    REQUIRE(default_first != 0);
+    REQUIRE(disabled_first == -default_first);
+    REQUIRE(reset_first == default_first);
 }

@@ -212,14 +212,14 @@ Names and defaults observed in the driver and control panel:
 | `chorus` | Receive Chorus | `1` | `1` | bool; disabled on XGlite-style branch |
 | `variation` | Receive Variation | `1` | `1` | bool; disabled on XGlite-style branch |
 | `cpuload` | Max CPU usage | `70` | `70` | percent; clamped 40..90 |
-| `poly` | Polyphony | `32` | `32` | voices; clamped 24..512 |
+| `poly` | Polyphony | `32` | `32` | voices; clamped 32..512 |
 | `taskbar` | Show taskbar icon | `1` | `1` | bool |
 | `waveset` | Wave ROM size | `0` (2 MB) | `0` (2 MB) | 0 = `sxgbin21.tbl`/`sxgwave2.tbl`; 1 = `sxgbin41.tbl`/`sxgwave4.tbl` |
 
 ### Settings shown in the supplied Control Panel screenshot
 
 - **Polyphony**: 32 selected (UI also offers 48, 64, 96, 128, 256, 512 and a
-  slider; implementation clamps to 24..512).
+  slider; implementation clamps to 32..512).
 - **Size**: 4 MB selected → `waveset=1`.
 - **Maximum CPU Usage**: 90% (`cpuload=90`; UI presets 40/50/60/70/80/90 and a
   slider clamped to 40..90).

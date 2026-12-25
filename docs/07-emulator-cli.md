@@ -200,9 +200,10 @@ sxg_native_play --offline --meta "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/s
   --wav out.sgp2.native.wav song.mid
 ```
 
-This backend covers sample/zone selection, the reference root-key and
-coarse/fine pitch model (with drum parts using only the sample pitch offset),
-stored-region looping with byte-6 one-shot selection, cubic interpolation, the
+This backend covers sample/zone selection, the reference pitch model (sample
+coarse/fine + parameter base-block coarse/fine + played key, with percussion
+voices using key 60 as in `sub_100196A0`), stored-region looping with byte-6
+one-shot selection, cubic interpolation, the
 SGP2 amplitude EG and its reference rate tables, setup level/pan curves and
 per-layer stereo attenuation, drum-bank playback, 32-voice allocation,
 sustain, pitch bend, RPN 0/0 pitch-bend range, RPN 0/1 fine tuning, RPN 0/2
@@ -455,7 +456,7 @@ Initialization (`sub_100032D0` / `sub_10002920` / `sub_10030330`):
   by reaching `CPlugin` (`AEffect-0x20`), its wrapper (`CPlugin+0xB0`), and
   the synth engine (`wrapper+8`), then calling engine vtable+0x0C and
   updating wrapper byte `+0xD` when the value fits in 8 bits. Values remain
-  configurable in 24..512.
+  configurable in 32..512.
 
 MIDI/event queue path:
 

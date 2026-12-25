@@ -176,7 +176,7 @@ int usage() {
         << "  --wav PATH         WAV target for the W toggle (default: <song>.vst.wav)\n"
         << "  --rate HZ          11025, 22050 or 44100 (default: 44100)\n"
         << "  --block FRAMES     render block size, 64..4096 (default: 512)\n"
-        << "  --poly N           voice polyphony, 24..512 (default: 128)\n"
+        << "  --poly N           voice polyphony, 32..512 (default: 128)\n"
         << "  --duration SEC     stop after SEC seconds\n"
         << "  --tail SEC         seconds after last MIDI event (default: 2)\n"
         << "  --quantize         deliver each block's events at delta 0\n"
@@ -293,7 +293,7 @@ bool parse_args(int argc, char** argv, Options& opt) {
         std::cerr << "error: unsupported sample rate\n";
         return false;
     }
-    opt.polyphony = std::max(24, std::min(512, opt.polyphony));
+    opt.polyphony = std::max(32, std::min(512, opt.polyphony));
     opt.block_frames = std::max(64, std::min(4096, opt.block_frames));
     return true;
 }

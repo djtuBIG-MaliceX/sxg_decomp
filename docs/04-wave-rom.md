@@ -467,12 +467,24 @@ the wave ROM except the trailing signature/tail. For melodic playback the
 reference engine treats the post-anchor region as a loop (the `+6` bit 6 field
 is zero on the GM piano and most shipped samples); drum-channel samples are
 one-shot. SGP2 does not normalize every sample to concert pitch with a global
-24 kHz clock. The setup pitch module computes a cents offset in element+268:
-`100 * (key - sample_root)` plus the sample record's signed-7-bit coarse/fine
-bytes (`+1`/`+2`), with sample byte3 contributing a small term. Drum parts
-were verified to receive only the sample coarse/fine offset (no note-to-root
-transposition): snare D2/E2 use -352/-498 cents and hi-hats -352 cents, which
-matches the reference spectral centroids. Playback ratio is
+24 kHz clock. The setup pitch module (`sub_10014D20`/`sub_10014F80`) computes a
+cents offset in element+268 from:
+- the sample record's signed-7-bit coarse/fine bytes (`+1`/`+2`):
+  `100*coarse + (25*fine)/32`;
+- the parameter base-block coarse/fine bytes (`+26`/`+27`, signed 7-bit) in
+  the same units;
+- `100 * (key - sample_root)` for melodic voices (`a2[1]` is the played key);
+- for percussion voices (`voice header +1`), `sub_100196A0` forces the pitch
+  key to 60, so the term is `100 * (60 - sample_root)` and is combined with
+  the sample and base-block pitch offsets. Sample root bit 7 selects the
+  special pitch branch, which uses only the sample coarse/fine offset.
+
+For example, the analog kit bank 127/0 program 25 open hi-hat (key 46, voice
+731, parameter 5150, sample 1695) has root 46, sample coarse -24 semitones,
+fine +4, and parameter base-block coarse +4. Its reference element+268 is
+`-2400 + 3 + 400 + 1400 = -597` cents; native previously used only the
+sample offset (-2397 cents) and played an octave and a half flat. The same
+formula matches reference probes for notes 36/38/40/42/46. Playback ratio is
 `2^(cents/1200)` (scaled by output rate / 44.1 kHz). Credited loops use the
 stored post-anchor region (`record+16` frames); `byte6 bit 7` selects the
 one-shot stop-at-end generator.
@@ -532,17 +544,18 @@ stereo flag exists in the sample records or mode readers: observed stereo
 spread (for example, voice 84's two layers) comes from layered zone entries
 with independent setup pan attenuation. The reference pitch computation uses
 the setup pitch module (`sub_10014D20`/`sub_10014F80`/`sub_10034310`), with
-`signed7(byte1)*100 + (signed7(byte2)*25)/32` and (for melodic parts)
-`100 * (key - root)`; playback ratio is `2^(cents/1200)`. Drum voices are
-selected by voice header byte +1 (`voice.field1`, set for bank 127/120 drum
-kits and SFX kits), not by MIDI channel: probes on channels 0/9/15 show bank
-127/120 kits play identically without key-to-root transposition and ignore
-note-off, while channel 9 bank 0 plays as a melodic voice. Drum voices were
-probed at D2/E2 and F#2/G#2/A#2: element+268 equals only the sample pitch
-offset (-352/-498/-352 cents), so the played key is not transposed against
-the sample root; this fixed the low-pitched drumkit bug. Bank select is
-pending until a program change commits the patch (bank select alone keeps the
-previous voice). Capital-tone fallback follows SGP2.OLD VST probes:
+sample `signed7(byte1)*100 + (signed7(byte2)*25)/32`, parameter base-block
+`signed7(byte26)*100 + (signed7(byte27)*25)/32`, and `100 * (key - root)`
+for melodic parts. Percussion voices (`voice.field1 != 0`) are selected by
+patch, not channel (bank 127/120 kits and SFX kits play identically on
+channels 0/9/15 and ignore note-off), and use a fixed pitch key of 60:
+`100 * (60 - root)` plus the sample and base-block offsets. For analog kit
+key 46 (`root=46`, sample coarse -24, fine +4, base coarse +4), this yields
+`-597` cents and matches the SGP2.OLD reference centroid/peak; the earlier
+"sample offset only" assumption ignored the fixed key-60 term and base-block
+tuning and was wrong for this kit. Bank select is pending until a program
+change commits the patch (bank select alone keeps the previous voice).
+Capital-tone fallback follows SGP2.OLD VST probes:
 - Drum banks 118/120/127 ignore the bank LSB and keep per-bank saved program
   slots (initial program 0). An invalid kit program falls back to the last
   valid program in that same bank: 1-based PC27 (MIDI 26) after PC26 (MIDI 25)
@@ -689,11 +702,15 @@ targets, bytes +4..+7 rate offsets, word +2 delay, key/velocity curve bytes
 +23/+24, section-5 level scale) and runtime state machine
 (`sub_10034310..10034560`, `sub_100349b0`, `sub_10034b00..10034d30`) are
   ported, including immediate transition when delay is zero and gate-gated
-  segment transitions. Still missing: the pitch EG helper at `sub_10015c40`
-  (release rate/target fields element+280/+290), LFO waveform type 8
-  (params 6031/6044, voices 744/753 at bank 120/118 program 56 key 78; the
-  reference uses the shared sampled LFO source), and the mode/config tables
-  in `10018970` beyond the GM/XG/GM2/GS drum-bank reset difference.
+  segment transitions. The 2026-12-25 backlog pass closed the pitch EG
+  release helper (`sub_10015c40`, element+280/+290 target/rate scaling), LFO
+  waveform type 8 (shared manager LFSR `sub_100323F0` plus wave-8 slopes and
+  sample-and-hold latch), the `sub_10019CB0` part-level curve/table, reset
+  mode/config tables in `10018970`, and XG Effect1 SysEx parsing/reset with
+  driver type maps. SGP2 Effect1 algorithms other than the ported type-1
+  reverb/chorus kernels are parsed and enable/disable-gated, but their
+  distinct DSP kernels and parameter-to-coefficient mappings remain the
+  documented SGP2 effect residual.
 
 All SGP2 wave samples are mono mode3; no interleaved stereo flag exists in the
 records or readers. Stereo imaging comes from layered zone entries with

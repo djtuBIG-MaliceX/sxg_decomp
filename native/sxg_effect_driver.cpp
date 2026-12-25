@@ -986,7 +986,7 @@ void EffectDriver::set_effect3_param(int index, int value) {
 void EffectDriver::f1ebda(uint16_t a1, int16_t a2, uint16_t a3, const uint8_t* a4) {
     const int v4 = static_cast<int8_t>(t8(0x4B530u + a3));
     int v5 = 0;
-    const int v6 = (v4 < 0x38) ? 0 : (v4 - 56);
+    const int v6 = (static_cast<uint8_t>(v4) < 0x38) ? 0 : (v4 - 56);
     if (a2 < 0) {
         if (a1 != 0) {
             const int v7 = t8(0x4B4D8u + a1);
@@ -1737,34 +1737,32 @@ void EffectDriver::b_1c8bd(int a1) {
         return;
     }
     if (m == 10) {
-        // Setup based on word_CBB62 high byte (stage diffusion), then apply.
-        const int hi = r16(0xCBB62);
-        (void)hi;
-        // The original branches on HIWORD(dword_CBB62) which is word_CBB64.
+        // The original branches on HIWORD(dword_CBB62) == word_CBB64.
         const int stage = r16(0xCBB64);
         if (stage <= 6) {
             const int16_t v4 = ti16(0x4B910u + 2u * v1);
-            w16(0xCBA06, 512); w16(0xCBA0C, 512); w16(0xCBA08, 0);
-            w16(0xCBA0A, 0); w16(0xCBA10, 0);
-            w16(0xCBA58, static_cast<uint16_t>(v4)); w16(0xCBA5A, 0);
-        } else if (stage == 7) {
-            w16(0xCBA08, 512); w16(0xCBA0A, 0);
-            w16(0xCBA0C, 0); w16(0xCBA10, 0);
-            w16(0xCBA58, 0);
-            const int16_t v5 = ti16(0x4B910u + 2u * v1);
-            w16(0xCBA5A, static_cast<uint16_t>(v5));
-            w16(0xCBA06, 0);
-        } else if (stage == 8) {
-            w16(0xCBA08, 0); w16(0xCBA0A, 512);
-            w16(0xCBA0C, 0); w16(0xCBA10, 0);
-            w16(0xCBA58, 0);
-            const int16_t v5 = ti16(0x4B910u + 2u * v1);
-            w16(0xCBA5A, static_cast<uint16_t>(v5));
+            w16(0xCBA06, 512);
+            w16(0xCBA0C, 512);
+            w16(0xCBA08, 0);
+            w16(0xCBA0A, 0);
+            w16(0xCBA10, 0);
+            w16(0xCBA58, static_cast<uint16_t>(v4));
+            w16(0xCBA5A, 0);
+        } else if (stage == 7 || stage == 8) {
+            w16(0xCBA08, stage == 7 ? 512 : 0);
+            w16(0xCBA0A, stage == 7 ? 0 : 512);
+            const int16_t v3 = ti16(0x4B910u + 2u * v1);
+            w16(0xCBA0C, 512);
+            w16(0xCBA10, 0);
+            w16(0xCBA58, static_cast<uint16_t>(v3));
+            w16(0xCBA5A, 0);
             w16(0xCBA06, 0);
         } else {
-            w16(0xCBA08, 0); w16(0xCBA0A, 512);
-            w16(0xCBA0C, 0); w16(0xCBA10, 0);
+            w16(0xCBA08, stage == 9 ? 512 : 0);
+            w16(0xCBA0A, stage == 9 ? 0 : 512);
             const int16_t v5 = ti16(0x4B910u + 2u * v1);
+            w16(0xCBA0C, 0);
+            w16(0xCBA10, 512);
             w16(0xCBA58, 0);
             w16(0xCBA5A, static_cast<uint16_t>(v5));
             w16(0xCBA06, 0);
@@ -2519,20 +2517,1050 @@ void EffectDriver::b_1a59a(int a1) {
         w8(0xCBB93, 0);
     }
 }
-void EffectDriver::b_1a801(int) {}
-void EffectDriver::b_1b394(int) {}
-void EffectDriver::b_1b9a0(int) {}
-void EffectDriver::b_1bb73(int) {}
-void EffectDriver::b_1be48(int) {}
-void EffectDriver::b_1c104(int) {}
-void EffectDriver::b_1c372(int) {}
-void EffectDriver::b_1c5f7(int) {}
-void EffectDriver::b_1cc4a(int) {}
-void EffectDriver::b_1cf3d(int) {}
-void EffectDriver::b_1d288(int) {}
-void EffectDriver::b_1d689(int) {}
-void EffectDriver::b_1e07c(int) {}
-void EffectDriver::b_1d0ae() {}
+// --- shared modulation coefficient helpers ---------------------------------
+
+// sub_1BC23: write one modulation-depth coefficient (linear across -127..127).
+void EffectDriver::b_1bc23(const uint8_t* ids, int a2) {
+    const int8_t v = static_cast<int8_t>(a2);
+    int16_t w;
+    if (v == 127) {
+        w = 513;
+    } else if (v == -127) {
+        w = 511;
+    } else {
+        const int32_t num = static_cast<int32_t>(v) * 512;
+        w = static_cast<int16_t>((num / -127) & 0x3FF);
+    }
+    w16(kWordCB910 + 2u * ids[0], static_cast<uint16_t>(w));
+    f243(1, ids);
+}
+
+// sub_1BC6A: build a four-entry filter block, with a special curve for the
+// 0x4820C id group used by auto-pan/phaser paths.
+void EffectDriver::b_1bc6a(const uint8_t* ids, int a2) {
+    if (a2 == 0) {
+        w16(kWordCB910 + 2u * ids[0], 927);
+        w16(kWordCB910 + 2u * ids[1], 1023);
+        w16(kWordCB910 + 2u * ids[2], 256);
+    } else {
+        int16_t v7;
+        if (ids == tbl(0x4820C)) {
+            const int v4 = static_cast<int>(r16(0xCB9EA) >> 7) *
+                           static_cast<int>(r16(0xCB9F0) >> 7);
+            int base = static_cast<int>(r32(0xCB9FE) & 0x380u);
+            int add = 0;
+            if (v4 >= 2) {
+                if (v4 >= 4) {
+                    if (v4 >= 8) add = (v4 >= 16) ? 512 : 384;
+                    else add = 256;
+                } else {
+                    add = 128;
+                }
+            }
+            const int v5 = base + add;
+            if (v5 >= 896) {
+                v7 = 895;
+            } else {
+                v7 = static_cast<int16_t>((r32(0xCB9FE) & 0x7Fu) |
+                                          static_cast<uint32_t>(v5));
+            }
+        } else {
+            v7 = static_cast<int16_t>(r32(0xCB9FE) & 0xFFFFu);
+        }
+        w16(kWordCB910 + 2u * ids[1], static_cast<uint16_t>(v7));
+        w16(kWordCB910 + 2u * ids[0], static_cast<uint16_t>(v7));
+        const int16_t v8 = static_cast<int16_t>(v7 >> 4);
+        const int16_t v3 = v8 <= 10 ? v8 : 10;
+        w16(kWordCB910 + 2u * ids[2], static_cast<uint16_t>(v3 + 245));
+    }
+    w16(kWordCB910 + 2u * ids[3], 960);
+    f243(4, ids);
+}
+
+// sub_1BDAF: shared four-entry filter block for variation builders.
+void EffectDriver::b_1bdaf(const uint8_t* ids) {
+    const uint32_t raw = r32(0xCB9FE);
+    const int16_t v1 = static_cast<int16_t>(raw & 0xFFFFu);
+    if (ids == tbl(0x4820C)) {
+        int16_t v2;
+        if (static_cast<uint16_t>((raw & 0x380u) + 128u) >= 0x380u) {
+            v2 = 895;
+        } else {
+            v2 = static_cast<int16_t>((raw & 0x7Fu) |
+                                      ((raw & 0x380u) + 128u));
+        }
+        w16(kWordCB910 + 2u * ids[0], static_cast<uint16_t>(raw & 0xFFFFu));
+        w16(kWordCB910 + 2u * ids[1], static_cast<uint16_t>(v2));
+    } else {
+        const int8_t b = static_cast<int8_t>(raw & 0xFFu);
+        w16(kWordCB910 + 2u * ids[0], static_cast<uint16_t>(
+            (raw & 0x380u) |
+            ((static_cast<int>(b) >> 1) & 0x3F)));
+        w16(kWordCB910 + 2u * ids[1], static_cast<uint16_t>(v1));
+    }
+    w16(kWordCB910 + 2u * ids[2], 256);
+    w16(kWordCB910 + 2u * ids[3], 960);
+    f243(4, ids);
+}
+
+// sub_1D08E: clamp 0..191 and map through word_4BE88.
+int16_t EffectDriver::b_1d08e(int a1) const {
+    int16_t v = static_cast<int16_t>(a1);
+    if (v >= 0) {
+        if (v > 191) v = 191;
+    } else {
+        v = 0;
+    }
+    return ti16(0x4BE88u + 4u * static_cast<uint32_t>(v));
+}
+
+// sub_1D0AE: early-reflection tap coefficient generator.
+void EffectDriver::b_1d0ae() {
+    const int idx = r8(0xCB90B);
+    uint16_t v0;
+    if (idx == 3) {
+        v0 = static_cast<uint16_t>(r16(0xCBB50) + 6);
+    } else if (idx == 4) {
+        v0 = static_cast<uint16_t>(r16(0xCBB50) + 8);
+    } else {
+        v0 = r16(0xCBB50);
+    }
+    const int v11 = static_cast<int>(
+        t8(0x48380u + static_cast<uint32_t>(r16(0xCBB52) & 0xFFu)));
+    const int v2 = static_cast<int>(
+        t8(0x48400u + static_cast<uint32_t>(r16(0xCBB64) & 0xFFu))) - 128;
+    const int16_t v3 = f1ee5c(
+        t16(0x4BC20u + 2u * static_cast<uint32_t>(r16(0xCBB56))));
+    const int v4 = 0xFFFF - static_cast<int>(r16(0xCB90E));
+    const uint16_t v10 = static_cast<uint16_t>(r16(0xCBAEA) + v3);
+    const uint8_t* id_a = tbl(0x48304);
+    const uint8_t* id_b = tbl(0x48314);
+    for (int i = 0; i < 14; ++i) {
+        const uint32_t off = 56u * static_cast<uint32_t>(v0) +
+                             4u * static_cast<uint32_t>(i);
+        const uint16_t tap = ti16(0x48410u + off);
+        const int16_t tap_off = ti16(0x48410u + off + 2u);
+        const int term = (v11 * static_cast<int>(f1eeb4(tap))) / 10;
+        int16_t v7;
+        int16_t result;
+        if (static_cast<int>(v10) + term > v4) {
+            v7 = static_cast<int16_t>(v4);
+            result = 0;
+        } else {
+            v7 = static_cast<int16_t>(static_cast<int>(v10) + term);
+            if (tap_off <= 0) {
+                result = static_cast<int16_t>(
+                    (-static_cast<int>(b_1d08e(v2 - tap_off))) & 0x3FF);
+            } else {
+                result = b_1d08e(tap_off + v2);
+            }
+        }
+        w16(kWordCBA90 + 2u * static_cast<uint32_t>(id_a[i]),
+            static_cast<uint16_t>(v7));
+        w16(kWordCB910 + 2u * static_cast<uint32_t>(id_b[i]),
+            static_cast<uint16_t>(result));
+    }
+}
+
+// sub_1E027: variation reverb/auto-wah type-9 modulation coefficient helper.
+void EffectDriver::b_1e027(int16_t a1) {
+    const int16_t v2 = ti16_at(0x4BB18 - 2 * static_cast<int>(a1));
+    const int16_t v1 = ti16(0x4BA18u + 2u * static_cast<uint32_t>(a1));
+    w16(0xCBA68, static_cast<uint16_t>(v2));
+    w16(0xCBA82, static_cast<uint16_t>(v2));
+    w16(0xCBA6C, static_cast<uint16_t>(v1));
+    w16(0xCBA86, static_cast<uint16_t>(v1));
+    f243(1, tbl(0x486AC));
+    f243(1, tbl(0x486AE));
+    f243(2, tbl(0x486B1));
+}
+
+// --- 0x1A801: chorus/celeste (family 0 idx 2..7,0x14,0x15) and delay delays
+void EffectDriver::b_1a801(int a1) {
+    const uint16_t v1 = (r16(0xCBB82) == 1) ? 127 : r16(0xCBB62);
+    int m = a1 & 0xFF;
+    if (m <= 6) {
+        if (m >= 5) {
+            const int sel = (r16(0xCBB82) != 0 || r16(0xCBB6C) != 0) ? 19 : 2;
+            f1f3c6(1, sel, r8(0xCBB5A), r8(0xCBB5C), 0, tbl(0x481D0));
+            f1f3c6(1, sel, r8(0xCBB5A), r8(0xCBB5C), 0, tbl(0x481D8));
+            return;
+        }
+        if (m == 0) {
+            f20264(r8(0xCBB50), tbl(0x481E6));
+            return;
+        }
+        if (m == 1) {
+            const uint8_t v9 = static_cast<uint8_t>(2u * r8(0xCBB52));
+            f202bf(v9, tbl(0x481F1));
+            f202bf(v9, tbl(0x481F4));
+            f202bf(v9, tbl(0x481F7));
+            f202bf(v9, tbl(0x481F9));
+            return;
+        }
+        if (m == 2) {
+            const int16_t v = f1ee48(r16(0xCBB54));
+            w16(0xCBA6E, static_cast<uint16_t>(v));
+            w16(0xCBA66, static_cast<uint16_t>(v));
+            f243(2, tbl(0x48210));
+            return;
+        }
+        if (m != 3) return;
+    } else {
+        if (m < 7) return;
+        if (m <= 8) {
+            f1f3c6(1, 3, r8(0xCBB5E), r8(0xCBB60), 0, tbl(0x481D4));
+            f1f3c6(1, 3, r8(0xCBB5E), r8(0xCBB60), 0, tbl(0x481DC));
+            return;
+        }
+        if (m != 9 && m != 14) {
+            if (m == 255) {
+                w8(0xCBB93, 1);
+                b_1a801(0);
+                b_1a801(1);
+                b_1a801(2);
+                b_1a801(3);
+                w8(0xCBB93, 0);
+            }
+            return;
+        }
+    }
+
+    if (m == 3 || m == 14) {
+        const int16_t v3 = f1ee5c(
+            t16(0x4BB20u + 2u * static_cast<uint32_t>(r16(0xCBB56))));
+        const uint16_t d04 = r16(0xCBB04);
+        w16(0xCBAE0, static_cast<uint16_t>(d04 + v3 + 1));
+        w16(0xCBAE2, static_cast<uint16_t>(d04 + v3 + 2));
+        w16(0xCBAF8, static_cast<uint16_t>(d04 + v3 + 66));
+        w16(0xCBAF6, static_cast<uint16_t>(d04 + v3 + 65));
+        int16_t v4;
+        if (r16(0xCBB6C) != 0) {
+            w16(0xCBA64, 0);
+            v4 = static_cast<int16_t>(
+                ((0xFFFFu - r16(0xCB90E)) / 2u) + 1u);
+            w16(0xCBB06, static_cast<uint16_t>(v4));
+        } else {
+            w16(0xCBA64, 512);
+            v4 = static_cast<int16_t>(d04);
+            w16(0xCBB06, 0);
+        }
+        const int16_t v5 = static_cast<int16_t>(v3 + v4);
+        w16(0xCBAEA, static_cast<uint16_t>(v5 + 1));
+        w16(0xCBAEC, static_cast<uint16_t>(v5 + 2));
+        w16(0xCBB00, static_cast<uint16_t>(v5 + 65));
+        w16(0xCBB02, static_cast<uint16_t>(v5 + 66));
+        f243(1, tbl(0x48220));
+        f27f(4, tbl(0x48215));
+        f27f(5, tbl(0x48219));
+        b_1a801(5);
+        b_1a801(7);
+        m = 9;
+    }
+
+    if (m == 9) {
+        const int16_t v7a = ti16_at(0x4BA10 - 2 * static_cast<int>(v1));
+        int16_t v7 = v7a;
+        if (r16(0xCBB6C) == 1) {
+            v7 = static_cast<int16_t>(7 * static_cast<int>(v7) / 10);
+        }
+        int16_t v82 = ti16(0x4B910u + 2u * static_cast<uint32_t>(v1));
+        w16(0xCBA80, static_cast<uint16_t>(v7));
+        w16(0xCBA74, static_cast<uint16_t>(v7));
+        if (r16(0xCBB6C) == 0 && r16(0xCBB82) == 0) {
+            v82 = static_cast<int16_t>(7 * static_cast<int>(v82) / 10);
+        }
+        const int16_t v82s = f1ef28(v82);
+        w16(0xCBA82, static_cast<uint16_t>(v82s));
+        w16(0xCBA78, static_cast<uint16_t>(v82s));
+        if (r8(0xCB90B) >= 5) {
+            const int16_t v86 = f1ef28(v82);
+            w16(0xCBA86, static_cast<uint16_t>(v86));
+            w16(0xCBA7A, static_cast<uint16_t>(v86));
+        }
+        f243(6, tbl(0x48224));
+    }
+}
+
+// --- 0x1B394: ECHO (family 0 idx 0x10) -------------------------------------
+void EffectDriver::b_1b394(int a1) {
+    const uint16_t v1 = (r16(0xCBB82) == 1) ? 127 : r16(0xCBB62);
+    const int m = a1 & 0xFF;
+    switch (m) {
+        case 0:
+            w16(0xCBAE0, static_cast<uint16_t>(
+                r16(0xCBB04) + f1ee5c(r16(0xCBB50))));
+            f27f(1, tbl(0x48215));
+            return;
+        case 1:
+            w16(0xCBA66, static_cast<uint16_t>(f1ee34(r16(0xCBB52))));
+            f243(1, tbl(0x48210));
+            return;
+        case 2:
+            w16(0xCBAEA, static_cast<uint16_t>(
+                r16(0xCBB06) + f1ee5c(r16(0xCBB54))));
+            f27f(1, tbl(0x4821a));
+            return;
+        case 3:
+            w16(0xCBA6E, static_cast<uint16_t>(f1ee34(r16(0xCBB56))));
+            f243(1, tbl(0x48211));
+            return;
+        case 4:
+            f20102(0, r8(0xCBB58), 64, tbl(0x481E0));
+            f20102(0, r8(0xCBB58), 64, tbl(0x481E4));
+            return;
+        case 5:
+            w16(0xCBAF6, static_cast<uint16_t>(
+                r16(0xCBB04) + f1ee5c(r16(0xCBB5A))));
+            f27f(1, tbl(0x48217));
+            return;
+        case 6:
+            w16(0xCBB00, static_cast<uint16_t>(
+                r16(0xCBB06) + f1ee5c(r16(0xCBB5C))));
+            f27f(1, tbl(0x4821C));
+            return;
+        case 7:
+        case 9: {
+            const int16_t v4 = ti16_at(0x4BB18 - 2 * static_cast<int>(v1));
+            const int16_t v5 = ti16(0x4BA18u + 2u * static_cast<uint32_t>(v1));
+            w16(0xCBA82, static_cast<uint16_t>(v5));
+            w16(0xCBA78, static_cast<uint16_t>(v5));
+            w16(0xCBA80, static_cast<uint16_t>(v4));
+            w16(0xCBA74, static_cast<uint16_t>(v4));
+            const float prod = static_cast<float>(static_cast<double>(v5) *
+                static_cast<double>(tf32(0x4B710u +
+                    4u * static_cast<uint32_t>(r16(0xCBB5E)))));
+            const int16_t v86 = trunc_i16(prod);
+            w16(0xCBA86, static_cast<uint16_t>(v86));
+            w16(0xCBA7A, static_cast<uint16_t>(v86));
+            f243(6, tbl(0x48224));
+            return;
+        }
+        case 0x0C:
+        case 0x0D:
+            f1f3c6(1, 2, r8(0xCBB68), r8(0xCBB6A), 0, tbl(0x481D0));
+            f1f3c6(1, 2, r8(0xCBB68), r8(0xCBB6A), 0, tbl(0x481D8));
+            return;
+        case 0x0E:
+        case 0x0F:
+            f1f3c6(1, 3, r8(0xCBB6C), r8(0xCBB6E), 0, tbl(0x481D4));
+            f1f3c6(1, 3, r8(0xCBB6C), r8(0xCBB6E), 0, tbl(0x481DC));
+            return;
+        case 0xFF:
+            w16(0xCBB06, static_cast<uint16_t>(
+                ((0xFFFFu - r16(0xCB90E)) / 2u) + 1u));
+            w8(0xCBB93, 1);
+            b_1b394(0); b_1b394(1); b_1b394(2); b_1b394(3); b_1b394(4);
+            b_1b394(5); b_1b394(6); b_1b394(7); b_1b394(12); b_1b394(14);
+            w8(0xCBB93, 0);
+            return;
+        default:
+            return;
+    }
+}
+
+// --- 0x1B9A0: family 0 idx 0x12 (unused) -----------------------------------
+void EffectDriver::b_1b9a0(int a1) {
+    const uint16_t v1 = (r16(0xCBB82) == 1) ? 127 : r16(0xCBB62);
+    const int m = a1 & 0xFF;
+    if (m <= 8) {
+        if (m >= 7) {
+            f1f3c6(1, 3, r8(0xCBB5E), r8(0xCBB60), 0, tbl(0x481D4));
+            f1f3c6(1, 3, r8(0xCBB5E), r8(0xCBB60), 0, tbl(0x481DC));
+            return;
+        }
+        if (m == 0) {
+            w16(0xCBAF6, static_cast<uint16_t>(
+                r16(0xCBB04) + f1ee5c(
+                    t16(0x4BB20u + 2u * static_cast<uint32_t>(r16(0xCBB50))))));
+            f27f(1, tbl(0x48217));
+            return;
+        }
+        if (m != 1) {
+            if (m > 4 && m <= 6) {
+                f1f3c6(1, 2, r8(0xCBB5A), r8(0xCBB5C), 0, tbl(0x481D0));
+                f1f3c6(1, 2, r8(0xCBB5A), r8(0xCBB5C), 0, tbl(0x481D8));
+            }
+            return;
+        }
+    } else if (m != 9) {
+        if (m == 255) {
+            w8(0xCBB93, 1);
+            b_1b9a0(0); b_1b9a0(1); b_1b9a0(5); b_1b9a0(7);
+            w8(0xCBB93, 0);
+        }
+        return;
+    }
+    const int16_t v4 = ti16_at(0x4BA10 - 2 * static_cast<int>(v1));
+    int16_t v5 = ti16(0x4B910u + 2u * static_cast<uint32_t>(v1));
+    w16(0xCBA7E, static_cast<uint16_t>(v4));
+    w16(0xCBA74, static_cast<uint16_t>(v4));
+    int16_t v7 = v5;
+    if (r16(0xCBB82) == 0) {
+        v7 = static_cast<int16_t>(v5 >> 1);
+        v5 = static_cast<int16_t>(v5 >> 1);
+    }
+    if (v7 == 512) {
+        v5 = 511;
+        v7 = 511;
+    }
+    int16_t v6 = static_cast<int16_t>((-static_cast<int>(v5)) & 0x3FF);
+    if (r16(0xCBB52) == 1) {
+        w16(0xCBA7A, static_cast<uint16_t>(v6));
+        v6 = v7;
+    } else {
+        w16(0xCBA7A, static_cast<uint16_t>(v7));
+    }
+    w16(0xCBA84, static_cast<uint16_t>(v6));
+    f243(1, tbl(0x48224));
+    f243(1, tbl(0x48226));
+    f243(2, tbl(0x4822C));
+}
+
+// --- 0x1BB73: 2-band EQ stereo (family 0 idx 0x13) --------------------------
+void EffectDriver::b_1bb73(int a1) {
+    const int m = a1 & 0xFF;
+    if (m <= 1) {
+        f1f3c6(1, 2, r8(0xCBB50), r8(0xCBB52), 0, tbl(0x481D0));
+        f1f3c6(1, 2, r8(0xCBB50), r8(0xCBB52), 0, tbl(0x481D8));
+    } else if (m <= 3) {
+        f1f3c6(1, 3, r8(0xCBB54), r8(0xCBB56), 0, tbl(0x481D4));
+        f1f3c6(1, 3, r8(0xCBB54), r8(0xCBB56), 0, tbl(0x481DC));
+    } else if (m == 0xFF) {
+        w8(0xCBB93, 1);
+        b_1bb73(0);
+        b_1bb73(2);
+        w8(0xCBB93, 0);
+    }
+}
+
+// --- 0x1BE48: SYMPHONIC (family 0 idx 0x0A) --------------------------------
+void EffectDriver::b_1be48(int a1) {
+    const uint16_t v1 = (r16(0xCBB82) == 1) ? 127 : r16(0xCBB62);
+    const int m = a1 & 0xFF;
+    if (m > 6) {
+        if (m >= 7) {
+            if (m <= 8) {
+                f1f3c6(1, 3, r8(0xCBB5E), r8(0xCBB60), 0, tbl(0x481D4));
+                f1f3c6(1, 3, r8(0xCBB5E), r8(0xCBB60), 0, tbl(0x481DC));
+            } else if (m == 9) {
+                const int16_t v5 = ti16_at(0x4BA10 - 2 * static_cast<int>(v1));
+                const int16_t v6 = ti16(0x4B910u + 2u * static_cast<uint32_t>(v1));
+                w16(0xCBA80, static_cast<uint16_t>(v5));
+                w16(0xCBA74, static_cast<uint16_t>(v5));
+                int16_t v9 = v6;
+                if (r16(0xCBB82) == 0) v9 = static_cast<int16_t>(v6 >> 1);
+                const int16_t v84 = f1ef28(
+                    static_cast<int16_t>((10 * static_cast<int>(v9)) / 7));
+                w16(0xCBA84, static_cast<uint16_t>(v84));
+                w16(0xCBA82, static_cast<uint16_t>(v84));
+                w16(0xCBA7A, static_cast<uint16_t>(v84));
+                w16(0xCBA78, static_cast<uint16_t>(v84));
+                f243(5, tbl(0x48224));
+                f243(1, tbl(0x4822D));
+            } else if (m == 255) {
+                w8(0xCBB93, 1);
+                b_1be48(0); b_1be48(1); b_1be48(2);
+                b_1be48(5); b_1be48(7); b_1be48(9);
+                w8(0xCBB93, 0);
+            }
+        }
+        return;
+    }
+    if (m >= 5) {
+        f1f3c6(1, 2, r8(0xCBB5A), r8(0xCBB5C), 0, tbl(0x481D0));
+        f1f3c6(1, 2, r8(0xCBB5A), r8(0xCBB5C), 0, tbl(0x481D8));
+        return;
+    }
+    if (m == 0) {
+        f20264(r8(0xCBB50), tbl(0x481E6));
+        b_1bdaf(tbl(0x48200));
+        b_1bdaf(tbl(0x48204));
+        b_1bdaf(tbl(0x48208));
+        return;
+    }
+    if (m == 1) {
+        // sub_1BE48 mode 1 reads the 32-bit word at 0xCBB52.
+        const int32_t raw = ri32(0xCBB52);
+        const uint8_t v7 = static_cast<uint8_t>((raw * 5) >> 2);
+        f202bf(v7, tbl(0x481F1));
+        f202bf(v7, tbl(0x481F4));
+        f202bf(v7, tbl(0x481F7));
+        const uint8_t v8 = static_cast<uint8_t>((raw * 3) >> 3);
+        f202bf(v8, tbl(0x481F2));
+        f202bf(v8, tbl(0x481F5));
+        f202bf(v8, tbl(0x481F8));
+        return;
+    }
+    if (m == 2) {
+        const int16_t v3 = static_cast<int16_t>(
+            r16(0xCBB04) +
+            f1ee5c(t16(0x4BB20u + 2u * static_cast<uint32_t>(r16(0xCBB54)))));
+        w16(0xCBAE0, static_cast<uint16_t>(v3 + 1));
+        w16(0xCBAE2, static_cast<uint16_t>(v3 + 2));
+        w16(0xCBAF6, static_cast<uint16_t>(v3 + 65));
+        w16(0xCBAF8, static_cast<uint16_t>(v3 + 66));
+        w16(0xCBAEA, static_cast<uint16_t>(v3 + 129));
+        w16(0xCBAEC, static_cast<uint16_t>(v3 + 130));
+        f27f(4, tbl(0x48215));
+        f27f(2, tbl(0x4821A));
+    }
+}
+
+// --- 0x1C104: ROTARY SPEAKER (family 0 idx 0x0B) ---------------------------
+void EffectDriver::b_1c104(int a1) {
+    const uint16_t v1 = (r16(0xCBB82) == 1) ? 127 : r16(0xCBB62);
+    const int m = a1 & 0xFF;
+    if (m > 8) {
+        if (m == 9) {
+            const int16_t v3 = ti16_at(0x4BA10 - 2 * static_cast<int>(v1));
+            int16_t v4 = ti16(0x4B910u + 2u * static_cast<uint32_t>(v1));
+            w16(0xCBA80, static_cast<uint16_t>(v3));
+            w16(0xCBA74, static_cast<uint16_t>(v3));
+            if (r16(0xCBB82) == 0) {
+                v4 = static_cast<int16_t>(7 * static_cast<int>(v4) / 10);
+            }
+            const int16_t v86 = f1ef28(v4);
+            w16(0xCBA86, static_cast<uint16_t>(v86));
+            w16(0xCBA7C, static_cast<uint16_t>(v86));
+            w16(0xCBA84, static_cast<uint16_t>(v86));
+            w16(0xCBA82, static_cast<uint16_t>(v86));
+            w16(0xCBA7A, static_cast<uint16_t>(v86));
+            w16(0xCBA78, static_cast<uint16_t>(v86));
+            f243(6, tbl(0x48224));
+            f243(1, tbl(0x4822B));
+            f243(1, tbl(0x4822D));
+        } else if (m == 255) {
+            w8(0xCBB93, 1);
+            b_1c104(0); b_1c104(1); b_1c104(5);
+            b_1c104(7); b_1c104(9);
+            w8(0xCBB93, 0);
+        }
+        return;
+    }
+    if (m >= 7) {
+        f1f3c6(1, 3, r8(0xCBB5E), r8(0xCBB60), 0, tbl(0x481D4));
+        f1f3c6(1, 3, r8(0xCBB5E), r8(0xCBB60), 0, tbl(0x481DC));
+        return;
+    }
+    if (m == 0) {
+        f20264(r8(0xCBB50), tbl(0x481E6));
+        b_1bdaf(tbl(0x48200));
+        b_1bdaf(tbl(0x48204));
+        b_1bdaf(tbl(0x48208));
+        b_1bdaf(tbl(0x4820C));
+        return;
+    }
+    if (m == 1) {
+        const int8_t v5 = (r16(0xCBB52) >= 0x20)
+            ? 127
+            : static_cast<int8_t>(static_cast<uint8_t>(4u * r8(0xCBB52)));
+        b_1bc23(tbl(0x481F0), v5);
+        b_1bc23(tbl(0x481F3), v5);
+        b_1bc23(tbl(0x481F6), v5);
+        const uint8_t v6 = static_cast<uint8_t>(r8(0xCBB52) >> 1);
+        f202bf(v6, tbl(0x481F1));
+        f202bf(v6, tbl(0x481F4));
+        f202bf(v6, tbl(0x481F7));
+        f202bf(v6, tbl(0x481F9));
+        return;
+    }
+    if (m > 4 && m <= 6) {
+        const int sel = (r16(0xCBB82) != 0) ? 19 : 2;
+        f1f3c6(1, sel, r8(0xCBB5A), r8(0xCBB5C), 0, tbl(0x481D0));
+        f1f3c6(1, sel, r8(0xCBB5A), r8(0xCBB5C), 0, tbl(0x481D8));
+    }
+}
+
+// --- 0x1C372: TREMOLO (family 0 idx 0x0C) ----------------------------------
+void EffectDriver::b_1c372(int a1) {
+    const int m = a1 & 0xFF;
+    if (m > 8) {
+        if (m == 13) {
+            f2028b(r8(0xCBB6A), tbl(0x481EA));
+            return;
+        }
+        if (m != 14) {
+            if (m == 255) {
+                w8(0xCBB93, 1);
+                b_1c372(0); b_1c372(1); b_1c372(2);
+                b_1c372(13); b_1c372(14);
+                w8(0xCBB93, 0);
+            }
+            return;
+        }
+        if (r16(0xCBB6C) != 0) {
+            w16(0xCBA64, 0);
+            const int16_t v82 = f1ef28(512);
+            w16(0xCBA82, static_cast<uint16_t>(v82));
+            w16(0xCBA78, static_cast<uint16_t>(v82));
+            w16(0xCBB06, 1024);
+            w32(0xCBAEA, 67240961u);
+        } else {
+            w16(0xCBA64, 512);
+            const int16_t v82 = f1ef28(r16(0xCBB82) != 0 ? 512 : 362);
+            w16(0xCBA82, static_cast<uint16_t>(v82));
+            w16(0xCBA78, static_cast<uint16_t>(v82));
+            w16(0xCBB06, 0);
+            w16(0xCBAEA, static_cast<uint16_t>(r16(0xCBB04) + 1));
+            w16(0xCBAEC, static_cast<uint16_t>(r16(0xCBB04) + 2));
+        }
+        f243(1, tbl(0x48220));
+        f243(1, tbl(0x48225));
+        f243(1, tbl(0x48228));
+        f27f(3, tbl(0x48219));
+        b_1c372(5);
+        // continue into the mode-7 filter path below.
+        f1f3c6(1, 3, r8(0xCBB5E), r8(0xCBB60), 0, tbl(0x481D4));
+        f1f3c6(1, 3, r8(0xCBB5E), r8(0xCBB60), 0, tbl(0x481DC));
+        return;
+    }
+    if (m >= 7) {
+        f1f3c6(1, 3, r8(0xCBB5E), r8(0xCBB60), 0, tbl(0x481D4));
+        f1f3c6(1, 3, r8(0xCBB5E), r8(0xCBB60), 0, tbl(0x481DC));
+        return;
+    }
+    if (m == 0) {
+        f20264(r8(0xCBB50), tbl(0x481E6));
+        b_1bc6a(tbl(0x48200), 1);
+        b_1bc6a(tbl(0x48204), 1);
+        return;
+    }
+    if (m == 1) {
+        const int8_t v3 = static_cast<int8_t>(r8(0xCBB52));
+        b_1bc23(tbl(0x481F0), v3);
+        b_1bc23(tbl(0x481F3), v3);
+        return;
+    }
+    if (m == 2) {
+        const uint8_t v2 = static_cast<uint8_t>(r8(0xCBB54) >> 2);
+        f202bf(v2, tbl(0x481F1));
+        f202bf(v2, tbl(0x481F4));
+        return;
+    }
+    if (m > 4 && m <= 6) {
+        const int sel = (r16(0xCBB82) != 0 || r16(0xCBB6C) != 0) ? 19 : 2;
+        f1f3c6(1, sel, r8(0xCBB5A), r8(0xCBB5C), 0, tbl(0x481D0));
+        f1f3c6(1, sel, r8(0xCBB5A), r8(0xCBB5C), 0, tbl(0x481D8));
+    }
+}
+
+// --- 0x1C5F7: AUTO PAN (family 0 idx 0x0D) ---------------------------------
+void EffectDriver::b_1c5f7(int a1) {
+    const int m = a1 & 0xFF;
+    if (m <= 3) {
+        if (m == 0) {
+            f20264(r8(0xCBB50), tbl(0x481E6));
+            if (r16(0xCBB56) < 5) {
+                b_1bc6a(tbl(0x48200), 1);
+                b_1bc6a(tbl(0x48204), 1);
+            }
+            return;
+        }
+        if (m == 1) {
+            int8_t v3 = static_cast<int8_t>(r8(0xCBB52));
+            if (r16(0xCBB56) >= 5) v3 = static_cast<int8_t>(-v3);
+            b_1bc23(tbl(0x481F0), v3);
+            b_1bc23(tbl(0x481F3), v3);
+            return;
+        }
+        if (m == 2) {
+            const int dir = r16(0xCBB56);
+            const uint8_t v5 = (dir == 3 || dir == 4)
+                ? static_cast<uint8_t>(r8(0xCBB54) >> 2)
+                : 0;
+            f202bf(v5, tbl(0x481F1));
+            f202bf(v5, tbl(0x481F4));
+            return;
+        }
+        // m == 3: direction-dependent filter setup followed by modes 1 and 2.
+        const int dir = r16(0xCBB56);
+        if (dir < 5) {
+            int aa = 64;
+            int v4 = 64;
+            switch (dir) {
+                case 0: v4 = 124; aa = 64; break;
+                case 1: aa = 84; v4 = 64; break;
+                case 2: v4 = 84; aa = 64; break;
+                case 3: aa = 94; v4 = 64; break;
+                case 4: v4 = 94; aa = 64; break;
+            }
+            f2028b(static_cast<uint8_t>(aa), tbl(0x481E8));
+            f2028b(static_cast<uint8_t>(v4), tbl(0x481EA));
+            b_1bc6a(tbl(0x48200), 1);
+            b_1bc6a(tbl(0x48204), 1);
+        } else {
+            f2028b(64, tbl(0x481E8));
+            f2028b(124, tbl(0x481EA));
+            w16(0xCBA06, 1023);
+            w16(0xCB9F2, 1023);
+            w16(0xCBA08, 1023);
+            w16(0xCB9F4, 1023);
+            w16(0xCBA04, 832);
+            w16(0xCB9EE, 832);
+            w16(0xCBA0A, 512);
+            w16(0xCB9F6, 512);
+            f243(4, tbl(0x48200));
+            f243(4, tbl(0x48204));
+        }
+        b_1c5f7(1);
+        b_1c5f7(2);
+        return;
+    }
+    if (m >= 5) {
+        if (m <= 6) {
+            f1f3c6(1, 2, r8(0xCBB5A), r8(0xCBB5C), 0, tbl(0x481D0));
+            f1f3c6(1, 2, r8(0xCBB5A), r8(0xCBB5C), 0, tbl(0x481D8));
+        } else if (m <= 8) {
+            f1f3c6(1, 3, r8(0xCBB5E), r8(0xCBB60), 0, tbl(0x481D4));
+            f1f3c6(1, 3, r8(0xCBB5E), r8(0xCBB60), 0, tbl(0x481DC));
+        } else if (m == 255) {
+            const int16_t v = f1ef28(r16(0xCBB82) != 0 ? 724 : 362);
+            w16(0xCBA82, static_cast<uint16_t>(v));
+            w16(0xCBA78, static_cast<uint16_t>(v));
+            w8(0xCBB93, 1);
+            b_1c5f7(0); b_1c5f7(3); b_1c5f7(5); b_1c5f7(7);
+            w8(0xCBB93, 0);
+        }
+    }
+}
+
+// --- 0x1CC4A: PHASER2 (family 1 idx 2) -------------------------------------
+void EffectDriver::b_1cc4a(int a1) {
+    const uint16_t v1 = (r16(0xCBB82) == 1) ? 127 : r16(0xCBB62);
+    const int m = a1 & 0xFF;
+    if (m > 8) {
+        switch (m) {
+            case 9: {
+                const int16_t v4 = ti16_at(0x4BA10 - 2 * static_cast<int>(v1));
+                const int16_t v3 = ti16(0x4B910u + 2u * static_cast<uint32_t>(v1));
+                w16(0xCBA5C, static_cast<uint16_t>(v4));
+                w16(0xCBA54, static_cast<uint16_t>(v4));
+                w16(0xCBA5E, static_cast<uint16_t>(v3));
+                w16(0xCBA56, static_cast<uint16_t>(v3));
+                f243(2, tbl(0x48298));
+                f243(2, tbl(0x4829C));
+                return;
+            }
+            case 10: {
+                const int mode = r16(0xCBB64);
+                if (mode <= 3) {
+                    w16(0xCBA0C, 512);
+                    w16(0xCBA06, 512);
+                    w16(0xCBA0E, 0);
+                    w16(0xCBA08, 0);
+                    w16(0xCBA10, 0);
+                    w16(0xCBA0A, 0);
+                } else {
+                    if (mode == 4) {
+                        w16(0xCBA0E, 512);
+                        w16(0xCBA08, 512);
+                        w16(0xCBA10, 0);
+                        w16(0xCBA0A, 0);
+                    } else {
+                        w16(0xCBA0E, 0);
+                        w16(0xCBA08, 0);
+                        w16(0xCBA10, 512);
+                        w16(0xCBA0A, 512);
+                    }
+                    w16(0xCBA0C, 0);
+                    w16(0xCBA06, 0);
+                }
+                f243(6, tbl(0x48290));
+                return;
+            }
+            case 12:
+                f2028b(r8(0xCBB68), tbl(0x48281));
+                return;
+            case 255:
+                w8(0xCBB93, 1);
+                b_1cc4a(0); b_1cc4a(1); b_1cc4a(3); b_1cc4a(5);
+                b_1cc4a(7); b_1cc4a(9); b_1cc4a(10); b_1cc4a(12);
+                w8(0xCBB93, 0);
+                return;
+            default:
+                return;
+        }
+    }
+    if (m >= 7) {
+        f1f3c6(1, 3, r8(0xCBB5E), r8(0xCBB60), 0, tbl(0x48274));
+        f1f3c6(1, 3, r8(0xCBB5E), r8(0xCBB60), 0, tbl(0x4827C));
+        return;
+    }
+    if (m == 0) {
+        f20264(r8(0xCBB50), tbl(0x4827F));
+        return;
+    }
+    if (m <= 2) {
+        const uint16_t w14 = static_cast<uint16_t>(
+            (static_cast<uint32_t>(r16(0xCBB54)) << 9) / 127u);
+        w16(0xCBA14, w14);
+        w16(0xCBA16, static_cast<uint16_t>(
+            static_cast<uint32_t>(r16(0xCBB52)) * (512u - w14) / 127u));
+        const uint16_t w4a = static_cast<uint16_t>(
+            480u * static_cast<uint32_t>(r16(0xCBB54)) / 127u);
+        w16(0xCBA4A, w4a);
+        w16(0xCBA4C, static_cast<uint16_t>(
+            static_cast<uint32_t>(r16(0xCBB52)) * (512u - w4a) / 127u));
+        f243(2, tbl(0x48288));
+        f243(2, tbl(0x48284));
+        return;
+    }
+    if (m == 3) {
+        const int16_t v = f1ee34(r16(0xCBB56));
+        w16(0xCBA52, static_cast<uint16_t>(v));
+        w16(0xCBA1C, static_cast<uint16_t>(v));
+        f243(2, tbl(0x4828C));
+        return;
+    }
+    if (m > 4 && m <= 6) {
+        f1f3c6(1, 2, r8(0xCBB5A), r8(0xCBB5C), 0, tbl(0x48270));
+        f1f3c6(1, 2, r8(0xCBB5A), r8(0xCBB5C), 0, tbl(0x48278));
+    }
+}
+
+// --- 0x1CF3D: 3-band EQ mono (family 2 idx 8) ------------------------------
+void EffectDriver::b_1cf3d(int a1) {
+    const int m = a1 & 0xFF;
+    if (m != 0 && m <= 3) {
+        f1f3c6(2, 10, r8(0xCBB52), r8(0xCBB54), r8(0xCBB56),
+               tbl(0x482C8));
+        return;
+    }
+    if (m == 4 || m == 6) {
+        const int16_t p4 = static_cast<int16_t>(r16(0xCBB58));
+        const int v2 = (static_cast<int>(p4) - 64) / 2;
+        f1f3c6(1, 3, r8(0xCBB5C),
+               static_cast<uint8_t>(v2 + 64), 0, tbl(0x482C0));
+        f1f3c6(1, 3, r8(0xCBB5C),
+               static_cast<uint8_t>(static_cast<int>(p4) - v2), 0, tbl(0x482C4));
+        return;
+    }
+    if (m == 0 || m == 5) {
+        const int16_t p0 = static_cast<int16_t>(r16(0xCBB50));
+        const int v3 = (static_cast<int>(p0) - 64) / 2;
+        f1f3c6(1, 2, r8(0xCBB5A),
+               static_cast<uint8_t>(v3 + 64), 0, tbl(0x482B4));
+        f1f3c6(1, 2, r8(0xCBB5A),
+               static_cast<uint8_t>(static_cast<int>(p0) - v3), 0, tbl(0x482B8));
+        return;
+    }
+    if (m == 255) {
+        w8(0xCBB93, 1);
+        b_1cf3d(0);
+        b_1cf3d(1);
+        b_1cf3d(4);
+        if (r16(0xCBB82) == 1) {
+            w16(0xCB9EC, 512);
+            w16(0xCB9EA, 512);
+        } else {
+            w16(0xCB9EC, 256);
+            w16(0xCB9EA, 256);
+        }
+        w8(0xCBB93, 0);
+    }
+}
+
+// --- 0x1D288: EARLY REF1/2, GATE REVERB, REVERSE GATE (family 2 idx 1..4) --
+void EffectDriver::b_1d288(int a1) {
+    const uint16_t v1 = (r16(0xCBB82) == 1) ? 127 : r16(0xCBB62);
+    const int m = a1 & 0xFF;
+    const uint16_t early_type = t16(
+        0x4BE48u + 12u * static_cast<uint32_t>(r8(0xCB90B)) +
+        2u * static_cast<uint32_t>(r16(0xCBB50)));
+    switch (m) {
+        case 0:
+            b_1d0ae();
+            f1f0f9(r16(0xCBB66), static_cast<int16_t>(r16(0xCBB54)),
+                   early_type, 0, tbl(0x482F0), tbl(0x482E8));
+            f243(14, tbl(0x48314));
+            f27f(14, tbl(0x48304));
+            f243(16, tbl(0x482F0));
+            f27f(8, tbl(0x482E8));
+            return;
+        case 1:
+        case 3:
+            b_1d0ae();
+            f243(14, tbl(0x48314));
+            f27f(14, tbl(0x48304));
+            return;
+        case 2: {
+            const int16_t v4 = static_cast<int16_t>(
+                t8(0x48340u + static_cast<uint32_t>(r16(0xCBB54))));
+            w16(0xCBB08, static_cast<uint16_t>(v4 + r16(0xCBB0A)));
+            w16(0xCBAF6, static_cast<uint16_t>(r16(0xCBB0C) + v4));
+            f27f(2, tbl(0x48326));
+            f1f0f9(r16(0xCBB66), static_cast<int16_t>(r16(0xCBB54)),
+                   early_type, 0, tbl(0x482F0), tbl(0x482E8));
+            f27f(1, tbl(0x482EF));
+            return;
+        }
+        case 4:
+            w16(0xCBA1C, static_cast<uint16_t>(f1ee34(r16(0xCBB58))));
+            f243(1, tbl(0x48300));
+            return;
+        case 5:
+            f1f3c6(1, 1, r8(0xCBB5A), 64, 0, tbl(0x482B4));
+            return;
+        case 6:
+            f1f3c6(1, 0, r8(0xCBB5C), 64, 0, tbl(0x482B8));
+            return;
+        case 9: {
+            const int16_t v6 = ti16_at(0x4BB18 - 2 * static_cast<int>(v1));
+            const int16_t v5 = ti16(0x4BA18u + 2u * static_cast<uint32_t>(v1));
+            w16(0xCBA72, static_cast<uint16_t>(v6));
+            w16(0xCBA6A, static_cast<uint16_t>(v6));
+            w16(0xCBA74, static_cast<uint16_t>(v5));
+            w16(0xCBA6E, static_cast<uint16_t>(v5));
+            f243(2, tbl(0x48328));
+            f243(2, tbl(0x4832C));
+            return;
+        }
+        case 10:
+            b_1d0ae();
+            f243(14, tbl(0x48314));
+            return;
+        case 11:
+            f1f0f9(r16(0xCBB66), static_cast<int16_t>(r16(0xCBB54)),
+                   early_type, 0, tbl(0x482F0), tbl(0x482E8));
+            f243(16, tbl(0x482F0));
+            return;
+        case 12: {
+            const int16_t v3 = static_cast<int16_t>(
+                t8(0x48333u + static_cast<uint32_t>(r16(0xCBB68))));
+            f1f3c6(1, 0, v3, 64, 0, tbl(0x482BC));
+            return;
+        }
+        case 255:
+            w8(0xCBB93, 1);
+            b_1d288(0); b_1d288(2); b_1d288(4); b_1d288(5);
+            b_1d288(6); b_1d288(9); b_1d288(12);
+            if (r16(0xCBB82) == 1) {
+                w16(0xCB9EC, 512);
+                w16(0xCB9EA, 512);
+            } else {
+                w16(0xCB9EC, 256);
+                w16(0xCB9EA, 256);
+            }
+            w8(0xCBB93, 0);
+            return;
+        default:
+            return;
+    }
+}
+
+// --- 0x1D689: DISTORTION / OVERDRIVE (family 2 idx 5..6) -------------------
+void EffectDriver::b_1d689(int a1) {
+    const uint16_t v1 = (r16(0xCBB82) == 1) ? 127 : r16(0xCBB62);
+    const int m = a1 & 0xFF;
+    if (m > 8) {
+        if (m == 9) {
+            const int16_t v4 = ti16_at(0x4BA10 - 2 * static_cast<int>(v1));
+            int16_t v5 = ti16(0x4B910u + 2u * static_cast<uint32_t>(v1));
+            w16(0xCBA72, static_cast<uint16_t>(v4));
+            w16(0xCBA6A, static_cast<uint16_t>(v4));
+            if (r16(0xCBB82) == 0) v5 = static_cast<int16_t>(v5 >> 1);
+            const int16_t v76 = f1ef28(v5);
+            w16(0xCBA76, static_cast<uint16_t>(v76));
+            w16(0xCBA70, static_cast<uint16_t>(v76));
+            f243(1, tbl(0x48328));
+            f243(1, tbl(0x4832A));
+            f243(1, tbl(0x4832C));
+            f243(1, tbl(0x4832E));
+        } else if (m == 10) {
+            b_1d597();
+        } else if (m == 255) {
+            w8(0xCBB93, 1);
+            if (r8(0xCB90B) == 5) {
+                f1f3c6(1, 1, 0, 70, 0, tbl(0x482B4));
+                f1f3c6(1, 0, 54, 70, 0, tbl(0x482B8));
+            } else {
+                f1f3c6(1, 1, 8, 70, 0, tbl(0x482B4));
+                f1f3c6(1, 0, 44, 70, 0, tbl(0x482B8));
+            }
+            b_1d689(0); b_1d689(1); b_1d689(3);
+            b_1d689(6); b_1d689(9); b_1d689(10);
+            w8(0xCBB93, 0);
+        }
+        return;
+    }
+    if (m >= 6) {
+        f1f3c6(2, 10, r8(0xCBB5C), r8(0xCBB5E), r8(0xCBB60),
+               tbl(0x482C8));
+        return;
+    }
+    if (m == 0) {
+        b_1d1c3(r16(0xCBB50), r16(0xCBB58));
+        return;
+    }
+    if (m <= 2) {
+        f1f3c6(1, 2, r8(0xCBB52), r8(0xCBB54), 0, tbl(0x482C4));
+        return;
+    }
+    if (m == 3) {
+        f1f3c6(1, 0, r8(0xCBB56), 67, 0, tbl(0x482C0));
+        return;
+    }
+    if (m == 4) {
+        b_1d1c3(r16(0xCBB50), r16(0xCBB58));
+    }
+}
+
+// --- 0x1E07C: KARAOKE1..3 (family 3 idx 0x0A..0x0C) ------------------------
+void EffectDriver::b_1e07c(int a1) {
+    const int m = a1 & 0xFF;
+    if (m == 0) {
+        const int16_t v = static_cast<int16_t>(
+            r16(0xCBB0C) +
+            f1ee5c(t16(0x4BD20u + 2u * static_cast<uint32_t>(r16(0xCBB50)))));
+        w16(0xCBAEE, static_cast<uint16_t>(v));
+        w16(0xCBAE6, static_cast<uint16_t>(v));
+        w16(0xCBAF8, static_cast<uint16_t>(v));
+        f27f(3, tbl(0x48665));
+        return;
+    }
+    switch (m) {
+        case 1: {
+            // sub_1E07C mode 1 uses the 32-bit word at 0xCBB52.
+            const int32_t raw = ri32(0xCBB52);
+            const int16_t w = static_cast<int16_t>(
+                ((125 * (raw - 64)) >> 5) & 0x3FF);
+            w16(0xCBA5A, static_cast<uint16_t>(w));
+            w16(0xCBA5C, static_cast<uint16_t>(w));
+            f243(2, tbl(0x48675));
+            return;
+        }
+        case 2:
+            f1f3c6(1, 1, r8(0xCBB54), 64, 0, tbl(0x48650));
+            return;
+        case 3:
+            f1f3c6(1, 0, r8(0xCBB56), 64, 0, tbl(0x48654));
+            return;
+        case 9:
+            b_1e027(static_cast<int16_t>(r16(0xCBB62)));
+            return;
+        case 10:
+            f1f0f9(r16(0xCBB64), 10, t16(0x4BE26), 0,
+                   tbl(0x48688), tbl(0x48680));
+            f243(16, tbl(0x48688));
+            return;
+        case 255:
+            w8(0xCBB93, 1);
+            b_1e07c(0); b_1e07c(1); b_1e07c(2);
+            b_1e07c(3); b_1e07c(9); b_1e07c(10);
+            if (r16(0xCBB82) == 1) {
+                w16(0xCB9EC, 362);
+                w16(0xCB9EA, 362);
+            } else {
+                w16(0xCB9EC, 181);
+                w16(0xCB9EA, 181);
+            }
+            w8(0xCBB93, 0);
+            return;
+        default:
+            return;
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Type dispatch and public API
@@ -2701,6 +3729,7 @@ bool EffectDriver::clamp_param(int which, int index, int& value) const {
                 case 0x0F: table = 0x49670u; break;
                 case 0x10: table = 0x496B0u; break;
                 case 0x11: table = 0x496F0u; break;
+                case 0x13: table = 0x49770u; break;
                 default: return false;
             }
         } else if (family == 1) {

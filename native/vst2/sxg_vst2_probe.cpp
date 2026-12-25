@@ -1,6 +1,6 @@
 // Small VST2 host used to verify the native S-YXG50 DLL ABI without a DAW.
 //
-// With no argument it loads syxg50_vst2.dll from the current directory.
+// With no argument it loads sxg_plugin_vst2.dll from the current directory.
 // Pass --audio to additionally require that a MIDI note produces sound
 // (needs the original ROM bank files).
 
@@ -42,7 +42,7 @@ bool finite_audio(const std::vector<float> &samples) {
 }  // namespace
 
 int main(int argc, char **argv) {
-    const char *path = argc > 1 ? argv[1] : "syxg50_vst2.dll";
+    const char *path = argc > 1 ? argv[1] : "sxg_plugin_vst2.dll";
     const bool require_audio = argc > 2 && std::strcmp(argv[2], "--audio") == 0;
 
     HMODULE module = LoadLibraryA(path);
