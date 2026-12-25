@@ -81,9 +81,19 @@ parity.
   voice (tail diff 0 in native and reference), bank 120/0 program 48 kit 8
   has no hat group, and notes 80/81 use group 2. `tests/sgp2_test.cpp` covers
   the metadata-driven choke behavior.
+
+### NativeEngine one-shot slot coverage (DONE)
+
+- Added `NativeEngine::active_voice_count()` exposing the existing voice-pool
+  `active_count` for test/diagnostic parity with `Sgp2Engine`.
+- Added a synthetic SXG50 drum-metadata test in `sxg_engine_alloc_tests`:
+  a one-shot drum voice (descriptor bytes 14/15 nonzero) ignores Note Off,
+  remains active with count 1, then retires and drops the count to 0 when its
+  sample reaches the end. Existing reservation/low-priority stealing tests
+  remain in place.
 - Final verification: `ctest` 4/4 passes after the final build;
-  `sxg_sgp2_tests` 448 assertions / 16 cases and `sxg_tests` 11 assertions /
-  1 case pass.
+  `sxg_engine_alloc_tests` 118 assertions / 4 cases, `sxg_sgp2_tests` 448
+  assertions / 16 cases, and `sxg_tests` 11 assertions / 1 case pass.
 
 ## 2026-12-26 SGP2 Effect1 reverb/chorus completion
 

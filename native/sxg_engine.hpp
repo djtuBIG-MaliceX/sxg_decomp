@@ -119,6 +119,7 @@ public:
     static constexpr int kMaxPolyphony = 512;
     void set_polyphony(int voices);
     int polyphony() const { return polyphony_; }
+    int active_voice_count() const { return params_.active_count; }
     void set_xg_channel10_melodic_bank_select(bool allow) {
         xg_channel10_melodic_bank_select_ = allow;
     }

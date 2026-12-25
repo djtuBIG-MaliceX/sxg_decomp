@@ -2,15 +2,62 @@
 
 #include "sxg_embedded_tables.hpp"
 #include "sxg_engine.hpp"
+#include "sxg_rom.hpp"
 #include "sxg_tables.hpp"
 #include "sxg_voice_param.hpp"
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <numeric>
 #include <vector>
 
 namespace {
+
+void put_le32(std::vector<uint8_t>& data, size_t offset, uint32_t value) {
+    data[offset] = static_cast<uint8_t>(value & 0xFF);
+    data[offset + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    data[offset + 2] = static_cast<uint8_t>((value >> 16) & 0xFF);
+    data[offset + 3] = static_cast<uint8_t>((value >> 24) & 0xFF);
+}
+
+std::vector<uint8_t> make_native_drum_metadata() {
+    std::array<uint32_t, 17> sizes{};
+    sizes[1] = 128;  // XG drum program map (bank 127)
+    sizes[4] = 256;  // kit block 0 (note -> descriptor offset)
+    sizes[5] = 30;   // drum descriptor
+    std::vector<uint8_t> data(0x64, 0);
+    std::memcpy(data.data(), "S-YXG50", 7);
+    size_t offset = 0x64;
+    std::array<size_t, 17> offsets{};
+    for (size_t i = 0; i < 17; ++i) {
+        offsets[i] = offset;
+        put_le32(data, 0x20 + i * 4, sizes[i]);
+        offset += sizes[i];
+    }
+    data.resize(offset, 0);
+    data[offsets[1] + 0] = 0;  // program 0 -> kit block 0
+    // Kit block 0 note 60 uses descriptor offset 0.
+    data[offsets[4] + 60 * 2] = 0;
+    data[offsets[4] + 60 * 2 + 1] = 0;
+    uint8_t* desc = data.data() + offsets[5];
+    desc[1] = 60;    // base key candidate
+    desc[14] = 100;  // release rate index
+    desc[15] = 1;    // nonzero delayed decay -> one-shot drum
+    desc[18] = 60;   // root key
+    desc[19] = 0;
+    desc[20] = 2;    // a_before = 2 frames
+    desc[21] = 0;
+    desc[22] = 0;
+    desc[23] = 0;    // b_after = 0 -> one-shot stop at anchor
+    desc[24] = 0;
+    desc[25] = 0;
+    desc[26] = 16;   // anchor = 16 bytes
+    desc[27] = 0;    // 16-bit sample
+    desc[28] = 0;
+    desc[29] = 0;
+    return data;
+}
 
 struct ConfiguredEngine {
     sxg::ParamTables params;
@@ -101,6 +148,30 @@ TEST_CASE("Drum Setup NRPNs keep default channel 10 separate from other channels
     engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x30, 49, 0x00, 0x1E, 0xF7});
     CHECK(engine.drum_setup(49).pitch_coarse == 30);
     CHECK(engine.drum_setup_shared(49).pitch_coarse == 60);
+}
+
+TEST_CASE("NativeEngine one-shot drum voices retire and free active slots") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto meta = sxg::Metadata::parse(make_native_drum_metadata());
+    std::vector<uint8_t> wave(64, 0x80);
+    sxg::NativeEngine engine;
+    engine.configure(params, render, wave, &meta);
+    engine.set_sample_rate(44100);
+    REQUIRE(engine.active_voice_count() == 0);
+    REQUIRE(engine.note_on(9, 60, 100, 0x7F, 0, 0));
+    CHECK(engine.active_voice_count() == 1);
+    // One-shot percussion ignores Note Off, but its slot is reusable and
+    // retires when the sample reaches its end.
+    engine.note_off(9, 60);
+    CHECK(engine.active_voice_count() == 1);
+    std::vector<int16_t> pcm(512 * 2, 0);
+    for (int block = 0; block < 4 && engine.active_voice_count() != 0; ++block) {
+        engine.render_block(512, pcm.data());
+    }
+    CHECK(engine.active_voice_count() == 0);
 }
 
 TEST_CASE("Released or one-shot-off voices are stolen before reserved active voices") {
