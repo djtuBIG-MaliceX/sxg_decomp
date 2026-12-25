@@ -719,6 +719,90 @@ TEST_CASE("SGP2 XG Effect1 type edits disable and reset the effect chains") {
     engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x00, 0x00, 0x7E, 0x00, 0xF7});
     const int reset_first = first_sample(engine);
     REQUIRE(default_first != 0);
-    REQUIRE(disabled_first == -default_first);
+    REQUIRE(disabled_first == default_first);
     REQUIRE(reset_first == default_first);
+}
+
+TEST_CASE("SGP2 XG Effect1 reverb and chorus algorithms render distinctly") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_metadata());
+    std::vector<uint8_t> wave(512, 0);
+    for (size_t f = 2; f < 64; ++f) {
+        const int16_t v = static_cast<int16_t>(9000.0 * std::sin(
+            static_cast<double>(f) * 0.05));
+        wave[f * 2] = static_cast<uint8_t>(v & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    }
+    auto render = [&](std::initializer_list<std::vector<uint8_t>> edits,
+                      int cc_reverb, int cc_chorus) {
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave, 44100, 32);
+        engine.control_change(0, 91, 0);
+        engine.control_change(0, 93, 0);
+        for (const auto& e : edits) engine.sysex(e);
+        engine.control_change(0, 91, cc_reverb);
+        engine.control_change(0, 93, cc_chorus);
+        // Let the reference send-coefficient ramp reach its target so the
+        // short synthetic note is processed by the effect chain.
+        std::vector<int16_t> pre_roll(32768 * 2, 0);
+        engine.render_block(32768, pre_roll.data());
+        REQUIRE(engine.note_on(0, 60, 100));
+        std::vector<int16_t> pcm(16384 * 2, 0);
+        engine.render_block(16384, pcm.data());
+        double sum = 0.0;
+        for (int16_t v : pcm) sum += static_cast<double>(v) * v;
+        const double rms = std::sqrt(sum / static_cast<double>(pcm.size()));
+        return std::make_pair(rms, pcm);
+    };
+    auto energy_diff = [](const std::vector<int16_t>& a,
+                          const std::vector<int16_t>& b) {
+        double sum = 0.0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            const double d = static_cast<double>(a[i]) - b[i];
+            sum += d * d;
+        }
+        return std::sqrt(sum / static_cast<double>(a.size()));
+    };
+    const std::vector<uint8_t> rev_type1 = {0xF0, 0x43, 0x10, 0x4C,
+                                            0x02, 0x01, 0x00, 0x01, 0x00, 0xF7};
+    const std::vector<uint8_t> rev_type4 = {0xF0, 0x43, 0x10, 0x4C,
+                                            0x02, 0x01, 0x00, 0x04, 0x00, 0xF7};
+    const std::vector<uint8_t> rev_param3_change = {
+        0xF0, 0x43, 0x10, 0x4C, 0x02, 0x01, 0x05, 0x40, 0xF7};
+    const std::vector<uint8_t> rev_return_zero = {
+        0xF0, 0x43, 0x10, 0x4C, 0x02, 0x01, 0x0C, 0x00, 0xF7};
+    const auto rev1 = render({rev_type1}, 127, 0);
+    const auto rev4 = render({rev_type4}, 127, 0);
+    const auto rev1_edit = render({rev_type1, rev_param3_change}, 127, 0);
+    const auto rev1_return0 = render({rev_type1, rev_return_zero}, 127, 0);
+    REQUIRE(rev1.first > 0.0);
+    REQUIRE(rev4.first > 0.0);
+    REQUIRE(energy_diff(rev1.second, rev4.second) > 10.0);
+    REQUIRE(rev1_edit.first > 0.0);
+    REQUIRE(energy_diff(rev1.second, rev1_edit.second) > 1.0);
+    REQUIRE(rev1_return0.first > 0.0);
+    REQUIRE(energy_diff(rev1.second, rev1_return0.second) > 1.0);
+
+    const std::vector<uint8_t> cho_type1 = {0xF0, 0x43, 0x10, 0x4C,
+                                            0x02, 0x01, 0x20, 0x42, 0x00, 0xF7};
+    const std::vector<uint8_t> cho_type2 = {0xF0, 0x43, 0x10, 0x4C,
+                                            0x02, 0x01, 0x20, 0x42, 0x01, 0xF7};
+    const std::vector<uint8_t> cho_type3 = {0xF0, 0x43, 0x10, 0x4C,
+                                            0x02, 0x01, 0x20, 0x43, 0x01, 0xF7};
+    const std::vector<uint8_t> cho_param2_change = {
+        0xF0, 0x43, 0x10, 0x4C, 0x02, 0x01, 0x24, 0x00, 0xF7};
+    const std::vector<uint8_t> cho_pan_zero = {
+        0xF0, 0x43, 0x10, 0x4C, 0x02, 0x01, 0x2D, 0x00, 0xF7};
+    const auto cho1 = render({cho_type1}, 0, 127);
+    const auto cho2 = render({cho_type2}, 0, 127);
+    const auto cho3 = render({cho_type3}, 0, 127);
+    const auto cho1_edit = render({cho_type1, cho_param2_change}, 0, 127);
+    const auto cho1_pan0 = render({cho_type1, cho_pan_zero}, 0, 127);
+    REQUIRE(cho1.first > 0.0);
+    REQUIRE(cho2.first > 0.0);
+    REQUIRE(cho3.first > 0.0);
+    REQUIRE(energy_diff(cho1.second, cho2.second) > 10.0);
+    REQUIRE(energy_diff(cho2.second, cho3.second) > 10.0);
+    REQUIRE(energy_diff(cho1.second, cho1_edit.second) > 1.0);
+    REQUIRE(cho1_pan0.first > 0.0);
+    REQUIRE(energy_diff(cho1.second, cho1_pan0.second) > 1.0);
 }

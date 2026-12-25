@@ -204,6 +204,7 @@ void Sgp2Engine::configure(const sgp2::Metadata& metadata,
     wave_ = wave_bank_.data();
     wave_bytes_ = wave_bank_.bytes();
     sample_rate_ = sample_rate > 0 ? sample_rate : 44100;
+    effect_ = sgp2::Sgp2Effect(sample_rate_);
     polyphony_ = std::clamp(polyphony, 1, kMaxVoices);
     ready_ = wave_ != nullptr && wave_bytes_ >= 2 &&
              wave_bank_.samples.size() >= metadata_.samples.size();
@@ -243,10 +244,12 @@ void Sgp2Engine::step_lfo_shared_source() {
 }
 
 void Sgp2Engine::set_sample_rate(int rate_hz) {
-    if (rate_hz > 0) {
+    if (rate_hz > 0 && rate_hz != sample_rate_) {
         sample_rate_ = rate_hz;
-        reset_reverb();
-        reset_chorus();
+        effect_ = sgp2::Sgp2Effect(sample_rate_);
+        reset_effect1_parameters();
+        effect_.reset_audio_state();
+        effect_sample_pos_ = 0;
     }
 }
 
@@ -431,493 +434,15 @@ void Sgp2Engine::reset() {
     next_age_ = 1;
     tick_phase_ = 0;
     reset_effect1_parameters();
-    reset_reverb();
-    reset_chorus();
+    effect_.reset_audio_state();
+    effect_sample_pos_ = 0;
 }
 
 void Sgp2Engine::reset_effect1_parameters() {
     for (size_t i = 0; i < effect1_params_.size(); ++i) {
         effect1_params_[i] = sgp2::kSgp2Effect1Defaults[i];
     }
-    apply_effect1_parameters();
-}
-
-void Sgp2Engine::apply_effect1_parameters() {
-    // sub_1002CF20: Effect1 (reverb) type MSB/LSB -> algorithm ID.
-    const int rev_msb = effect1_params_[0];
-    const int rev_lsb = effect1_params_[1];
-    int rev_algo = 0;
-    if (rev_lsb < 10) {
-        if (rev_msb == 18) {
-            rev_algo = 0;
-        } else if (rev_msb < 16) {
-            if (rev_msb <= 4) {
-                rev_algo = sgp2::kSgp2Effect1TypeMap[10 * rev_msb + rev_lsb];
-            }
-        } else if (rev_msb < 20) {
-            rev_algo = sgp2::kSgp2Effect1TypeMapHigh[
-                10 * (rev_msb - 16) + rev_lsb];
-        }
-    }
-    reverb_algorithm_ = rev_algo;
-    reverb_enabled_ = rev_algo != 0;
-    // sub_1002CF90: Effect2 (chorus) type MSB/LSB -> algorithm ID.
-    const int cho_msb = effect1_params_[32];
-    const int cho_lsb = effect1_params_[33];
-    int cho_algo = 0;
-    if (cho_msb >= 65 && cho_msb <= 67 && cho_lsb < 10) {
-        cho_algo = sgp2::kSgp2Effect2TypeMap[
-            10 * (cho_msb - 65) + cho_lsb];
-    }
-    chorus_algorithm_ = cho_algo;
-    chorus_enabled_ = cho_algo != 0;
-}
-
-void Sgp2Engine::reset_reverb() {
-    reverb_ring_.assign(131072, 0.0f);
-    reverb_pos_ = 0;
-    reverb_pf_x_ = 0.0;
-    reverb_pf_y1_ = 0.0;
-    reverb_pf_y2_ = 0.0;
-    for (double& h : reverb_hist_) {
-        h = 0.0;
-    }
-    reverb_return_gain_ = 0.0;
-    reverb_gate_latched_ = false;
-    reverb_mix_latched_ = false;
-    reverb_quiet_counter_ = 0;
-}
-
-void Sgp2Engine::reset_chorus() {
-    chorus_ring_.assign(32768, 0.0f);
-    for (int ch = 0; ch < 2; ++ch) {
-        chorus_pf_x_[ch] = 0.0;
-        chorus_pf_y1_[ch] = 0.0;
-        chorus_pf_y2_[ch] = 0.0;
-    }
-    chorus_phase_ = 0;
-    chorus_write_ = 0;
-    chorus_return_gain_ = 0.0;
-    chorus_gate_latched_ = false;
-    chorus_mix_latched_ = false;
-    chorus_quiet_counter_ = 0;
-    effect_sample_pos_ = 0;
-}
-
-void Sgp2Engine::process_reverb_chunk(double* dry_l, double* dry_r,
-                                      const double* send_mono) {
-    if (!reverb_enabled_) {
-        return;
-    }
-    // SGP2.OLD reverb type 1, SIMD renderer (vtable 0x10094CB0).
-    // Send trim ramps linearly every 512 frames from 0 to p58 0x110 (-2.0).
-    const int block_index = static_cast<int>(effect_sample_pos_ / 512u);
-    double send_coeff = 0.0;
-    if (block_index >= 26) {
-        send_coeff = -2.0;
-    } else if (block_index > 0) {
-        send_coeff = -(5.0 / 64.0) * static_cast<double>(block_index);
-    }
-    double sl[64];
-    for (int i = 0; i < 64; ++i) {
-        sl[i] = send_mono[i] * send_coeff;
-    }
-
-    constexpr double kHotThreshold = 1.0 / 8192.0;
-    auto hot = [](const double* a, const double* b, double threshold) {
-        for (int i = 0; i < 64; ++i) {
-            if (std::fabs(a[i]) >= threshold ||
-                (b != nullptr && std::fabs(b[i]) >= threshold)) {
-                return true;
-            }
-        }
-        return false;
-    };
-    if (!reverb_mix_latched_ && hot(sl, nullptr, kHotThreshold)) {
-        reverb_gate_latched_ = true;
-        reverb_quiet_counter_ = 0;
-    }
-    if (!reverb_gate_latched_) {
-        return;
-    }
-
-    // sub_10046F40 / scalar 1003A560 pre-filter on the mono send block.
-    constexpr double kPfA = 0.986328125;  // p58 0x2f0
-    constexpr double kPfB = 1.25;         // p58 0x2e0
-    constexpr double kPfC = -1.25;        // p58 0x2d0
-    constexpr double kPfD = 0.296875;     // p58 0x310
-    constexpr double kPfE = 0.40625;      // p58 0x320
-    constexpr double kPfF = 0.296875;     // p58 0x300
-    for (int i = 0; i < 64; ++i) {
-        const double x = sl[i];
-        const double v5 = kPfA * reverb_pf_y1_ + kPfB * x;
-        const double v6 = kPfC * reverb_pf_x_;
-        reverb_pf_x_ = x;
-        const double v7 = v5 + v6;
-        const double y2 =
-            v7 * kPfD + kPfE * reverb_pf_y2_ + kPfF * reverb_pf_y1_;
-        reverb_pf_y2_ = y2;
-        reverb_pf_y1_ = v7;
-        sl[i] = y2;
-    }
-
-    // SIMD renderer 10046F40 processes four time samples per vector lane
-    // and rounds every ring delay to a four-sample boundary. This is the
-    // same math expressed with portable 4-lane arrays (no intrinsics).
-    const double rate_scale =
-        static_cast<double>(sample_rate_) / 44100.0;
-    auto field_delay = [](uint32_t field) -> uint32_t {
-        switch (field) {
-            case 100: return 7387;
-            case 104: return 11744;
-            case 108: return 14605;
-            case 112: return 17080;
-            case 116: return 7744;
-            case 120: return 11303;
-            case 124: return 14722;
-            case 128: return 16920;
-            case 132: return 18991;
-            case 144: return 1255;
-            case 148: return 8314;
-            case 152: return 2232;
-            case 164: return 0;
-            case 168: return 18427;
-            case 172: return 2913;
-            case 184: return 1256;
-            case 192: return 3608;
-            case 196: return 2233;
-            case 212: return 12235;
-            case 216: return 2914;
-            case 220: return 15531;
-            case 224: return 3744;
-            case 228: return 18426;
-            case 232: return 8315;
-            case 236: return 12236;
-            case 240: return 15532;
-            case 352: return 18987;
-            default: return 0;
-        }
-    };
-    auto delay_bytes = [&](uint32_t field) -> uint32_t {
-        uint32_t d = field_delay(field);
-        if (sample_rate_ != 44100) {
-            d = static_cast<uint32_t>(std::max(
-                0, static_cast<int>(std::lround(
-                    static_cast<double>(d) * rate_scale))));
-        }
-        return 4u * (d & ~3u);
-    };
-    constexpr double kC656 = 0.658203125;
-    constexpr double kC672 = 0.341796875;
-    constexpr double kC688 = 1.6640625;
-    constexpr double kC704 = -0.6640625;
-    constexpr double kC896 = 0.69921875;
-    constexpr double kC912 = 0.30078125;
-    constexpr double kC928 = 1.703125;
-    constexpr double kC944 = -0.703125;
-    constexpr double kC1424 = 0.3359375;
-    constexpr double kC1440 = 0.3359375;
-    constexpr double kC1456 = 0.150390625;
-    constexpr double kC1472 = 0.357421875;
-    constexpr double kC1488 = 0.357421875;
-    constexpr double kC1504 = 0.142578125;
-    constexpr double kC1568 = 0.375;
-    constexpr double kC1584 = 0.375;
-    constexpr double kC1600 = 0.134765625;
-    constexpr double kC1616 = 0.388671875;
-    constexpr double kC1632 = 0.388671875;
-    constexpr double kC1648 = 0.12890625;
-    constexpr double kC432 = 0.296875;
-    constexpr double kC448 = 0.65625;
-    constexpr double kC1104 = 0.708984375;
-    constexpr double kC1120 = 0.291015625;
-    constexpr double kC1136 = 1.2109375;
-    constexpr double kC1152 = -0.5;
-    constexpr double kC512 = 0.296875;
-    constexpr double kC528 = 0.65625;
-    constexpr double kC1296 = 0.703125;
-    constexpr double kC1312 = 0.296875;
-    constexpr double kC1328 = 1.2109375;
-    constexpr double kC1344 = -0.5;
-
-    using Lane = std::array<double, 4>;
-    double out_l[64];
-    double out_r[64];
-    uint32_t pos = reverb_pos_;
-    const uint32_t mask = 0x7fffc;
-    for (int g = 0; g < 16; ++g) {
-        auto ring_addr = [&](uint32_t base) -> uint32_t {
-            return ((pos + delay_bytes(base)) & mask) >> 2;
-        };
-        auto load = [&](uint32_t base) -> Lane {
-            const uint32_t i = ring_addr(base);
-            return {static_cast<double>(reverb_ring_[i]),
-                    static_cast<double>(reverb_ring_[i + 1]),
-                    static_cast<double>(reverb_ring_[i + 2]),
-                    static_cast<double>(reverb_ring_[i + 3])};
-        };
-        auto store = [&](uint32_t base, const Lane& v) {
-            const uint32_t i = ring_addr(base);
-            for (int k = 0; k < 4; ++k) {
-                reverb_ring_[i + static_cast<uint32_t>(k)] =
-                    static_cast<float>(v[static_cast<size_t>(k)]);
-            }
-        };
-        auto mul = [](const Lane& a, double c) -> Lane {
-            return {a[0] * c, a[1] * c, a[2] * c, a[3] * c};
-        };
-        auto add = [](const Lane& a, const Lane& b) -> Lane {
-            return {a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]};
-        };
-        auto add4 = [](const Lane& a, const Lane& b, const Lane& c,
-                       const Lane& d) -> Lane {
-            return {a[0] + b[0] + c[0] + d[0],
-                    a[1] + b[1] + c[1] + d[1],
-                    a[2] + b[2] + c[2] + d[2],
-                    a[3] + b[3] + c[3] + d[3]};
-        };
-        auto prev_lane = [](const Lane& cur, double* hist) -> Lane {
-            const Lane r{*hist, cur[0], cur[1], cur[2]};
-            *hist = cur[3];
-            return r;
-        };
-
-        Lane in;
-        for (int k = 0; k < 4; ++k) {
-            in[static_cast<size_t>(k)] = sl[g * 4 + k];
-        }
-        const Lane r352 = load(352);
-        const Lane r132 = load(132);
-        const Lane v30 = add(mul(r352, kC432),
-            mul(add4(load(100), load(104), load(108), load(112)), kC448));
-        const Lane v33 = add(mul(r352, kC512),
-            mul(add4(load(116), load(120), load(124), load(128)), kC528));
-        const Lane r144 = load(144);
-        const Lane r152 = load(152);
-        const Lane r172 = load(172);
-        const Lane r192 = load(192);
-        const Lane v40 = add(mul(r132, kC704), mul(r144, kC688));
-        const Lane v41 = add(mul(v40, kC944), mul(r152, kC928));
-        const Lane out_l_vec = add(mul(v30, kC1152), mul(r172, kC1136));
-        const Lane out_r_vec = add(mul(v33, kC1344), mul(r192, kC1328));
-        const Lane r148 = load(148);
-        const Lane r212 = load(212);
-        const Lane r220 = load(220);
-        const Lane r228 = load(228);
-        const Lane p148 = prev_lane(r148, &reverb_hist_[0]);
-        const Lane p212 = prev_lane(r212, &reverb_hist_[1]);
-        const Lane p220 = prev_lane(r220, &reverb_hist_[2]);
-        const Lane p228 = prev_lane(r228, &reverb_hist_[3]);
-        store(224, add(add(mul(v41, kC1456), mul(r148, kC1440)),
-                       mul(p148, kC1424)));
-        store(232, add(add(mul(v41, kC1504), mul(r212, kC1488)),
-                       mul(p212, kC1472)));
-        store(236, add(add(mul(v41, kC1600), mul(r220, kC1584)),
-                       mul(p220, kC1568)));
-        store(240, add(add(mul(v41, kC1648), mul(r228, kC1632)),
-                       mul(p228, kC1616)));
-        store(164, add(mul(r144, kC656), mul(r132, kC672)));
-        store(184, add(mul(r152, kC896), mul(v40, kC912)));
-        store(196, add(mul(r172, kC1104), mul(v30, kC1120)));
-        store(216, add(mul(r192, kC1296), mul(v33, kC1312)));
-        store(168, in);
-        for (int k = 0; k < 4; ++k) {
-            out_l[g * 4 + k] = out_l_vec[static_cast<size_t>(k)];
-            out_r[g * 4 + k] = out_r_vec[static_cast<size_t>(k)];
-        }
-        pos = (pos - 16u) & mask;
-    }
-    reverb_pos_ = pos;
-
-    const bool output_hot = hot(out_l, out_r, kHotThreshold);
-    bool do_mix = false;
-    if (output_hot) {
-        reverb_mix_latched_ = true;
-        reverb_quiet_counter_ = 0;
-        do_mix = true;
-    } else if (reverb_quiet_counter_ >= 2048) {
-        reverb_mix_latched_ = false;
-    } else {
-        reverb_mix_latched_ = true;
-        ++reverb_quiet_counter_;
-        do_mix = true;
-    }
-
-    if (do_mix) {
-        const double old_gain = reverb_return_gain_;
-        const double next_gain = std::min(
-            1.0, 0.3649865388870239 * old_gain + 0.6350134611129761);
-        reverb_return_gain_ = next_gain;
-        const double step = (next_gain - old_gain) * 0.015625;
-        for (int i = 0; i < 64; ++i) {
-            const double gain = old_gain + step * static_cast<double>(i);
-            dry_l[i] += gain * out_l[i];
-            dry_r[i] += gain * out_r[i];
-        }
-    }
-}
-
-void Sgp2Engine::process_chorus_chunk(double* dry_l, double* dry_r,
-                                      const double* send_l,
-                                      const double* send_r) {
-    if (!chorus_enabled_) {
-        return;
-    }
-    // SGP2.OLD chorus type 1, SIMD renderer (vtable 0x10094CB0).
-    // The send trim starts at zero and ramps linearly every 512 frames to
-    // the steady-state p58 coefficient (-206/64) in the reference effect
-    // parameter smoothing path.
-    const int block_index = static_cast<int>(effect_sample_pos_ / 512u);
-    double send_coeff = 0.0;
-    if (block_index >= 42) {
-        send_coeff = -3.21875;
-    } else if (block_index > 0) {
-        send_coeff = -(5.0 / 64.0) * static_cast<double>(block_index);
-    }
-
-    // Pre-scale: dry polarity inversion and chorus send trim.
-    for (int i = 0; i < 64; ++i) {
-        dry_l[i] = -dry_l[i];
-        dry_r[i] = -dry_r[i];
-    }
-    double sl[64];
-    double sr[64];
-    for (int i = 0; i < 64; ++i) {
-        sl[i] = send_l[i] * send_coeff;
-        sr[i] = send_r[i] * send_coeff;
-    }
-
-    // Reference renderer gates on raw mix-buffer magnitude >= 1.0; one
-    // native unit corresponds to 1/8192 of a reference mix-buffer unit.
-    constexpr double kHotThreshold = 1.0 / 8192.0;
-    auto hot = [](const double* a, const double* b, double threshold) {
-        for (int i = 0; i < 64; ++i) {
-            if (std::fabs(a[i]) >= threshold ||
-                std::fabs(b[i]) >= threshold) {
-                return true;
-            }
-        }
-        return false;
-    };
-
-    if (!chorus_mix_latched_ && hot(sl, sr, kHotThreshold)) {
-        chorus_gate_latched_ = true;
-        chorus_quiet_counter_ = 0;
-    }
-    if (!chorus_gate_latched_) {
-        return;
-    }
-
-    // sub_100467B0: stereo second-order pre-filter applied in place to the
-    // chorus send blocks before the delay ring. Coefficients are p58
-    // offsets 0x490..0x4e0 for the default type-1 preset.
-    constexpr double kPfC490 = -1.3203125;
-    constexpr double kPfC4A0 = 1.4140625;
-    constexpr double kPfC4B0 = 0.931640625;
-    constexpr double kPfC4C0 = -0.546875;
-    constexpr double kPfC4D0 = 1.0;
-    constexpr double kPfC4E0 = 0.546875;
-    for (int i = 0; i < 64; ++i) {
-        double* channels[2] = {&sl[i], &sr[i]};
-        for (int ch = 0; ch < 2; ++ch) {
-            const double x = *channels[ch];
-            const double y1 =
-                x * kPfC4A0 + chorus_pf_x_[ch] * kPfC490 +
-                chorus_pf_y1_[ch] * kPfC4B0;
-            const double y2 =
-                y1 * kPfC4D0 + chorus_pf_y1_[ch] * kPfC4C0 +
-                chorus_pf_y2_[ch] * kPfC4E0;
-            chorus_pf_x_[ch] = x;
-            chorus_pf_y1_[ch] = y1;
-            chorus_pf_y2_[ch] = y2;
-            *channels[ch] = y2;
-        }
-    }
-
-    // sub_100468C0: modulated single-ring chorus. Reads use the previous
-    // ring sample with SIMD interpolation; both writes target the same
-    // ring slot for the default write offsets, so the combined L+R write
-    // overwrites the right-channel write.
-    constexpr uint32_t kPhaseInc = 0xc0;       // 0xc0 once per 4 samples
-    constexpr uint32_t kPhaseOffsetR = 0x400000;
-    constexpr uint32_t kLfoDepth = 432;        // renderer field 118/119
-    constexpr uint32_t kTapL = 32013;          // 32768 + 1 - 756
-    constexpr uint32_t kTapR = 32012;          // 32768 + 0 - 756
-    constexpr double kRingFb = 0.1484375;      // p58 0x4f0 / 0x420
-    constexpr double kRingInR = 1.0;           // p58 0x500
-    constexpr double kOutGain = 0.984375;      // p58 0x600 / 0x690
-    double out_l[64];
-    double out_r[64];
-    const uint32_t write0 = chorus_write_;
-
-    auto lfo = [=](uint32_t phase, uint32_t* offset, double* frac) {
-        const uint32_t top = phase >> 22;
-        const uint32_t tri = phase ^ (top == 0 ? 0u : 0x7fffffu);
-        const uint32_t product = tri * kLfoDepth;
-        *offset = product >> 22;
-        *frac = static_cast<double>(product & 0x3fffffu) *
-                (1.0 / 4194304.0);
-    };
-
-    for (int g = 0; g < 16; ++g) {
-        chorus_phase_ = (chorus_phase_ + kPhaseInc) & 0x7fffffu;
-        uint32_t off_l = 0;
-        uint32_t off_r = 0;
-        double frac_l = 0.0;
-        double frac_r = 0.0;
-        lfo(chorus_phase_, &off_l, &frac_l);
-        lfo((chorus_phase_ - kPhaseOffsetR) & 0x7fffffu,
-            &off_r, &frac_r);
-        const uint32_t w = (write0 + static_cast<uint32_t>(g * 4)) & 0x7fffu;
-        const uint32_t read_l = (kTapL - off_l + w) & 0x7fffu;
-        const uint32_t read_r = (kTapR - off_r + w) & 0x7fffu;
-        for (int k = 0; k < 4; ++k) {
-            const uint32_t il = (read_l + static_cast<uint32_t>(k)) & 0x7fffu;
-            const uint32_t ir = (read_r + static_cast<uint32_t>(k)) & 0x7fffu;
-            const double r0_l = chorus_ring_[il];
-            const double rp_l = chorus_ring_[(il - 1u) & 0x7fffu];
-            const double r0_r = chorus_ring_[ir];
-            const double rp_r = chorus_ring_[(ir - 1u) & 0x7fffu];
-            const double vl = r0_l + frac_l * (rp_l - r0_l);
-            const double vr = r0_r + frac_r * (rp_r - r0_r);
-            const int n = g * 4 + k;
-            chorus_ring_[(w + static_cast<uint32_t>(k)) & 0x7fffu] =
-                static_cast<float>(sl[n] + kRingInR * sr[n] + vl * kRingFb);
-            out_l[n] = vl * kOutGain;
-            out_r[n] = vr * kOutGain;
-        }
-    }
-    chorus_write_ = (write0 + 64u) & 0x7fffu;
-
-    const bool output_hot = hot(out_l, out_r, kHotThreshold);
-    bool do_mix = false;
-    if (output_hot) {
-        chorus_mix_latched_ = true;
-        chorus_quiet_counter_ = 0;
-        do_mix = true;
-    } else if (chorus_quiet_counter_ >= 512) {
-        chorus_mix_latched_ = false;
-    } else {
-        chorus_mix_latched_ = true;
-        ++chorus_quiet_counter_;
-        do_mix = true;
-    }
-
-    // sub_100478A0: smoothed return mix into the dry blocks.
-    if (do_mix) {
-        constexpr double kRetL = 0.177734375;  // p58 0x170
-        constexpr double kRetR = 0.177734375;  // p58 0x0e0
-        const double old_gain = chorus_return_gain_;
-        const double next_gain = std::min(
-            1.0, 0.3649865388870239 * old_gain + 0.6350134611129761);
-        chorus_return_gain_ = next_gain;
-        const double step = (next_gain - old_gain) * 0.015625;
-        for (int i = 0; i < 64; ++i) {
-            const double gain = old_gain + step * static_cast<double>(i);
-            dry_l[i] += gain * kRetL * out_l[i];
-            dry_r[i] += gain * kRetR * out_r[i];
-        }
-    }
+    effect_.reset_config(effect1_params_.data());
 }
 
 // sub_1001A750 / sub_10019CB0 (curve 0/255) part level curve.  The reference
@@ -2497,9 +2022,10 @@ void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
                 for (size_t i = 7, off = static_cast<size_t>(ll);
                      i < data_end && off < effect1_params_.size();
                      ++i, ++off) {
-                    effect1_params_[off] = bytes[i] & 0x7Fu;
+                    effect_.write_xg_byte(static_cast<int>(off),
+                                          bytes[i] & 0x7Fu,
+                                          effect1_params_.data());
                 }
-                apply_effect1_parameters();
             }
         }
         return;
@@ -2507,8 +2033,8 @@ void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
     voices_ = {};
     reset_all_parts();
     reset_effect1_parameters();
-    reset_reverb();
-    reset_chorus();
+    effect_.reset_audio_state();
+    effect_sample_pos_ = 0;
     // SGP2 uses bank MSB 127 for GM/XG channel-10 drums, but selects the
     // GM2/GS drum bank (bank MSB 120) after GM2 and GS resets.
     if (gm2_reset || gs_reset) {
@@ -3053,9 +2579,8 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
         chunk_dry_r[f] = right;
         tick_phase_ = (tick_phase_ + 1) & 63;
         }
-        process_chorus_chunk(chunk_dry_l, chunk_dry_r,
-                             chorus_in_l, chorus_in_r);
-        process_reverb_chunk(chunk_dry_l, chunk_dry_r, reverb_in);
+        effect_.process_chunk(chunk_dry_l, chunk_dry_r, reverb_in,
+                              chorus_in_l, chorus_in_r, effect_sample_pos_);
         for (int f = 0; f < chunk_len; ++f) {
             const double left = std::clamp(chunk_dry_l[f], -1.0, 1.0);
             const double right = std::clamp(chunk_dry_r[f], -1.0, 1.0);

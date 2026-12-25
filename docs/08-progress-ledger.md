@@ -12,7 +12,42 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
-## 2026-12-25 effect routing, AutoWah, and GS block completion (latest)
+## 2026-12-26 SGP2 Effect1 reverb/chorus completion (latest)
+
+### SGP2 Effect1 algorithms, live parameters, and routing (DONE)
+
+- Added `native/sxg_sgp2_effect.hpp`, `native/sxg_sgp2_effect.cpp`, and
+  `native/sxg_sgp2_effect_data.hpp` (tables extracted from `SGP2.OLD`), and
+  wired `Sgp2Effect` into `Sgp2Engine`.
+- Ported the helper / manager / renderer state model and appliers
+  (`sub_1003DFC0`, `sub_1002CB40`/`sub_1002D6F0`, `sub_10038AB0`/`38B00`/
+  `38C50`/`38D00`, `sub_10040450`, `sub_10040AF0`, `sub_10040E90`,
+  `sub_1003E680`, `sub_1003E960`, `sub_1003F450`, `sub_1003EFA0`,
+  `sub_1003EEC0`, `sub_1003ED80`, `sub_1003EE40`), including reference reset
+  behavior (`sub_1002CA40` flow) and clamp/preset tables.
+- Ported generalized reverb kernel `sub_10046F40` (internal IDs 1–10,
+  12–18 reachable from XG; ID 11 paths retained) and chorus kernels
+  `sub_100468C0` / `sub_10046B50` (IDs 1–8, 12–20), prefilter
+  `sub_10046870`, return/send mixes, gates, and send ramps. Effect3/variation
+  remains parsed but audio-inert as in the reference.
+- Live XG Effect1 writes now cover algorithm types, reverb parameters
+  (offsets 2–11, 16–21), reverb return/pan (12/13), chorus parameters
+  (34–43, 48–53), and chorus return/pan/send-to-reverb (44/45/46) through
+  `sub_1002E540`/`sub_1002E720`/`sub_1002E9E0` and its attenuation tables.
+- Parity vs `SGP2.OLD` (44.1 kHz, block 512, 0.5 s probes; dry baseline
+  native/reference `1.215x`):
+  - Reverb reachable types: spectral `0.983–0.993`, RMS `1.193–1.336x`;
+    types 8/18 (`1.336x`) and 7 (`1.314x`) retain small level offsets.
+  - Chorus 1–8/12–20: spectral `0.988–0.995`, RMS `1.130–1.255x`.
+  - Pre-note parameter edits/routing: spectral `0.987–0.992`, RMS
+    `1.199–1.276x`; mid-note edits have the documented 512-frame reference
+    quantization timing caveat.
+- Added deterministic tests for distinct reverb/chorus algorithms, live
+  parameter/routing edits; `sxg_sgp2_tests` passes 13 cases / 297 assertions.
+- Residuals: small reverb 7/8/18 and chorus c13 level offsets; F450 tables
+  extracted for 44.1 kHz only; Effect3/variation routing remains ignored.
+
+## 2026-12-25 effect routing, AutoWah, and GS block completion
 
 ### AutoWah and effect-driver coefficient fixes (DONE)
 
@@ -92,9 +127,17 @@ parity.
 - Effect types documented only in non-DB50XG/extra `efctparamdeflt.pdf`
   insertion-block tables, outside the original S-YXG50 page-39 list, are out
   of scope for this reconstruction and are not wired.
-- Known residual: late-onset Phaser1 (`48/00`) probes in mode 2 show a level
-  delta despite matching mode-1 output; mode-2 startup-fade coefficient
-  seeding for mid-flight parameter changes remains a tracked residual.
+- Phaser1 validation note: late-onset (`48/00`) probes in mode 2 showed a
+    level delta versus the original player, but the mode-2 kernel/coefficient
+    state matches the driver. The delta is event alignment: the original
+    player quantizes note events to 512-frame block starts while native
+    `--fast-midi` dispatches at the exact sample, and mode-2 variation skips
+    silent 12-frame chunks through the driver's `dword_57338` gate. With the
+    note at block start (`phaser_t0`), native mode 2 matches mode 1 and the
+    original player (`560.2 / 561.9 / 562.5` RMS; `m2/m1 = 1.003` RMS,
+    `0.997` spectral; `orig/m1 = 1.004` RMS, `0.999` spectral). Mode-1
+    processing hides the gate difference within the note block because it
+    runs the kernel over the whole block.
 
 ## 2026-12-25 parity, effect audit, SGP2 backlog, and voice-allocation update
 
@@ -194,10 +237,11 @@ parity.
   (`kSgp2Effect1TypeMap`, `kSgp2Effect1TypeMapHigh`,
   `kSgp2Effect2TypeMap`), algorithm enable/disable, and reset defaults;
   type 0 disables the corresponding chain, XG reset restores algorithm 1.
-- `sxg_sgp2_tests`: 273 assertions / 12 cases pass. Residual documented:
-  distinct DSP kernels/parameter coefficient mappings for SGP2 Effect1
-  algorithms other than the ported type-1 reverb/chorus are not yet ported;
-  types 5/8/16 now honor enable/disable and parse/reset parameters.
+- `sxg_sgp2_tests`: 273 assertions / 12 cases passed at that checkpoint.
+  The remaining Effect1 algorithms were completed in the 2026-12-26 section
+  above: all reachable reverb/chorus kernels, parameters, and routing are now
+  rendered and differential-tested; only documented small level offsets and
+  the 44.1 kHz F450-table limitation remain.
 
 ### Native modulation and controller matrix completion (DONE)
 
@@ -590,9 +634,9 @@ parity.
   - The `sub_10019CB0` part curve, `sub_10015c40` pitch-EG release fields,
     LFO waveform type 8 shared source, `10018970` reset tables, and XG
     Effect1 SysEx parsing/type gating listed here as remaining gaps were
-    completed in the 2026-12-25 section above. SGP2 Effect1 DSP kernels other
-    than the ported type-1 reverb/chorus remain parsed/gated but not
-    separately rendered; detailed parity checks use
+    completed in the 2026-12-25 section above. SGP2 Effect1 reverb/chorus
+    DSP kernels, parameter mappings, and return/pan/send routing were
+    completed in the 2026-12-26 section above; detailed parity checks use
     `sxg_vst_play --vst ...` as oracle.
 
 ## Platform, worker, and device-selection update (2026-12-24)

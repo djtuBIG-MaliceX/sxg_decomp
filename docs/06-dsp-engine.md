@@ -305,6 +305,41 @@ MMX/integer equivalents using `sub_19052`/`sub_190A4`/`sub_19206`.
   a new one appears, patch it out of the bridge/reference and omit it from the
   reimplementation.
 
+## SGP2 Effect1 reverb and chorus (2026-12-26)
+
+The S-YXG2006LE/SGP2 backend (`native/sxg_sgp2_engine.*` and
+`native/sxg_sgp2_effect.*`) now ports the reference Effect1 effect chain
+instead of the earlier fixed type-1 approximation:
+
+- **State model:** `Sgp2Effect` keeps the helper A/B parameter arrays, manager
+  reverb/chorus preset words and route words, and the renderer P/Q/delay
+  state driven by `sub_1003DFC0`, `sub_1002CB40`/`sub_1002D6F0`,
+  `sub_10038AB0`/`sub_10038B00`/`sub_10038C50`/`sub_10038D00`. Type writes
+  initialize manager presets and apply the reference clamp/applier flow
+  (`sub_10040450`, `sub_10040AF0`, `sub_10040E90`, `sub_1003E680`,
+  `sub_1003E960`, `sub_1003F450`, `sub_1003EFA0`, `sub_1003EEC0`,
+  `sub_1003ED80`, `sub_1003EE40`). XG reset loads the default Effect1 block
+  through the reset path rather than replaying normal type-change presets.
+- **Algorithms:** reverb internal IDs 1–18 use the generalized
+  `sub_10046F40` kernel with helper-derived filters/delays/feedback and
+  return/pan routes; chorus IDs 1–8 and 12–20 use `sub_100468C0` (kernel A)
+  or `sub_10046B50` (kernel B for 4/5/6/13), prefilter `sub_10046870`, and
+  the reference chorus/send mix and gate/ramp behavior. Type 0 disables the
+  chain. Effect3/variation is parsed but audio-inert in the reference, so it
+  has no audio path.
+- **Live XG Effect1 edits:** `02 01 00..7D` writes update algorithm types,
+  reverb parameters (offsets 2–11, 16–21), chorus parameters (offsets
+  34–43, 48–53), reverb return/pan (12/13), and chorus return/pan/send
+  (44/45/46). Routing updates port `sub_1002E540`/`sub_1002E720`/
+  `sub_1002E9E0` and its attenuation tables; parameter writes go through
+  the manager clamp tables and helper appliers. Offsets belonging to the
+  audio-inert variation block remain ignored.
+- **Verification:** reverb 1–18 and chorus 1–8/12–20 sweeps, live pre-note
+  parameter edits, return/pan/send edits, and reset/default checks are
+  compared with `SGP2.OLD` in `docs/09-effect-parity-validation.md`.
+  F450 frequency tables are extracted for 44.1 kHz, the parity target;
+  `f300`/`f380`/`f400` include the other reference sample-rate multipliers.
+
 ## Variation routing, voice sends, and GS effect block (2026-12-25)
 
 ### Insertion and system variation routing

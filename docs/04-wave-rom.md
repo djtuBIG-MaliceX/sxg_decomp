@@ -526,11 +526,13 @@ block and the reference attack/decay/release rate tables in
 `native/sxg_sgp2_eg_tables.hpp`), exact setup level/pan curves, cubic sample
 interpolation, stored-region looping, byte-6 one-shot selection, sustain,
   pitch bend, RPN 0/0 pitch-bend sensitivity (CC6/CC38), CC7/10/11/74, the
-  reference chorus and reverb type-1 chains, and GM/GS/XG reset SysEx; CC94
-  is ignored because SGP2 has no variation effect. XG Effect1 SysEx is not
-  parsed yet: the reference honors reverb type changes (e.g. type 5/8/16
-  change its output) while the native engine keeps the default type-1
-  chorus/reverb setup.
+  reference SGP2 Effect1 reverb (algorithms 1–18) and chorus (algorithms
+  1–8 and 12–20) chains, and GM/GS/XG reset SysEx; CC94 is ignored because
+  SGP2 Effect3/variation is audio-inert in the reference. XG Effect1 SysEx
+  parameters and routing controls are parsed into the reference helper /
+  manager / renderer state (`native/sxg_sgp2_effect.*`); reverb/chorus types,
+  parameter edits, return/pan, and chorus send-to-reverb track the reference
+  (see `docs/06-dsp-engine.md` and `docs/09-effect-parity-validation.md`).
   SGP2 reset semantics were verified against the
 reference: GM/XG resets select channel-10 drum bank MSB 127, while GM2/GS
 resets select bank MSB 120 (bank 120/0 program 0 is the GM2/GS drum bank).
@@ -707,10 +709,12 @@ targets, bytes +4..+7 rate offsets, word +2 delay, key/velocity curve bytes
   waveform type 8 (shared manager LFSR `sub_100323F0` plus wave-8 slopes and
   sample-and-hold latch), the `sub_10019CB0` part-level curve/table, reset
   mode/config tables in `10018970`, and XG Effect1 SysEx parsing/reset with
-  driver type maps. SGP2 Effect1 algorithms other than the ported type-1
-  reverb/chorus kernels are parsed and enable/disable-gated, but their
-  distinct DSP kernels and parameter-to-coefficient mappings remain the
-  documented SGP2 effect residual.
+  driver type maps. The remaining SGP2 Effect1 reverb (1–18) and chorus
+  (1–8, 12–20) algorithms and their helper parameter mapping, kernels,
+  return/pan, and send-to-reverb routing are now ported in
+  `native/sxg_sgp2_effect.*` and validated against `SGP2.OLD` (see
+  `docs/09-effect-parity-validation.md`). Effect3/variation remains parsed
+  but audio-inert as in the reference.
 
 All SGP2 wave samples are mono mode3; no interleaved stereo flag exists in the
 records or readers. Stereo imaging comes from layered zone entries with

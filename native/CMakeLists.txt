@@ -9,6 +9,7 @@ set(SXG_CORE_SOURCES
     sxg_rom.cpp
     sxg_sgp2.cpp
     sxg_sgp2_engine.cpp
+    sxg_sgp2_effect.cpp
     sxg_wave_bank.cpp
     sxg_config.cpp
     sxg_smf.cpp

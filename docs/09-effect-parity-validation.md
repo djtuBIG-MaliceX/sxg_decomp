@@ -406,10 +406,94 @@ original driver.
 | Reverb character 0..7 | `1.005-1.007x` | `1.000` |
 | Pre-LPF / time / chorus macro / feedback / delay / rate / depth | `1.007x` | `1.000` |
 
-### Known residual
+### Phaser1 mode-2 validation note (prior residual resolved)
 
-Late-onset Phaser1 (`48/00`) probes in mode 2 remain louder than original
-(`native/original RMS 1.25x` for a note at 0.3 s, spectral `0.983`) while the
-same probe in mode 1 agrees (`0.98x`, spectral `0.998`). The mode-2
-startup-fade/mid-flight parameter coefficient seeding path is the remaining
-tracked gap; `b_1c8bd` itself and static Phaser1 parameter values match.
+Late-onset Phaser1 (`48/00`) probes in mode 2 originally showed a larger
+onset than the original player (`1.25x` RMS for a mid-block note, spectral
+`0.983`). Follow-up inspection showed this was not a kernel or coefficient
+seeding gap: the mode-2 wrapper is the driver's `sub_23A94` S16↔float bridge
+(`sub_239E4` / `sub_23B30` / `sub_23A17`), the coefficient words and qwords
+match the driver, and the difference is the original player's block-start
+event quantization versus native exact-sample dispatch combined with the
+driver's silent-chunk variation gate (`dword_57338`). With the note at block
+start (`phaser_t0`), native mode 2, native mode 1, and the original player
+agree: RMS `561.9 / 560.2 / 562.5`, `m2/m1 = 1.003` RMS / `0.997` spectral,
+`orig/m1 = 1.004` RMS / `0.999` spectral. The remaining CLI caveat is that
+non-`--fast-midi` offline rendering splits blocks at event offsets, so
+partial-frame blocks can take the mode-1 fallback; use `--fast-midi` or
+block-aligned events for mode-2 parity probes.
+
+## 2026-12-26 SGP2 Effect1 reverb/chorus parity
+
+Reference oracle: `sxg_vst_play --vst "…/SGP2.OLD" --offline --rate 44100
+--block 512 --poly 32 --quantize`; native: `sxg_native_play` with
+`sxgbnw6l.tbl` / `sxgdat6l.tbl`. Probes are 0.5 s renders of a block-aligned
+note through CC91 (reverb) or CC93 (chorus), with the other send disabled.
+Metrics are spectral cosine (mean-of-channels magnitude spectrum) and
+native/reference RMS; the native dry baseline is `1103/908 = 1.215x`
+reference from the same probe harness.
+
+### Reverb algorithms 1–18
+
+All 17 XG-reachable reverb IDs (1–10 and 12–18; the reference type maps do
+not select internal ID 11, whose kernel paths are still retained) were
+rendered with the type written before the note (XG address `02 01 00`
+MSB/LSB pair). Results after the EFA0 shift-mask and F450 mode-18/19
+Q-branch fixes:
+
+| Type group | Spectral cosine | RMS native/reference |
+|---|---:|---:|
+| 1, 2, 4, 5, 6, 9, 10, 12, 13, 15, 16, 17 | `0.988–0.993` | `1.193–1.271` |
+| 3, 7, 14 | `0.986–0.987` | `1.267–1.314` |
+| 8, 18 | `0.983` | `1.336` |
+
+Type 8 and 18 render identically in both reference and native (shared
+reference algorithm mapping); the small remaining level excess on 8/18 is
+documented as a residual rather than hidden by per-type gain trimming.
+
+### Chorus algorithms 1–8 and 12–20
+
+Chorus sweeps use `02 01 20` type writes and CC93 only; all 17 supported
+internal chorus IDs are covered:
+
+| Type group | Spectral cosine | RMS native/reference |
+|---|---:|---:|
+| 1–8, 12–20 (all) | `0.988–0.995` | `1.130–1.255` |
+| c13 exception | `0.995` | `1.130` |
+| c2/c5 after F450 fix | `0.992` | `1.236` |
+
+For comparison, c2/c5 before the Q-branch fix were `0.981/1.483` and
+`0.971/1.550`; correcting the mode-18/19 below-64 coefficient branch brought
+both to spectral `0.992` and `1.236x`, matching the dry baseline spread.
+
+### Live routing and parameter edits
+
+Pre-note XG parameter/routing edits (SGP2 Effect1 addresses; all 0.5 s):
+
+| Probe | Spectral | RMS native/reference |
+|---|---:|---:|
+| Reverb param3 (offset 5) = 64 | `0.992` | `1.215` |
+| Chorus param6 (offset 40) = 64 | `0.990` | `1.246` |
+| Chorus param8 (offset 42) = 32 | `0.991` | `1.245` |
+| Reverb return (offset 12) = 0 / 127 | `0.992 / 0.988` | `1.215 / 1.272` |
+| Reverb pan (offset 13) = 0 / 127 | `0.989 / 0.989` | `1.199 / 1.276` |
+| Chorus return (offset 44) = 0 / 127 | `0.990 / 0.992` | `1.220 / 1.257` |
+| Chorus pan (offset 45) = 0 / 127 | `0.987 / 0.990` | `1.239 / 1.253` |
+| Chorus send-to-reverb (offset 46) = 0 / 127 | `0.990 / 0.981` | `1.246 / 1.259` |
+| Mid-note type change reverb 1→8 | `0.959` | `1.399` |
+
+Mid-note parameter edits at non-block-boundary ticks show lower overall
+spectral agreement (`0.92–0.97` on a 0.5 s note) because the reference
+`--quantize` player dispatches events at 512-frame block boundaries while
+native dispatches them at the exact event sample; pre-note edits (table
+above) isolate mapping and match. This is the same event-timing caveat noted
+for Phaser1 mode 2, not a coefficient difference.
+
+### Residuals
+
+- Reverb types 8/18 (`~1.34x` dry baseline) and 7 (`~1.31x`) retain a small
+  level offset; spectral shape matches.
+- Chorus c13 (`1.13x`) is slightly below the dry baseline level.
+- F450 frequency tables are extracted for 44.1 kHz, the SGP2 parity target.
+- Effect3/variation (`02 01 40..5F` and its routing offsets) remains
+  parsed/ignored because the reference render path is audio-inert for it.
