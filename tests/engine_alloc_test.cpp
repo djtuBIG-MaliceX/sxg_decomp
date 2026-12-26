@@ -60,7 +60,8 @@ std::vector<uint8_t> make_native_drum_metadata() {
     return data;
 }
 
-std::vector<uint8_t> make_native_melodic_metadata() {
+std::vector<uint8_t> make_native_melodic_metadata(uint8_t release_byte = 0,
+                                                  int pitch_center = 0) {
     std::array<uint32_t, 17> sizes{};
     sizes[8] = 128;         // XG bank MSB map
     sizes[12] = 256;        // XG voice index
@@ -92,6 +93,8 @@ std::vector<uint8_t> make_native_melodic_metadata() {
     elem[2] = 127;  // key high
     elem[3] = 0;    // velocity low
     elem[4] = 127;  // velocity high
+    elem[66] = static_cast<uint8_t>(pitch_center);
+    elem[72] = release_byte;
     // Section 15 selector 0 -> record 0.
     uint8_t* rec = data.data() + offsets[16];
     rec[1] = 60;
@@ -261,6 +264,13 @@ TEST_CASE("NativeEngine CC126/CC127 mono/poly ignore controller value") {
         REQUIRE(engine.note_on(0, 60, 100));
         CHECK(engine.active_voice_count() == 1);
     }
+    // Mono Note Off follows the normal amplitude-envelope release phase
+    // instead of deactivating the last mono voice immediately.
+    engine.all_sound_off(0);
+    engine.control_change(0, 126, 0);
+    REQUIRE(engine.note_on(0, 48, 100));
+    engine.note_off(0, 48);
+    CHECK(engine.active_voice_count() == 1);
     // Any CC127 value restores poly mode: both notes allocate voices.
     for (int value : {0, 1, 2, 64, 127}) {
         engine.all_sound_off(0);
@@ -286,6 +296,36 @@ TEST_CASE("NativeEngine CC126/CC127 mono/poly ignore controller value") {
     REQUIRE(engine.note_on(0, 48, 100));
     REQUIRE(engine.note_on(0, 60, 100));
     CHECK(engine.active_voice_count() == 2);
+}
+
+TEST_CASE("NativeEngine mono release completion frees the voice slot") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    // Release index 126 (element release 120 + centered pitch) completes the
+    // amplitude envelope within a block.
+    auto meta = sxg::Metadata::parse(
+        make_native_melodic_metadata(120, 64));
+    std::vector<uint8_t> wave(128, 0);
+    sxg::NativeEngine engine;
+    engine.configure(params, render, wave, &meta);
+    engine.set_sample_rate(44100);
+    engine.control_change(0, 91, 0);
+    engine.control_change(0, 93, 0);
+    engine.control_change(0, 126, 0);
+    REQUIRE(engine.note_on(0, 48, 100));
+    engine.note_off(0, 48);
+    REQUIRE(engine.active_voice_count() == 1);
+    std::vector<int16_t> pcm(512 * 2, 0);
+    for (int block = 0; block < 16 && engine.active_voice_count() != 0;
+         ++block) {
+        engine.render_block(512, pcm.data());
+    }
+    CHECK(engine.active_voice_count() == 0);
+    // The freed mono slot is reusable for a following note.
+    REQUIRE(engine.note_on(0, 60, 100));
+    CHECK(engine.active_voice_count() == 1);
 }
 
 TEST_CASE("NativeEngine one-shot drum voices retire and free active slots") {

@@ -654,8 +654,11 @@ amplitude-EG state are carried over (SGP2.OLD element+524 and
 element+468/+478 match this). Releasing the current key restores the highest
 still-held key by reinitializing the same slots (gliding from the released
 key, using the last real Note On velocity), releasing an older held key
-leaves the current key sounding, and releasing the last key stops the mono
-voice immediately unless Hold1 defers it. CC126=127 exercises the same gated
+leaves the current key sounding, and releasing the last key puts the mono
+voice into the normal amplitude-envelope release phase unless Hold1 defers
+it; release completion retires and frees the voice slot. Mono Note On
+replacement still stops the previous layers immediately.
+CC126=127 exercises the same gated
 behavior in `NativeEngine` and `Sgp2Engine`. Other GS part/effect blocks are
 non-reset
 messages; GS effect macro/character mapping into SGP2 Effect1 remains a

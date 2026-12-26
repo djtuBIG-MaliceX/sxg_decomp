@@ -14,6 +14,27 @@ parity.
 
 ## 2026-12-26 plugin block continuity, CI archives, and SGP2 drum policy (latest)
 
+### Mono Note Off amplitude release phase (DONE)
+
+- `NativeEngine` and `Sgp2Engine` now put the last mono key's voice through
+  the normal amplitude-envelope release phase on Note Off instead of
+  immediately deactivating or clearing it. Mono Note On replacement and
+  legato slot reuse still keep the immediate mono layer-reinitialization path,
+  and Hold1 still defers the release until CC64 clears.
+- `Sgp2Engine` mono held-voice detection now excludes voices already in their
+  release tail (or held only by sustain) so a new Note On after a released
+  mono note starts a fresh envelope instead of retuning the release tail, and
+  the saved velocity/EG carry is skipped for those voices.
+- Release-phase completion retires the voice and deallocates its slot in both
+  engines (`NativeEngine` via the render retire flag/near-silent steal and
+  `Sgp2Engine` by clearing the Voice at the silent envelope level), leaving
+  the slot reusable for following notes.
+- Verification: `sxg_engine_alloc_tests` covers the mono release tail remaining
+  active after the final Note Off, completing to `active_voice_count() == 0`,
+  and reusing the freed slot for a new note; `sxg_sgp2_tests` covers the same
+  sequence plus a following mono Note On clearing the release tail instead of
+  retuning it.
+
 ### CC126/CC127 mono/poly mode ignore controller value (DONE)
 
 - `NativeEngine` and `Sgp2Engine` now treat CC126 (Mono Mode) and CC127
@@ -369,8 +390,9 @@ parity.
   SGP2.OLD element+524 and element+468/+478 probes. Portamento glides from
   the previous sounding key. Releasing the current key restores the highest
   held key into the same slots; releasing an older held key leaves the
-  current note sounding; releasing the last key stops the mono voice
-  immediately (Hold1 still defers). `tests/sgp2_test.cpp` covers held-note
+  current note sounding; releasing the last key enters the normal
+  amplitude-envelope release phase (Hold1 still defers).
+  `tests/sgp2_test.cpp` covers held-note
   restoration, portamento glide crossing, CC127 poly restore, and explicit
   saved-slot reuse under a two-voice pool with cross-channel stealing.
 - CC73 attack/initial level: the mapped attack index before the 0..126 clamp

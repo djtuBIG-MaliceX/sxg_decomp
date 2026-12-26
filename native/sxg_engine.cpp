@@ -4202,9 +4202,9 @@ void NativeEngine::release_voice_mono(int index, int channel) {
         channel < 0 || channel >= 16) {
         return;
     }
-    // Original mono path calls sub_37B76 then sub_3952A, which clears the
-    // voice active flag immediately. Mono stealing therefore must not leave
-    // a release tail that could overlap the replacement note.
+    // Mono Note On replacement calls sub_37B76 then sub_3952A, which clears
+    // the voice active flag immediately so the old layers do not overlap the
+    // replacement note. Mono Note Off still uses release_voice() below.
     (void)channel;
     deactivate_index(index);
 }
@@ -6647,12 +6647,9 @@ void NativeEngine::note_off_part(int channel, int note) {
             voice_pending_release_[static_cast<size_t>(i)] = 1;
             voice_held_sustain_[static_cast<size_t>(i)] = sustain ? 1 : 0;
             voice_held_sostenuto_[static_cast<size_t>(i)] = sostenuto ? 1 : 0;
-        } else if (mono_effective) {
-            // Original mono Note Off path (sub_3A0A1) releases the last
-            // allocated mono slots immediately so monophonic playback does
-            // not leave overlapping release tails.
-            release_voice_mono(i, channel);
         } else {
+            // Mono Note Off follows the normal amplitude-envelope release
+            // phase instead of cutting the last mono voice immediately.
             release_voice(i, channel);
         }
     }

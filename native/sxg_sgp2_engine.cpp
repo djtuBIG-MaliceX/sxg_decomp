@@ -2257,14 +2257,19 @@ bool Sgp2Engine::start_mono_note(int channel, int note, int velocity,
     if (layer_count == 0) {
         return false;
     }
-    // Fixed legato portamento reuses the active mono voice(s) by retuning
+    // Fixed legato portamento reuses the held mono voice(s) by retuning
     // their pitch in place; the original/VST bug stops the old voice and
-    // starts the target note's zone in the saved mono slots instead.
+    // starts the target note's zone in the saved mono slots instead. Voices
+    // already in their release tail (or held only by the sustain pedal) are
+    // not logical held notes and must not be retuned into the new note.
+    auto is_held_mono_voice = [](const Voice& voice) {
+        return voice.active && !voice.drum_voice && voice.note >= 0 &&
+               !voice.releasing && !voice.eg_releasing && !voice.sustained;
+    };
     if (fix_broken_legato_porta_) {
         int active_mono = 0;
         for (const auto& voice : voices_) {
-            if (voice.active && voice.channel == ch && !voice.drum_voice &&
-                voice.note >= 0) {
+            if (voice.channel == ch && is_held_mono_voice(voice)) {
                 ++active_mono;
             }
         }
@@ -2273,8 +2278,7 @@ bool Sgp2Engine::start_mono_note(int channel, int note, int velocity,
             bool retuned = false;
             const bool portamento = p.portamento;
             for (auto& voice : voices_) {
-                if (!voice.active || voice.channel != ch || voice.drum_voice ||
-                    voice.note < 0) {
+                if (voice.channel != ch || !is_held_mono_voice(voice)) {
                     continue;
                 }
                 // Note Off held-key restores retune the currently sounding
@@ -2324,6 +2328,9 @@ bool Sgp2Engine::start_mono_note(int channel, int note, int velocity,
         }
         const Voice& old = voices_[static_cast<size_t>(slot)];
         if (!old.active || old.channel != ch || old.drum_voice) {
+            continue;
+        }
+        if (old.releasing || old.eg_releasing || old.sustained) {
             continue;
         }
         // A mono note change reuses the previous voice runtime's velocity
@@ -2652,10 +2659,9 @@ void Sgp2Engine::note_off(int channel, int note) {
                 return;
             }
         }
-        // Releasing the current note with no held keys ends the mono voice.
-        // (Fixed held-key restores returned above after in-place retuning.)
-        // Like NativeEngine's mono path, stop it immediately so a following
-        // note does not overlap a release tail; Hold1 still defers it.
+        // Releasing the current note with no held keys starts the mono
+        // voice's normal amplitude-envelope release phase (Hold1 still
+        // defers the release until CC64 is cleared).
         const bool sustain = part.sustain;
         for (auto& voice : voices_) {
             if (!voice.active || voice.channel != ch || voice.drum_voice) {
@@ -2668,7 +2674,7 @@ void Sgp2Engine::note_off(int channel, int note) {
             if (sustain) {
                 voice.sustained = true;
             } else {
-                voice = Voice{};
+                release_voice(voice);
             }
         }
         part.mono_current_note = -1;

@@ -1039,6 +1039,13 @@ TEST_CASE("SGP2 mono mode reuses voice slots and restores the previous key") {
     const size_t sample_off = le32_at(0x18 + 6 * 4);
     bytes[sample_off + 6] = 0x00;
     put_le32(bytes, sample_off + 16, 32);
+    {
+        const auto probe = sxg::sgp2::Metadata::parse(bytes);
+        const uint32_t sub_off = probe.param_sub_block(0);
+        if (sub_off != 0 && sub_off + 6 <= bytes.size()) {
+            bytes[sub_off + 5] = 120;  // fast release rate index
+        }
+    }
     const auto meta = sxg::sgp2::Metadata::parse(bytes);
     std::vector<uint8_t> wave(128, 0);
     for (size_t f = 2; f < 36; ++f) {
@@ -1076,7 +1083,26 @@ TEST_CASE("SGP2 mono mode reuses voice slots and restores the previous key") {
     REQUIRE(engine.active_voice_count() == 1);
     REQUIRE(engine.active_voice_count(0, 60) == 1);
     engine.note_off(0, 60);
-    REQUIRE(engine.active_voice_count() == 0);
+    // The last mono key enters the normal amplitude-envelope release phase
+    // instead of cutting the voice immediately.
+    REQUIRE(engine.active_voice_count() == 1);
+    REQUIRE(engine.active_voice_count(0, 60) == 1);
+    // A following mono Note On starts a fresh voice in the saved slot and
+    // does not retune the release tail.
+    REQUIRE(engine.note_on(0, 72, 100));
+    REQUIRE(engine.active_voice_count(0, 72) == 1);
+    REQUIRE(engine.active_voice_count(0, 60) == 0);
+    // Release completion deallocates the voice slot for reuse.
+    engine.note_off(0, 72);
+    REQUIRE(engine.active_voice_count() == 1);
+    std::vector<int16_t> release_pcm(512 * 2, 0);
+    for (int block = 0; block < 16 && engine.active_voice_count() != 0;
+         ++block) {
+        engine.render_block(512, release_pcm.data());
+    }
+    CHECK(engine.active_voice_count() == 0);
+    REQUIRE(engine.note_on(0, 84, 100));
+    CHECK(engine.active_voice_count(0, 84) == 1);
 
     // The held-note return uses portamento from the released pitch.
     sxg::Sgp2Engine glide;
