@@ -14,6 +14,71 @@ parity.
 
 ## 2026-12-26 plugin block continuity, CI archives, and SGP2 drum policy (latest)
 
+### SysEx compatibility expansion for NativeEngine and Sgp2Engine (DONE)
+
+- Extended `native/sxg_sysex.{hpp,cpp}` with explicit kinds and sub-IDs for
+  GM2 Off, universal realtime master fine/coarse tuning, Global Parameter
+  Control, universal realtime 09/0A part/drum matrix messages, and MIDI Tuning
+  Standard `7E 08 08` scale dumps. Yamaha Master Tuning now requires the
+  `43 1n 27 30 00 00 d0 d1 d2` layout.
+- Added shared original-driver SysEx tables in `native/sxg_sysex_tables.hpp`
+  (UR 09 controller matrices, GPC reverb/chorus tables, GS reverb/chorus macros,
+  and master attenuation table).
+- `NativeEngine` now applies the original driver's quirks and clamp rules:
+  universal master volume uses only the second data byte (and requires both);
+  fine/coarse tuning combine into voice pitch; Yamaha master tuning uses
+  `clamp(16*d0+d1, 28, 228)` and 1-cent steps; XG/GS nibble master tuning
+  ignores nibble 0 and clamps nibbles 1..3; GS `40 1n 00` is a two-byte
+  `[bank_msb, program]` field while `40 1n 01` is ignored; XG multipart fields
+  clamp receive switches, AC CC numbers, note shift, velocity limits, portamento
+  switch, and assign/part modes; GS part fields map internal part modes 2/3,
+  apply assign-mode `2 -> 1`, receive switches, AC CC clamps, scale tuning only
+  in GS mode, and element-reserve sum enforcement; XG Drum Setup selects one of
+  eight tables (`30..37`), GS map 0/1 share tables 0/1, and `00 00 7D` resets
+  only the selected table. GS/GS-risk resets set GS part-10 internal mode 2 and
+  single assign mode; GM2 On selects bank 121 melodic / 120 drum; GM2 Off resets
+  to XG mode; GM/GM2/GS/XG resets clear master tune/fine/coarse/transpose.
+  Universal realtime 09/01, 09/03, 0A/01, GPC, and MTS scale dumps update
+  Native part/effect state and live voice pitch.
+- `Sgp2Engine` now shares the classifier and implements the corresponding GS,
+  XG, universal, Yamaha master-tuning, GPC, MTS, realtime 09/0A, and reset
+  dispatch. Added SGP2 part state for XG receive switches, note/velocity limits,
+  velocity sense, note shift, detune, scale tuning, element reserve, assign
+  mode, routing channel, AC cache, and master tuning/transpose/attenuation.
+  SGP2 GS effect block `40 01 30..3F` now writes Effect1 reverb/chorus
+  parameters; GS drum setup tables expand to eight with part-mode selection;
+  XG/GS drum override fields apply in both modes, including per-note key
+  assign, cutoff/resonance and attack/decay overrides. SGP2 voice pool and
+  eight drum-override tables are heap-backed (`std::vector`) to keep the
+  expanded engine below test-thread stack limits.
+- Follow-up parity fixes:
+  - GS DT1 classification now requires the trailing checksum byte (its value
+    is still ignored, matching the original parser).
+  - `NativeEngine` distinguishes GM1 (`gm_mode_ = 1`) from GM2 On (`= 2`) so
+    GM2 On keeps bank 121 melodic / 120 drum and bank select enabled; GM1
+    keeps bank-select inhibition and channel-10 drum reservation.
+  - Native GS effect macro/character/chorus writes keep the raw XG type bytes
+    synchronized with the driver `CF180/CF181` and `CF194/CF195` state; GM2 On
+    arms the reference reverb `(1,7)` / chorus `(0x41,5)` types.
+  - Added `sxg::is_reset_sysex()` so players/plugins also reset cached
+    bank/program state for GM2 Off, TG300B On, and XG All Parameter Reset
+    (`00 00 7F`), and use GM2 melodic bank 121 / SGP2 vs Native GS drum bank
+    defaults.
+  - SGP2 receive-channel routing now covers controller/all-notes/all-sound-off
+    helpers; AC controller caching honors CC receive gates; programmable
+    pitch/filter matrix controls (`08 nn 1D..22/4D..55/5A..66`, GS `40 2n`
+    mappings), channel pressure and poly aftertouch are wired into SGP2 voice
+    pitch/filter state.
+- Verification: `.work/build-root` Release build of `sxg_tests`,
+  `sxg_sgp2_tests`, `sxg_effect_tests`, `sxg_engine_alloc_tests`; ctest 4/4
+  passed (SGP2 609 assertions / 27 cases). Standalone Native SysEx probe
+  checked universal volume/fine/coarse, Yamaha/XG tuning clamps, GS two-byte
+  tone selection, GS part mode, eight drum tables and `7D` selection, GS
+  element-reserve clamping, XG multipart clamps, MTS channel mapping, GPC
+  reverb/chorus mapping, UR 09 state, and GM2 On/Off bank defaults. SGP2 probe
+  checked note/velocity limits, receive switches, channel routing, master
+  coarse tuning, GS/GPC/effect/drum paths, MTS scale, and XG master volume.
+
 ### Native plugin host-block continuity (DONE)
 
 - Root cause of the VST2/CLAP stutter: `PluginInstance::render_pcm` fed host

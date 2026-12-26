@@ -18,7 +18,7 @@ namespace sxg {
 
 class Sgp2Engine {
 public:
-    Sgp2Engine() = default;
+    Sgp2Engine();
 
     void configure(const sgp2::Metadata& metadata,
                    const std::vector<uint8_t>& wave_plain,
@@ -117,6 +117,23 @@ private:
         int expression = 127;
         int pan = 64;
         int bend = 8192;
+        int element_reserve = 2;
+        uint8_t rcv_channel = 0;
+        int note_shift = 0;
+        int detune_cents = 0;
+        std::array<int, 12> scale_tuning{};
+        int velocity_sense_depth = 64;
+        int velocity_sense_offset = 64;
+        int velocity_limit_low = 1;
+        int velocity_limit_high = 127;
+        int note_limit_low = 0;
+        int note_limit_high = 127;
+        int dry_level = 127;
+        int variation_send = 0;
+        std::array<uint8_t, 0x70> xg_raw{};
+        std::array<uint8_t, 2> ac_value{};
+        int channel_pressure = 0;
+        std::array<uint8_t, 128> poly_pressure{};
         int attack_time = 64;       // CC73
         int decay_time = 64;        // CC75
         int release_time = 64;      // CC72
@@ -146,7 +163,8 @@ private:
         int reverb_send = 40;
         int chorus_send = 0;
         bool sustain = false;
-        int gs_part_mode = 0;  // GS 40 1P 15: 0 melodic, 1 Map1, 2 Map2
+        int gs_part_mode = 0;  // internal part mode: 0 melodic, 2 Map1, 3 Map2
+        int assign_mode = 1;   // XG/GS key assign mode (0 single, 1 poly)
         bool portamento = false;        // CC65 (>= 64), SGP2 part+98
         int portamento_time = 0;        // CC5, SGP2 part+99
         int portamento_source_note = -1;  // last real Note On key
@@ -214,6 +232,8 @@ private:
         int eg_decay1_index = 0;
         int eg_decay2_index = 0;
         bool eg_attack_slope_flag = true;
+        int attack_time_override = -1;
+        int decay_time_override = -1;
         bool eg_release_high = false;
         bool eg_release_slope_flag = false;
         double eg_attack_slope = 0.0;
@@ -314,6 +334,8 @@ private:
     struct GsDrumOverride {
         bool pitch_set = false;
         int pitch_coarse = 60;
+        bool pitch_fine_set = false;
+        int pitch_fine = 64;
         bool level_set = false;
         int level = 100;
         bool alt_group_set = false;
@@ -328,8 +350,32 @@ private:
         bool rcv_note_off = true;
         bool rcv_note_on_set = false;
         bool rcv_note_on = true;
+        bool variation_set = false;
+        int variation_send = 0;
+        bool key_assign_set = false;
+        int key_assign = 0;
+        bool cutoff_set = false;
+        int cutoff = 64;
+        bool resonance_set = false;
+        int resonance = 64;
+        bool attack_set = false;
+        int attack = 64;
+        bool decay_set = false;
+        int decay = 64;
+        bool decay2_set = false;
+        int decay2 = 64;
     };
     const GsDrumOverride* gs_drum_override(int channel, int note) const;
+    GsDrumOverride* gs_drum_override_mut(int channel, int note);
+    int resolve_midi_part(int channel) const;
+    void apply_xg_parameter(uint32_t address, const uint8_t* data, size_t len);
+    void apply_gs_parameter(uint32_t address, const uint8_t* data, size_t len);
+    void apply_universal_realtime09(uint8_t sub_id, const uint8_t* data,
+                                    size_t len);
+    void apply_universal_realtime0a(const uint8_t* data, size_t len);
+    void apply_global_parameter_control(const uint8_t* data, size_t len);
+    void apply_midi_tuning_scale(const uint8_t* data, size_t len);
+    void reset_master_state();
     static int cc73_attack_index_unclamped(int base, int cc);
     static int apply_cc73_attack_index(int base, int cc);
     static int apply_cc73_decay1_index(int base, int cc, bool drum);
@@ -353,6 +399,9 @@ private:
     void recompute_filter_coefficient(Voice& voice);
     void release_voice(Voice& voice);
     void reset_mono_state(Part& part);
+    void reset_controllers_part(int part);
+    void all_notes_off_part(int part);
+    void all_sound_off_part(int part);
     void clear_mono_voices(int channel);
     bool start_mono_note(int channel, int note, int velocity,
                          int portamento_source);
@@ -374,7 +423,13 @@ private:
     bool xg_channel10_melodic_bank_select_ = false;
     bool gs_mode_ = false;
     int master_volume_ = 127;
-    std::array<std::array<GsDrumOverride, 128>, 2> gs_drum_setup_{};
+    int master_tune_cents_ = 0;
+    int master_fine_tune_cents_ = 0;
+    int master_coarse_tune_semitones_ = 0;
+    uint8_t master_attenuation_ = 0;
+    int master_attenuation_level_ = 0;
+    int transpose_semitones_ = 0;
+    std::vector<std::array<GsDrumOverride, 128>> gs_drum_setup_;
     uint32_t next_age_ = 1;
     int tick_phase_ = 0;
     // Shared LFO sampled source (sub_100323F0): a 32-bit LFSR pair whose
@@ -386,7 +441,7 @@ private:
     void step_lfo_shared_source();
     int part_level_curve(int channel) const;
     std::array<Part, kPartCount> parts_{};
-    std::array<Voice, kMaxVoices> voices_{};
+    std::vector<Voice> voices_;
 
     uint64_t effect_sample_pos_ = 0;
     // XG Effect1 parameter block (02 01 00..7F) and decoded effect state.

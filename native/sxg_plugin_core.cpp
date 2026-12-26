@@ -188,20 +188,21 @@ void PluginInstance::handle_sysex(const uint8_t* data, uint32_t size) {
     } else {
         engine_.sysex(bytes);
     }
-    if (info.kind == SysExKind::XgReset ||
-        info.kind == SysExKind::GmReset ||
-        info.kind == SysExKind::Gm2Reset ||
-        info.kind == SysExKind::GsReset) {
+    if (is_reset_sysex(info)) {
         // The engine has already performed the reset in sysex(); only reset
-        // the frontend's cached bank/program state here. SGP2 uses bank MSB
-        // 120 for GM2/GS drum parts and 127 for GM/XG.
+        // the frontend's cached bank/program state here.
         bank_msb_.fill(0);
         bank_lsb_.fill(0);
         program_.fill(0);
-        const bool sgp2_low_drum_bank = sgp2_mode_ &&
-            (info.kind == SysExKind::Gm2Reset ||
-             info.kind == SysExKind::GsReset);
-        bank_msb_[9] = sgp2_low_drum_bank ? 120 : 0x7F;
+        if (info.kind == SysExKind::Gm2Reset) {
+            bank_msb_.fill(121);
+            bank_msb_[9] = 120;
+        } else if (info.kind == SysExKind::GsReset ||
+                   info.kind == SysExKind::Tg300bOn) {
+            bank_msb_[9] = sgp2_mode_ ? 120 : 0x7F;
+        } else {
+            bank_msb_[9] = 0x7F;
+        }
     }
 }
 

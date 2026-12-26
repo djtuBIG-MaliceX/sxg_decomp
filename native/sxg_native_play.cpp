@@ -414,17 +414,17 @@ void dispatch_midi_message(PlaybackEngine& engine, PlaybackState& st,
     if (data[0] == 0xF0 || data[0] == 0xF7) {
         const auto info = sxg::classify_sysex(data);
         engine.sysex(data);
-        if (info.kind == sxg::SysExKind::XgReset ||
-            info.kind == sxg::SysExKind::GmReset ||
-            info.kind == sxg::SysExKind::Gm2Reset ||
-            info.kind == sxg::SysExKind::GsReset) {
+        if (sxg::is_reset_sysex(info)) {
             reset_state(st);
-            // SGP2 selects bank MSB 120 (GM2/GS drum bank) after GM2/GS
-            // resets; its GM/XG reset keeps bank MSB 127.
-            if (engine.is_sgp2 &&
-                (info.kind == sxg::SysExKind::Gm2Reset ||
-                 info.kind == sxg::SysExKind::GsReset)) {
+            if (info.kind == sxg::SysExKind::Gm2Reset) {
+                // GM2 On selects bank 121 melodic / 120 drum.
+                for (auto& x : st.bank_msb) x = 121;
                 st.bank_msb[9] = 120;
+            } else if (info.kind == sxg::SysExKind::GsReset ||
+                       info.kind == sxg::SysExKind::Tg300bOn) {
+                // SGP2 banks GS drums at 120; Native keeps the original
+                // GS reset drum bank 127 until a tone selects a kit.
+                st.bank_msb[9] = engine.is_sgp2 ? 120 : 0x7F;
             }
         }
         return;

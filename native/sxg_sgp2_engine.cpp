@@ -5,11 +5,16 @@
 #include "sxg_sgp2_lfo_tables.hpp"
 #include "sxg_sgp2_pitch_tables.hpp"
 #include "sxg_sgp2_setup_tables.hpp"
+#include "sxg_sysex.hpp"
+#include "sxg_sysex_tables.hpp"
 
 #include <algorithm>
 #include <cmath>
 
 namespace sxg {
+
+Sgp2Engine::Sgp2Engine() : voices_(kMaxVoices), gs_drum_setup_(8) {}
+
 namespace {
 
 int clamp_int(int v, int lo, int hi);
@@ -389,16 +394,20 @@ void Sgp2Engine::refresh_voice_amp_rates(Voice& voice) const {
     }
     const int ch = clamp_channel(voice.channel);
     const Part& p = parts_[static_cast<size_t>(ch)];
+    const int attack_time = voice.attack_time_override >= 0
+        ? voice.attack_time_override : p.attack_time;
+    const int decay_time = voice.decay_time_override >= 0
+        ? voice.decay_time_override : p.decay_time;
     const int attack_index =
-        apply_cc73_attack_index(voice.base_attack_index, p.attack_time);
+        apply_cc73_attack_index(voice.base_attack_index, attack_time);
     const int decay1_index = apply_cc73_decay1_index(
-        voice.base_decay1_index, p.attack_time, voice.drum_voice);
+        voice.base_decay1_index, attack_time, voice.drum_voice);
     const int decay2_index = apply_cc75_index(
-        voice.base_decay2_index, p.decay_time, false);
+        voice.base_decay2_index, decay_time, false);
     const int release_index = apply_cc72_release_index(
         voice.base_release_index, p.release_time, voice.drum_voice);
     const int release2_index = apply_cc75_index(
-        voice.base_release2_index, p.decay_time, true);
+        voice.base_release2_index, decay_time, true);
     const double rate_scale =
         static_cast<double>(sample_rate_) / 44100.0;
     auto scaled_rate = [&](uint32_t rate) {
@@ -459,17 +468,48 @@ bool Sgp2Engine::drum_receives_note_off(const sgp2::Voice& voice_meta,
 // (including MSB 0) are redirected to XG bank 127 unless config.ini opts in.
 const Sgp2Engine::GsDrumOverride* Sgp2Engine::gs_drum_override(
     int channel, int note) const {
-    if (!gs_mode_ || note < 0 || note >= 128) {
+    if (note < 0 || note >= 128) {
         return nullptr;
     }
     const int ch = clamp_channel(channel);
     const int mode = parts_[static_cast<size_t>(ch)].gs_part_mode;
-    if (mode <= 0) {
-        return nullptr;
+    int map = 0;
+    if (mode >= 2) {
+        map = clamp_int(mode - 2, 0, 7);
+    } else if (mode == 1) {
+        map = 0;
     }
-    const int map = std::clamp(mode - 1, 0, 1);
     return &gs_drum_setup_[static_cast<size_t>(map)]
                           [static_cast<size_t>(note)];
+}
+
+Sgp2Engine::GsDrumOverride* Sgp2Engine::gs_drum_override_mut(
+    int channel, int note) {
+    if (note < 0 || note >= 128) {
+        return nullptr;
+    }
+    const int ch = clamp_channel(channel);
+    const int mode = parts_[static_cast<size_t>(ch)].gs_part_mode;
+    int map = 0;
+    if (mode >= 2) {
+        map = clamp_int(mode - 2, 0, 7);
+    } else if (mode == 1) {
+        map = 0;
+    }
+    return &gs_drum_setup_[static_cast<size_t>(map)]
+                          [static_cast<size_t>(note)];
+}
+
+int Sgp2Engine::resolve_midi_part(int channel) const {
+    if (channel < 0 || channel >= kPartCount) {
+        return -1;
+    }
+    for (size_t p = 0; p < parts_.size(); ++p) {
+        if (parts_[p].rcv_channel == static_cast<uint8_t>(channel)) {
+            return static_cast<int>(p);
+        }
+    }
+    return -1;
 }
 
 bool Sgp2Engine::normalize_channel10_bank(int channel, int* bank_msb,
@@ -492,12 +532,35 @@ bool Sgp2Engine::normalize_channel10_bank(int channel, int* bank_msb,
 Sgp2Engine::Part Sgp2Engine::make_default_part(int channel) const {
     Part p;
     p.channel = clamp_channel(channel);
+    p.rcv_channel = static_cast<uint8_t>(p.channel);
     // GM/XG default channel-10 drum bank; other parts default to bank 0.
     const bool drum_channel = p.channel == 9;
     p.bank_msb = p.active_bank_msb = drum_channel ? 0x7F : 0;
     p.bank_lsb = p.active_bank_lsb = 0;
     p.program = 0;
-    p.gs_part_mode = (gs_mode_ && drum_channel) ? 1 : 0;
+    p.gs_part_mode = (gs_mode_ && drum_channel) ? 2 : 0;
+    // XG Multi Part defaults (same layout as NativeEngine PartState).
+    p.xg_raw.fill(0);
+    for (int i = 0x15; i <= 0x1C; ++i) p.xg_raw[static_cast<size_t>(i)] = 64;
+    p.xg_raw[0x1D] = 64; p.xg_raw[0x1E] = 64; p.xg_raw[0x1F] = 64;
+    p.xg_raw[0x20] = 0x0A; p.xg_raw[0x21] = 0; p.xg_raw[0x22] = 0;
+    p.xg_raw[0x23] = 0x42; p.xg_raw[0x24] = 64; p.xg_raw[0x25] = 64;
+    p.xg_raw[0x26] = 0; p.xg_raw[0x27] = 0; p.xg_raw[0x28] = 0;
+    for (int i = 0x30; i <= 0x40; ++i) p.xg_raw[static_cast<size_t>(i)] = 1;
+    for (int i = 0x41; i <= 0x4C; ++i) p.xg_raw[static_cast<size_t>(i)] = 64;
+    p.xg_raw[0x4D] = 64; p.xg_raw[0x4E] = 64; p.xg_raw[0x4F] = 64;
+    p.xg_raw[0x50] = 0; p.xg_raw[0x51] = 0; p.xg_raw[0x52] = 0;
+    p.xg_raw[0x53] = 64; p.xg_raw[0x54] = 64; p.xg_raw[0x55] = 64;
+    p.xg_raw[0x56] = 0; p.xg_raw[0x57] = 0; p.xg_raw[0x58] = 0;
+    p.xg_raw[0x59] = 0x10; p.xg_raw[0x5A] = 64; p.xg_raw[0x5B] = 64;
+    p.xg_raw[0x5C] = 64; p.xg_raw[0x5D] = 0; p.xg_raw[0x5E] = 0;
+    p.xg_raw[0x5F] = 0;
+    p.xg_raw[0x60] = 0x11; p.xg_raw[0x61] = 64; p.xg_raw[0x62] = 64;
+    p.xg_raw[0x63] = 64; p.xg_raw[0x64] = 0; p.xg_raw[0x65] = 0;
+    p.xg_raw[0x66] = 0;
+    p.xg_raw[0x67] = 0; p.xg_raw[0x68] = 0;
+    p.xg_raw[0x69] = 64; p.xg_raw[0x6A] = 64; p.xg_raw[0x6B] = 64;
+    p.xg_raw[0x6C] = 64; p.xg_raw[0x6D] = 1; p.xg_raw[0x6E] = 127;
     return p;
 }
 
@@ -642,8 +705,8 @@ void Sgp2Engine::reset_all_parts() {
     }
 }
 
-void Sgp2Engine::reset_controllers(int channel) {
-    const int ch = clamp_channel(channel);
+void Sgp2Engine::reset_controllers_part(int part) {
+    const int ch = clamp_channel(part);
     Part& p = parts_[static_cast<size_t>(ch)];
     p.volume = 100;
     p.expression = 127;
@@ -660,6 +723,8 @@ void Sgp2Engine::reset_controllers(int channel) {
     p.filter_resonance = 64;
     p.reverb_send = 40;
     p.chorus_send = 0;
+    p.channel_pressure = 0;
+    p.poly_pressure.fill(0);
     p.sustain = false;
     p.portamento = false;
     p.attack_time = 64;
@@ -668,23 +733,44 @@ void Sgp2Engine::reset_controllers(int channel) {
     refresh_part_amp_rates(ch);
 }
 
+void Sgp2Engine::reset_controllers(int channel) {
+    if (channel < 0 || channel >= kPartCount) {
+        return;
+    }
+    const int ch = resolve_midi_part(channel);
+    if (ch < 0) {
+        return;
+    }
+    reset_controllers_part(ch);
+}
+
 void Sgp2Engine::reset_controllers() {
     for (int ch = 0; ch < kPartCount; ++ch) {
-        reset_controllers(ch);
+        reset_controllers_part(ch);
     }
 }
 
 void Sgp2Engine::reset() {
-    voices_ = {};
+    for (auto& voice : voices_) voice = Voice{};
     gs_mode_ = false;
-    master_volume_ = 127;
-    gs_drum_setup_ = {};
+    reset_master_state();
+    for (auto& table : gs_drum_setup_) table.fill(GsDrumOverride{});
     reset_all_parts();
     next_age_ = 1;
     tick_phase_ = 0;
     reset_effect1_parameters();
     effect_.reset_audio_state();
     effect_sample_pos_ = 0;
+}
+
+void Sgp2Engine::reset_master_state() {
+    master_volume_ = 127;
+    master_tune_cents_ = 0;
+    master_fine_tune_cents_ = 0;
+    master_coarse_tune_semitones_ = 0;
+    master_attenuation_ = 0;
+    master_attenuation_level_ = 0;
+    transpose_semitones_ = 0;
 }
 
 void Sgp2Engine::reset_effect1_parameters() {
@@ -770,7 +856,42 @@ void Sgp2Engine::update_voice_pitch(Voice& voice, double bend_semitones) {
     if (voice.channel >= 0 && voice.channel < kPartCount) {
         const Part& p = parts_[static_cast<size_t>(voice.channel)];
         semitones += static_cast<double>(p.coarse_tune_semitones) +
-                     static_cast<double>(p.fine_tune_cents) / 100.0;
+                     static_cast<double>(p.fine_tune_cents) / 100.0 +
+                     static_cast<double>(p.note_shift) +
+                     static_cast<double>(p.detune_cents) / 100.0;
+        if (voice.note >= 0 && voice.note < 128) {
+            semitones += static_cast<double>(
+                             p.scale_tuning[static_cast<size_t>(voice.note % 12)]) /
+                         100.0;
+        }
+        semitones += static_cast<double>(master_tune_cents_) / 100.0 +
+                     static_cast<double>(master_fine_tune_cents_) / 100.0 +
+                     static_cast<double>(master_coarse_tune_semitones_) +
+                     static_cast<double>(transpose_semitones_);
+        auto pitch_ctrl = [](uint8_t control, uint8_t value) -> int {
+            int c = static_cast<int>(control) - 64;
+            if (c < -24) c = -24;
+            if (c > 24) c = 24;
+            return (c * static_cast<int>(value) * 100) / 127;
+        };
+        int matrix_cents =
+            pitch_ctrl(p.xg_raw[0x1D], static_cast<uint8_t>(p.modulation)) +
+            pitch_ctrl(p.xg_raw[0x5A], p.ac_value[0]) +
+            pitch_ctrl(p.xg_raw[0x61], p.ac_value[1]);
+        if (p.channel_pressure != 0) {
+            auto clamp_ctrl = [](int v) { return v < -24 ? -24 : (v > 24 ? 24 : v); };
+            matrix_cents +=
+                clamp_ctrl(static_cast<int>(p.xg_raw[0x4D]) - 64) *
+                p.channel_pressure * 100 / 127;
+        }
+        if (voice.note >= 36 && voice.note <= 97 &&
+            p.poly_pressure[static_cast<size_t>(voice.note)] != 0) {
+            auto clamp_ctrl = [](int v) { return v < -24 ? -24 : (v > 24 ? 24 : v); };
+            matrix_cents +=
+                clamp_ctrl(static_cast<int>(p.xg_raw[0x53]) - 64) *
+                p.poly_pressure[static_cast<size_t>(voice.note)] * 100 / 127;
+        }
+        semitones += static_cast<double>(matrix_cents) / 100.0;
         if (voice.lfo_available) {
             // LFO output 0 (voice+284) is in the same fixed pitch units as
             // element+268: cents = fixed * 75 / 4096.
@@ -1434,6 +1555,17 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
             cents +=
                 static_cast<double>((gs_override->pitch_coarse - 60) * 100);
         }
+        if (gs_override->pitch_fine_set) {
+            cents += static_cast<double>(gs_override->pitch_fine - 64);
+        }
+        if (gs_override->attack_set) {
+            voice->attack_time_override = gs_override->attack;
+        }
+        if (gs_override->decay_set) {
+            voice->decay_time_override = gs_override->decay;
+        } else if (gs_override->decay2_set) {
+            voice->decay_time_override = gs_override->decay2;
+        }
     }
     voice->base_ratio = std::pow(2.0, cents / 1200.0);
     voice->pitch_ratio = voice->base_ratio;
@@ -1855,10 +1987,41 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
             // value 127 maps to the full +4800 endpoint.
             const Part& filter_part =
                 parts_[static_cast<size_t>(voice->channel)];
-            const int cc74 = clamp_int(filter_part.filter_cutoff, 0, 127);
+            const int cc74_base =
+                (gs_override != nullptr && gs_override->cutoff_set)
+                    ? gs_override->cutoff
+                    : filter_part.filter_cutoff;
+            const int cc74 = clamp_int(cc74_base, 0, 127);
             const int cc74_eff = cc74 == 127 ? 128 : cc74;
-            const int cutoff_offset =
-                clamp_int((cc74_eff - 64) * 75, -4800, 4800);
+            auto matrix_filter = [](uint8_t control, uint8_t value) -> int {
+                if (value == 0) return 0;
+                const int ctrl = static_cast<int>(control) - 64;
+                return ctrl != 0
+                           ? (ctrl * static_cast<int>(value)) >> 2
+                           : 0;
+            };
+            int matrix_filter_offset =
+                matrix_filter(filter_part.xg_raw[0x1E],
+                              static_cast<uint8_t>(filter_part.modulation)) +
+                matrix_filter(filter_part.xg_raw[0x5B],
+                              filter_part.ac_value[0]) +
+                matrix_filter(filter_part.xg_raw[0x62],
+                              filter_part.ac_value[1]);
+            if (filter_part.channel_pressure != 0) {
+                matrix_filter_offset +=
+                    matrix_filter(filter_part.xg_raw[0x4E],
+                                  static_cast<uint8_t>(
+                                      filter_part.channel_pressure));
+            }
+            if (note >= 36 && note <= 97) {
+                matrix_filter_offset +=
+                    matrix_filter(filter_part.xg_raw[0x54],
+                                  filter_part.poly_pressure[
+                                      static_cast<size_t>(note)]);
+            }
+            const int cutoff_offset = clamp_int(
+                (cc74_eff - 64) * 75 + matrix_filter_offset,
+                -4800, 4800);
             const int cutoff_hz =
                 std::clamp(base_cut + filter_mod + cutoff_offset, 4800, 19200);
             voice->filter_cutoff_hz = static_cast<double>(cutoff_hz);
@@ -1885,7 +2048,11 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                 // Part CC71 (part byte 27) applies sub_10012180: negative
                 // curve offsets subtract from the resonance value; positive
                 // offsets impose a floor of 16 + offset rather than adding.
-                const int cc71 = clamp_int(filter_part.filter_resonance, 0, 127);
+                const int cc71_base =
+                    (gs_override != nullptr && gs_override->resonance_set)
+                        ? gs_override->resonance
+                        : filter_part.filter_resonance;
+                const int cc71 = clamp_int(cc71_base, 0, 127);
                 if (cc71 != 64) {
                     const int curve = cc71 == 127 ? 64 : (cc71 - 64);
                     int delta = curve * 124;
@@ -2183,9 +2350,16 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
     if (!ready_ || velocity <= 0) {
         return false;
     }
-    const int ch = clamp_channel(channel);
+    if (channel < 0 || channel >= kPartCount) {
+        return false;
+    }
+    const int ch = resolve_midi_part(channel);
+    if (ch < 0) {
+        return false;
+    }
     const int n = clamp_note(note);
     Part& p = parts_[static_cast<size_t>(ch)];
+    if (p.xg_raw[0x35] == 0) return false;
     // Bank-select changes are pending until a program change commits the
     // patch. Reference SGP2 keeps the previously resolved voice when only
     // CC0/CC32 changes; note_on arguments mirror that raw bank state.
@@ -2201,7 +2375,30 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
     if (!p.active_voice_valid) {
         return false;
     }
+    if (n < p.note_limit_low || n > p.note_limit_high ||
+        velocity < p.velocity_limit_low ||
+        velocity > p.velocity_limit_high) {
+        return false;
+    }
+    if (p.velocity_sense_depth != 64 ||
+        p.velocity_sense_offset != 64) {
+        int adjusted =
+            ((velocity * p.velocity_sense_depth) >> 6) +
+            p.velocity_sense_offset - 64;
+        if (adjusted <= 0) {
+            return false;
+        }
+        if (adjusted > 127) adjusted = 127;
+        velocity = adjusted;
+    }
     const uint16_t voice_index = p.active_voice;
+    const bool drum_patch = metadata_.voices[voice_index].field1 != 0;
+    if (drum_patch) {
+        const GsDrumOverride* ov = gs_drum_override(ch, n);
+        if (ov != nullptr && ov->rcv_note_on_set && !ov->rcv_note_on) {
+            return false;
+        }
+    }
     auto matches = metadata_.find_entries(voice_index, static_cast<uint8_t>(n),
                                           static_cast<uint8_t>(std::clamp(velocity, 1, 127)),
                                           0);
@@ -2213,7 +2410,6 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
     if (matches.empty()) {
         return false;
     }
-    const bool drum_patch = metadata_.voices[voice_index].field1 != 0;
     if (p.mono_mode && !drum_patch) {
         // SGP2 mono mode: each new Note On stops the previous layer voices
         // and starts the new note's zone layers in the part's saved mono
@@ -2259,11 +2455,28 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
     // on this MIDI channel (hi-hat open/closed/pedal choke).
     int choke_group = drum_alt_group(
         metadata_.voices[voice_index], n);
-    if (metadata_.voices[voice_index].field1 != 0 && gs_mode_ &&
-        (ch == 9 || parts_[static_cast<size_t>(ch)].gs_part_mode != 0)) {
+    if (metadata_.voices[voice_index].field1 != 0) {
         const GsDrumOverride* ov = gs_drum_override(ch, n);
         if (ov != nullptr && ov->alt_group_set) {
             choke_group = ov->alt_group;
+        }
+    }
+    bool single_assign = !drum_patch && p.assign_mode == 0;
+    if (drum_patch) {
+        const GsDrumOverride* ov = gs_drum_override(ch, n);
+        if (ov != nullptr && ov->key_assign_set) {
+            single_assign = ov->key_assign == 0;
+        }
+    }
+    if (single_assign) {
+        for (auto& voice : voices_) {
+            if (voice.active && voice.channel == ch && voice.note == n) {
+                if (voice.ignore_note_off) {
+                    voice.low_priority = true;
+                } else {
+                    voice = Voice{};
+                }
+            }
         }
     }
     if (choke_group > 0) {
@@ -2316,12 +2529,16 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
 }
 
 void Sgp2Engine::note_off(int channel, int note) {
-    if (!ready_) {
+    if (!ready_ || channel < 0 || channel >= kPartCount) {
         return;
     }
-    const int ch = clamp_channel(channel);
+    const int ch = resolve_midi_part(channel);
+    if (ch < 0) {
+        return;
+    }
     const int n = clamp_note(note);
     Part& part = parts_[static_cast<size_t>(ch)];
+    if (part.xg_raw[0x35] == 0) return;
     const bool drum_patch =
         part.active_voice_valid && part.active_voice < metadata_.voices.size() &&
         metadata_.voices[part.active_voice].field1 != 0;
@@ -2400,17 +2617,11 @@ void Sgp2Engine::note_off(int channel, int note) {
     }
 }
 
-void Sgp2Engine::all_notes_off() {
-    for (int ch = 0; ch < kPartCount; ++ch) {
-        all_notes_off(ch);
-    }
-}
-
-void Sgp2Engine::all_notes_off(int channel) {
+void Sgp2Engine::all_notes_off_part(int part) {
     if (!ready_) {
         return;
     }
-    const int ch = clamp_channel(channel);
+    const int ch = clamp_channel(part);
     reset_mono_state(parts_[static_cast<size_t>(ch)]);
     for (auto& voice : voices_) {
         if (voice.active && voice.channel == ch) {
@@ -2423,18 +2634,27 @@ void Sgp2Engine::all_notes_off(int channel) {
     }
 }
 
-void Sgp2Engine::all_sound_off() {
-    for (auto& part : parts_) {
-        reset_mono_state(part);
+void Sgp2Engine::all_notes_off() {
+    for (int ch = 0; ch < kPartCount; ++ch) {
+        all_notes_off_part(ch);
     }
-    voices_ = {};
 }
 
-void Sgp2Engine::all_sound_off(int channel) {
+void Sgp2Engine::all_notes_off(int channel) {
+    if (!ready_ || channel < 0 || channel >= kPartCount) {
+        return;
+    }
+    const int ch = resolve_midi_part(channel);
+    if (ch >= 0) {
+        all_notes_off_part(ch);
+    }
+}
+
+void Sgp2Engine::all_sound_off_part(int part) {
     if (!ready_) {
         return;
     }
-    const int ch = clamp_channel(channel);
+    const int ch = clamp_channel(part);
     reset_mono_state(parts_[static_cast<size_t>(ch)]);
     for (auto& voice : voices_) {
         if (voice.active && voice.channel == ch) {
@@ -2443,12 +2663,37 @@ void Sgp2Engine::all_sound_off(int channel) {
     }
 }
 
-void Sgp2Engine::program_change(int channel, int program) {
-    if (!ready_) {
+void Sgp2Engine::all_sound_off() {
+    for (auto& part : parts_) {
+        reset_mono_state(part);
+    }
+    for (auto& voice : voices_) voice = Voice{};
+}
+
+void Sgp2Engine::all_sound_off(int channel) {
+    if (!ready_ || channel < 0 || channel >= kPartCount) {
         return;
     }
-    const int ch = clamp_channel(channel);
+    const int ch = resolve_midi_part(channel);
+    if (ch >= 0) {
+        all_sound_off_part(ch);
+    }
+}
+
+void Sgp2Engine::program_change(int channel, int program) {
+    if (!ready_ || channel < 0 || channel >= kPartCount) {
+        return;
+    }
+    const int ch = resolve_midi_part(channel);
+    if (ch < 0) {
+        return;
+    }
     Part& p = parts_[static_cast<size_t>(ch)];
+    if (p.xg_raw[0x32] == 0) return;
+    if (p.xg_raw[0x40] == 0) {
+        p.bank_msb = 0;
+        p.bank_lsb = 0;
+    }
     // Bank select is pending until the program change commits the active
     // patch. Invalid drum/configuration combinations use the reference
     // capital-tone fallback slots (see resolve_part_patch). Channel 10
@@ -2489,12 +2734,35 @@ void Sgp2Engine::apply_registered_parameter(int channel) {
 }
 
 void Sgp2Engine::control_change(int channel, int cc, int value) {
-    if (!ready_) {
+    if (!ready_ || channel < 0 || channel >= kPartCount) {
         return;
     }
-    const int ch = clamp_channel(channel);
+    const int ch = resolve_midi_part(channel);
+    if (ch < 0) {
+        return;
+    }
     const int v = std::clamp(value, 0, 127);
     Part& p = parts_[static_cast<size_t>(ch)];
+    if (p.xg_raw[0x33] == 0) return;
+    if ((cc == 0 || cc == 32) && p.xg_raw[0x40] == 0) return;
+    if (cc == 1 && p.xg_raw[0x38] == 0) return;
+    if (cc == 7 && p.xg_raw[0x39] == 0) return;
+    if (cc == 10 && p.xg_raw[0x3A] == 0) return;
+    if (cc == 11 && p.xg_raw[0x3B] == 0) return;
+    if (cc == 64 && p.xg_raw[0x3C] == 0) return;
+    if (cc == 65 && p.xg_raw[0x3D] == 0) return;
+    if (cc == 66 && p.xg_raw[0x3E] == 0) return;
+    if (cc == 67 && p.xg_raw[0x3F] == 0) return;
+    if ((cc == 100 || cc == 101) && p.xg_raw[0x36] == 0) return;
+    if ((cc == 98 || cc == 99) && p.xg_raw[0x37] == 0) return;
+    if (cc >= 0 && cc < 96) {
+        if (static_cast<uint8_t>(cc) == p.xg_raw[0x59]) {
+            p.ac_value[0] = static_cast<uint8_t>(v);
+        }
+        if (static_cast<uint8_t>(cc) == p.xg_raw[0x60]) {
+            p.ac_value[1] = static_cast<uint8_t>(v);
+        }
+    }
     switch (cc) {
         case 0:
             p.bank_msb = v;
@@ -2627,23 +2895,23 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
             // S-YXG2006LE has no variation effect; CC94 is ignored.
             break;
         case 120:
-            all_sound_off(ch);
+            all_sound_off_part(ch);
             break;
         case 121:
-            reset_controllers(ch);
+            reset_controllers_part(ch);
             apply_part_gains(ch);
             break;
         case 123:
         case 124:
         case 125:
-            all_notes_off(ch);
+            all_notes_off_part(ch);
             break;
         case 126:
             // SGP2 part+7: values 0..16 set mono (sub_10025460 case 126).
             if (v <= 16) {
                 p.mono_mode = true;
                 reset_mono_state(p);
-                all_notes_off(ch);
+                all_notes_off_part(ch);
             }
             break;
         case 127:
@@ -2651,7 +2919,7 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
             if (v == 0) {
                 p.mono_mode = false;
                 reset_mono_state(p);
-                all_notes_off(ch);
+                all_notes_off_part(ch);
             }
             break;
         default:
@@ -2660,205 +2928,904 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
 }
 
 void Sgp2Engine::pitch_bend(int channel, int lsb, int msb) {
-    if (!ready_) {
+    if (!ready_ || channel < 0 || channel >= kPartCount) {
         return;
     }
-    const int ch = clamp_channel(channel);
-    parts_[static_cast<size_t>(ch)].bend =
-        ((msb & 0x7F) << 7) | (lsb & 0x7F);
+    const int ch = resolve_midi_part(channel);
+    if (ch < 0) {
+        return;
+    }
+    Part& p = parts_[static_cast<size_t>(ch)];
+    if (p.xg_raw[0x30] == 0) return;
+    p.bend = ((msb & 0x7F) << 7) | (lsb & 0x7F);
 }
 
 void Sgp2Engine::channel_pressure(int channel, int value) {
-    (void)channel;
-    (void)value;
+    if (!ready_ || channel < 0 || channel >= kPartCount) {
+        return;
+    }
+    const int ch = resolve_midi_part(channel);
+    if (ch < 0) return;
+    Part& p = parts_[static_cast<size_t>(ch)];
+    if (p.xg_raw[0x31] == 0) return;
+    p.channel_pressure = std::clamp(value, 0, 127);
 }
 
 void Sgp2Engine::poly_aftertouch(int channel, int note, int value) {
-    (void)channel;
-    (void)note;
-    (void)value;
-}
-
-void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
-    if (!ready_ || bytes.size() < 5 || bytes[0] != 0xF0) {
+    if (!ready_ || channel < 0 || channel >= kPartCount ||
+        note < 0 || note >= 128) {
         return;
     }
-    bool reset_parts = false;
-    bool gm_reset = false;
-    bool gm2_reset = false;
-    bool xg_reset = false;
-    bool gs_reset = false;
-    if (bytes.size() >= 5 && bytes[1] == 0x7E && bytes[3] == 0x09 &&
-        (bytes[4] == 0x01 || bytes[4] == 0x03)) {
-        reset_parts = true;  // GM / GM2 reset
-        if (bytes[4] == 0x03) {
-            gm2_reset = true;
-        } else {
-            gm_reset = true;
+    const int ch = resolve_midi_part(channel);
+    if (ch < 0) return;
+    Part& p = parts_[static_cast<size_t>(ch)];
+    if (p.xg_raw[0x34] == 0) return;
+    p.poly_pressure[static_cast<size_t>(note)] =
+        static_cast<uint8_t>(std::clamp(value, 0, 127));
+}
+
+void Sgp2Engine::apply_xg_parameter(uint32_t address, const uint8_t* data,
+                                    size_t len) {
+    if (data == nullptr || len == 0) return;
+    const uint8_t hi = static_cast<uint8_t>((address >> 16) & 0x7Fu);
+    const uint8_t mid = static_cast<uint8_t>((address >> 8) & 0x7Fu);
+    const uint8_t lo = static_cast<uint8_t>(address & 0x7Fu);
+
+    if (hi == 0x00 && mid == 0x00) {
+        switch (lo) {
+            case 0x00:
+                if (len >= 4) {
+                    const int d1 = clamp_int(static_cast<int>(data[1] & 0x7Fu), 0, 7);
+                    const int d2 = clamp_int(static_cast<int>(data[2] & 0x7Fu), 0, 15);
+                    const int d3 = clamp_int(static_cast<int>(data[3] & 0x7Fu), 0, 15);
+                    const int raw = ((d1 << 8) | (d2 << 4) | d3) - 0x400;
+                    master_tune_cents_ = clamp_int(raw / 10, -102, 102);
+                }
+                break;
+            case 0x04:
+                master_volume_ = clamp_int(static_cast<int>(data[0] & 0x7Fu), 0, 127);
+                break;
+            case 0x05:
+                master_attenuation_ =
+                    static_cast<uint8_t>(clamp_int(static_cast<int>(data[0] & 0x7Fu), 0, 127));
+                master_attenuation_level_ =
+                    sysex_tables::kMasterAttenuation[127 - master_attenuation_];
+                break;
+            case 0x06:
+                transpose_semitones_ = clamp_int(
+                    static_cast<int>(data[0] & 0x7Fu) - 64, -24, 24);
+                break;
+            case 0x7D: {
+                const int table = static_cast<int>(data[0] & 0x7Fu);
+                if (table < 8) {
+                    gs_drum_setup_[static_cast<size_t>(table)].fill(
+                        GsDrumOverride{});
+                }
+                break;
+            }
+            case 0x7E:
+            case 0x7F:
+                for (auto& voice : voices_) voice = Voice{};
+                gs_mode_ = false;
+                reset_master_state();
+                for (auto& table : gs_drum_setup_) {
+                    table.fill(GsDrumOverride{});
+                }
+                reset_all_parts();
+                reset_effect1_parameters();
+                effect_.reset_audio_state();
+                effect_sample_pos_ = 0;
+                break;
+            default: break;
         }
-    } else if (bytes.size() >= 8 && bytes[1] == 0x43 && bytes[2] == 0x10 &&
-               bytes[3] == 0x4C && bytes[4] == 0x00 && bytes[5] == 0x00 &&
-               bytes[6] == 0x7E && bytes[7] == 0x00) {
-        reset_parts = true;  // XG System On reset
-        xg_reset = true;
-    } else if (bytes.size() >= 9 && bytes[1] == 0x41 &&
-               bytes[3] == 0x42 && bytes[4] == 0x12 &&
-               ((bytes[5] == 0x40 && bytes[6] == 0x00 &&
-                 bytes[7] == 0x7F) ||
-                (bytes[5] == 0x00 && bytes[6] == 0x00 &&
-                 bytes[7] == 0x7F)) &&
-               bytes[8] == 0x00) {
-        // RG/GS reset: 41 1n 42 12 40 00 7F 00 chk, plus the legacy
-        // 00 00 7F 00 address form. Other GS DT1 messages (part/system
-        // parameters, effect setup) must not reset the engine.
-        reset_parts = true;
-        gs_reset = true;
+        return;
     }
-    if (!reset_parts) {
-        const size_t data_end = bytes.back() == 0xF7
-            ? bytes.size() - 1 : bytes.size();
-        // GS DT1 parameter edits (non-reset): apply master volume and GS
-        // drum setup; other GS part/effect blocks are non-reset messages.
-        if (bytes.size() >= 8 && bytes[1] == 0x41 && bytes[3] == 0x42 &&
-            bytes[4] == 0x12) {
-            const int hi = bytes[5];
-            const int mid = bytes[6];
-            const int lo = bytes[7];
-            if (data_end > 8) {
-                const int value = bytes[8] & 0x7F;
-                if (hi == 0x40 && mid == 0x00 && lo == 0x04) {
-                    master_volume_ = value;
-                    return;
-                }
-                if (hi == 0x40 && (mid & 0xF0) == 0x10) {
-                    static constexpr uint8_t kGsPartToChannel[16] = {
-                        9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15};
-                    const int ch = kGsPartToChannel[mid & 0x0F];
-                    if (lo == 0x15) {
-                        parts_[static_cast<size_t>(ch)].gs_part_mode =
-                            (value <= 2) ? value : 0;
-                    } else if (lo == 0x19) {
-                        parts_[static_cast<size_t>(ch)].volume = value;
-                        apply_part_gains(ch);
-                    } else if (lo == 0x1C) {
-                        parts_[static_cast<size_t>(ch)].pan = value;
-                        apply_part_gains(ch);
-                    }
-                    return;
-                }
-                if (hi == 0x40 && (mid & 0xF0) == 0x20) {
-                    static constexpr uint8_t kGsPartToChannel[16] = {
-                        9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15};
-                    const int ch = kGsPartToChannel[mid & 0x0F];
-                    if (lo == 0x10) {
-                        // GS Bend Pitch Control (40 2n 10): value 64 is
-                        // zero bend range, 76 is the 12-semitone range used
-                        // by MIRROR.MID. The default cap matches SGP2's
-                        // 0..24 semitone limit; allow_extended_pitch_bend
-                        // raises it to 127 semitones like the XG/RPN paths.
-                        parts_[static_cast<size_t>(ch)].bend_range_cents =
-                            clamp_int(value - 64, 0,
-                                      allow_extended_pitch_bend_ ? 127 : 24) *
-                            100;
-                    }
-                    return;
-                }
-                if (hi == 0x41) {
-                    // GS Drum Setup: 41 mP rr, map=(m>>4)&1, parameter=P,
-                    // note=rr. Default GS rhythm part uses map 0.
-                    const int map = (mid >> 4) & 1;
-                    const int param = mid & 0x0F;
-                    const int note = lo;
-                    if (param >= 1 && param <= 8 && note < 128) {
-                        GsDrumOverride& d =
-                            gs_drum_setup_[static_cast<size_t>(map)]
-                                          [static_cast<size_t>(note)];
-                        switch (param) {
-                            case 1:
-                                d.pitch_set = true;
-                                d.pitch_coarse = value;
-                                break;
-                            case 2:
-                                d.level_set = true;
-                                d.level = value;
-                                break;
-                            case 3:
-                                d.alt_group_set = true;
-                                d.alt_group = value;
-                                break;
-                            case 4:
-                                d.pan_set = true;
-                                d.pan = value;
-                                break;
-                            case 5:
-                                d.reverb_set = true;
-                                d.reverb_send = value;
-                                break;
-                            case 6:
-                                d.chorus_set = true;
-                                d.chorus_send = value;
-                                break;
-                            case 7:
-                                d.rcv_note_off_set = true;
-                                d.rcv_note_off = (value & 1) != 0;
-                                break;
-                            case 8:
-                                d.rcv_note_on_set = true;
-                                d.rcv_note_on = (value & 1) != 0;
-                                break;
-                            default:
-                                break;
+
+    if (hi == 0x02 && mid == 0x01) {
+        for (size_t i = 0, off = static_cast<size_t>(lo);
+             i < len && off < effect1_params_.size(); ++i, ++off) {
+            effect_.write_xg_byte(static_cast<int>(off), data[i] & 0x7Fu,
+                                  effect1_params_.data());
+        }
+        return;
+    }
+
+    if (hi == 0x08) {
+        const int channel = static_cast<int>(mid & 0x0Fu);
+        Part& p = parts_[static_cast<size_t>(channel)];
+        size_t pos = 0;
+        while (pos < len) {
+            const int low = static_cast<int>(lo) + static_cast<int>(pos);
+            const int value = static_cast<int>(data[pos] & 0x7Fu);
+            if (low >= 0 && low < static_cast<int>(p.xg_raw.size())) {
+                p.xg_raw[static_cast<size_t>(low)] = static_cast<uint8_t>(value);
+            }
+            if (low >= 0x30 && low <= 0x40) {
+                p.xg_raw[static_cast<size_t>(low)] =
+                    static_cast<uint8_t>(value ? 1 : 0);
+            }
+            switch (low) {
+                case 0x00: {
+                    const int requested = clamp_int(value, 0, 64);
+                    int total = requested;
+                    for (size_t other = 0; other < parts_.size(); ++other) {
+                        if (static_cast<int>(other) != channel) {
+                            total += parts_[other].element_reserve;
                         }
                     }
-                    return;
+                    if (total <= 512) p.element_reserve = requested;
+                    break;
+                }
+                case 0x01: p.bank_msb = value; break;
+                case 0x02: p.bank_lsb = value; break;
+                case 0x03:
+                    p.program = value;
+                    commit_part_patch(p, p.bank_msb, p.bank_lsb, value);
+                    break;
+                case 0x04: p.rcv_channel = static_cast<uint8_t>(value >= 0x40 ? 127 : value); break;
+                case 0x05:
+                    p.mono_mode = (value == 0);
+                    reset_mono_state(p);
+                    break;
+                case 0x06: {
+                    int assign = clamp_int(value, 0, 2);
+                    if (assign == 2 && p.gs_part_mode == 0) assign = 1;
+                    p.assign_mode = assign;
+                    break;
+                }
+                case 0x07: {
+                    int mode = value;
+                    if (!gs_mode_) {
+                        if (mode >= 10) mode = 1;
+                    } else if (mode == 1) {
+                        mode = 2;
+                    }
+                    p.gs_part_mode = clamp_int(mode, 0, 9);
+                    break;
+                }
+                case 0x08:
+                    p.note_shift = clamp_int(value, 40, 88) - 64;
+                    break;
+                case 0x09:
+                    if (pos + 1 < len) {
+                        const int b1 = clamp_int(value, 0, 15);
+                        const int b2 = clamp_int(
+                            static_cast<int>(data[pos + 1] & 0x7Fu), 0, 15);
+                        p.xg_raw[0x09] = static_cast<uint8_t>(b1);
+                        p.xg_raw[0x0A] = static_cast<uint8_t>(b2);
+                        const int raw = (b1 << 4) | b2;
+                        const double ratio =
+                            1.0 + (static_cast<double>(raw - 0x80) / 10.0) / 220.0;
+                        p.detune_cents = static_cast<int>(
+                            std::llround(1200.0 * std::log2(ratio)));
+                        ++pos;
+                    }
+                    break;
+                case 0x0B: p.volume = value; apply_part_gains(channel); break;
+                case 0x0C: p.velocity_sense_depth = value; break;
+                case 0x0D: p.velocity_sense_offset = value; break;
+                case 0x0E: p.pan = value; apply_part_gains(channel); break;
+                case 0x0F: p.note_limit_low = value; break;
+                case 0x10: p.note_limit_high = value; break;
+                case 0x11: p.dry_level = value; break;
+                case 0x12: p.chorus_send = value; break;
+                case 0x13: p.reverb_send = value; break;
+                case 0x14: p.variation_send = value; break;
+                case 0x15: p.vibrato_rate = value; break;
+                case 0x16:
+                    p.vibrato_depth = clamp_int((value - 64) * 2, 0, 127);
+                    break;
+                case 0x17: p.vibrato_delay = value; break;
+                case 0x18: p.filter_cutoff = value; break;
+                case 0x19: p.filter_resonance = value; break;
+                case 0x1A:
+                    p.attack_time = value;
+                    refresh_part_amp_rates(channel);
+                    break;
+                case 0x1B:
+                    p.decay_time = value;
+                    refresh_part_amp_rates(channel);
+                    break;
+                case 0x1C:
+                    p.release_time = value;
+                    refresh_part_amp_rates(channel);
+                    break;
+                case 0x23:
+                    p.bend_range_cents =
+                        clamp_int(value - 64, 0,
+                                  allow_extended_pitch_bend_ ? 127 : 24) * 100;
+                    break;
+                case 0x30: case 0x31: case 0x32: case 0x33:
+                case 0x34: case 0x35: case 0x36: case 0x37:
+                case 0x38: case 0x39: case 0x3A: case 0x3B:
+                case 0x3C: case 0x3D: case 0x3E: case 0x3F:
+                case 0x40:
+                    break;
+                case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46:
+                case 0x47: case 0x48: case 0x49: case 0x4A: case 0x4B: case 0x4C:
+                    p.scale_tuning[static_cast<size_t>(low - 0x41)] =
+                        clamp_int(value - 64, -64, 63);
+                    break;
+                case 0x59:
+                    p.xg_raw[0x59] = static_cast<uint8_t>(clamp_int(value, 0, 0x5F));
+                    break;
+                case 0x60:
+                    p.xg_raw[0x60] = static_cast<uint8_t>(clamp_int(value, 0, 0x5F));
+                    break;
+                case 0x67: p.portamento = (value != 0); break;
+                case 0x68: p.portamento_time = value; break;
+                case 0x6D: p.velocity_limit_low = clamp_int(value, 1, 127); break;
+                case 0x6E: p.velocity_limit_high = value; break;
+                default: break;
+            }
+            ++pos;
+        }
+        return;
+    }
+
+    if (hi >= 0x30 && hi <= 0x37) {
+        const int table = static_cast<int>(hi & 0x07u);
+        const int note = static_cast<int>(mid & 0x7Fu);
+        if (note < 13 || note > 91) return;
+        GsDrumOverride& d =
+            gs_drum_setup_[static_cast<size_t>(table)][static_cast<size_t>(note)];
+        const int value = static_cast<int>(data[0] & 0x7Fu);
+        switch (lo) {
+            case 0x00:
+                d.pitch_set = true;
+                d.pitch_coarse = 60 + (value - 64);
+                break;
+            case 0x01:
+                d.pitch_fine_set = true;
+                d.pitch_fine = value;
+                break;
+            case 0x02: d.level_set = true; d.level = value; break;
+            case 0x03: d.alt_group_set = true; d.alt_group = value; break;
+            case 0x04: d.pan_set = true; d.pan = value; break;
+            case 0x05: d.reverb_set = true; d.reverb_send = value; break;
+            case 0x06: d.chorus_set = true; d.chorus_send = value; break;
+            case 0x07: d.variation_set = true; d.variation_send = value; break;
+            case 0x08: d.key_assign_set = true; d.key_assign = value ? 1 : 0; break;
+            case 0x09: d.rcv_note_off_set = true; d.rcv_note_off = value != 0; break;
+            case 0x0A: d.rcv_note_on_set = true; d.rcv_note_on = value != 0; break;
+            case 0x0B: d.cutoff_set = true; d.cutoff = value; break;
+            case 0x0C: d.resonance_set = true; d.resonance = value; break;
+            case 0x0D: d.attack_set = true; d.attack = value; break;
+            case 0x0E: d.decay_set = true; d.decay = value; break;
+            case 0x0F: d.decay2_set = true; d.decay2 = value; break;
+            default: break;
+        }
+        return;
+    }
+}
+
+void Sgp2Engine::apply_gs_parameter(uint32_t address, const uint8_t* data,
+                                    size_t len) {
+    if (data == nullptr || len == 0) return;
+    const uint8_t hi = static_cast<uint8_t>((address >> 16) & 0x7Fu);
+    const uint8_t mid = static_cast<uint8_t>((address >> 8) & 0x7Fu);
+    const uint8_t lo = static_cast<uint8_t>(address & 0x7Fu);
+    static constexpr uint8_t kGsPartToChannel[16] = {
+        9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15};
+
+    if (hi == 0x40 && mid == 0x00) {
+        switch (lo) {
+            case 0x00:
+                if (len >= 4) {
+                    const int d1 = clamp_int(static_cast<int>(data[1] & 0x7Fu), 0, 7);
+                    const int d2 = clamp_int(static_cast<int>(data[2] & 0x7Fu), 0, 15);
+                    const int d3 = clamp_int(static_cast<int>(data[3] & 0x7Fu), 0, 15);
+                    const int raw = ((d1 << 8) | (d2 << 4) | d3) - 0x400;
+                    master_tune_cents_ = clamp_int(raw / 10, -102, 102);
+                }
+                return;
+            case 0x04:
+                master_volume_ = clamp_int(static_cast<int>(data[0] & 0x7Fu), 0, 127);
+                return;
+            case 0x05:
+                transpose_semitones_ = clamp_int(
+                    clamp_int(static_cast<int>(data[0] & 0x7Fu), 40, 88) - 64,
+                    -24, 24);
+                return;
+            case 0x06: return;
+            default: return;
+        }
+    }
+
+    if (hi == 0x40 && mid == 0x01) {
+        if (lo >= 0x10 && lo <= 0x1F) {
+            int values[16];
+            for (int i = 0; i < 16; ++i) {
+                values[i] = parts_[kGsPartToChannel[i]].element_reserve;
+            }
+            int sum = 0;
+            for (int i = 0; i < 16; ++i) {
+                const size_t input = static_cast<size_t>((lo - 0x10) + i);
+                if (input < len) {
+                    values[i] = clamp_int(static_cast<int>(data[input] & 0x7Fu), 0, 64);
+                }
+                sum += values[i];
+            }
+            if (sum <= 512) {
+                for (int i = 0; i < 16; ++i) {
+                    parts_[kGsPartToChannel[i]].element_reserve = values[i];
                 }
             }
             return;
         }
-        // XG parameter change: F0 43 1n 4C hh mm ll dd... F7.  Address
-        // 02 01 00..7F is the Effect1 block; address 08 nn 23 is the
-        // multipart Bend Pitch Control parameter.
-        if (bytes.size() >= 9 && bytes[1] == 0x43 && bytes[3] == 0x4C) {
-            const int hh = bytes[4];
-            const int mm = bytes[5];
-            const int ll = bytes[6];
-            if (hh == 0x02 && mm == 0x01 && ll < 0x80) {
-                for (size_t i = 7, off = static_cast<size_t>(ll);
-                     i < data_end && off < effect1_params_.size();
-                     ++i, ++off) {
-                    effect_.write_xg_byte(static_cast<int>(off),
-                                          bytes[i] & 0x7Fu,
-                                          effect1_params_.data());
+        const int value = static_cast<int>(data[0] & 0x7Fu);
+        auto write_eff = [&](int offset, uint8_t v) {
+            effect_.write_xg_byte(offset, v, effect1_params_.data());
+        };
+        auto gs_reverb_type = [](int idx) -> uint8_t {
+            static constexpr uint8_t kMsb[8] = {2, 2, 2, 1, 1, 4, 0, 0};
+            return kMsb[idx < 8 ? idx : 7];
+        };
+        auto gs_reverb_lsb = [](int idx) -> uint8_t {
+            static constexpr uint8_t kLsb[8] = {0, 1, 2, 0, 1, 0, 0, 0};
+            return kLsb[idx < 8 ? idx : 7];
+        };
+        switch (lo) {
+            case 0x30: {
+                const int idx = value < 8 ? value : 7;
+                write_eff(0, gs_reverb_type(idx));
+                write_eff(1, gs_reverb_lsb(idx));
+                for (int i = 0; i < 10; ++i) {
+                    write_eff(2 + i, sysex_tables::kGsReverbMacroParams[idx][i]);
                 }
-            } else if (hh == 0x08) {
-                const int ch = mm & 0x0F;
-                for (size_t i = 7, off = static_cast<size_t>(ll);
-                     i < data_end && off < 0x80; ++i, ++off) {
-                    if (off == 0x23) {
-                        parts_[static_cast<size_t>(ch)].bend_range_cents =
-                            clamp_int((bytes[i] & 0x7F) - 64, 0,
-                                      allow_extended_pitch_bend_ ? 127 : 24) *
-                            100;
-                    }
+                for (int i = 0; i < 6; ++i) {
+                    write_eff(16 + i, sysex_tables::kGsReverbMacroParams[idx][10 + i]);
                 }
+                break;
+            }
+            case 0x31: {
+                const int idx = value < 8 ? value : 7;
+                write_eff(0, gs_reverb_type(idx));
+                write_eff(1, gs_reverb_lsb(idx));
+                for (int i = 0; i < 10; ++i) {
+                    write_eff(2 + i, sysex_tables::kGsReverbCharacterParams[idx][i]);
+                }
+                for (int i = 0; i < 6; ++i) {
+                    write_eff(16 + i, sysex_tables::kGsReverbCharacterParams[idx][10 + i]);
+                }
+                break;
+            }
+            case 0x32:
+                write_eff(6, sysex_tables::kGsReverbPreLpfMap[value < 8 ? value : 7]);
+                break;
+            case 0x33: write_eff(12, static_cast<uint8_t>(value)); break;
+            case 0x34:
+                write_eff(2, sysex_tables::kGsReverbTimeMap[value & 0x7F]);
+                break;
+            case 0x35: break;
+            case 0x36: case 0x37: break;
+            case 0x38: {
+                const int idx = value < 8 ? value : 7;
+                write_eff(32, 0x41);
+                write_eff(33, 0);
+                for (int i = 0; i < 4; ++i) {
+                    write_eff(34 + i, sysex_tables::kGsChorusMacroParams[idx][i]);
+                }
+                break;
+            }
+            case 0x39: break;
+            case 0x3A: write_eff(44, static_cast<uint8_t>(value)); break;
+            case 0x3B:
+                write_eff(36, static_cast<uint8_t>(64 + (value >> 1)));
+                break;
+            case 0x3C: write_eff(37, static_cast<uint8_t>(value)); break;
+            case 0x3D:
+                write_eff(34, static_cast<uint8_t>(
+                                  std::min(127, value * 8 / 3)));
+                break;
+            case 0x3E:
+                write_eff(35, static_cast<uint8_t>(
+                                  std::min(127, value * 4 / 3)));
+                break;
+            case 0x3F: write_eff(46, static_cast<uint8_t>(value)); break;
+            default: break;
+        }
+        return;
+    }
+
+    if (hi == 0x41) {
+        const int map = (mid >> 4) & 0x01;
+        const int param = mid & 0x0F;
+        const int note = lo;
+        if (param >= 1 && param <= 8 && note >= 25 && note <= 88) {
+            GsDrumOverride& d =
+                gs_drum_setup_[static_cast<size_t>(map)][static_cast<size_t>(note)];
+            const int value = static_cast<int>(data[0] & 0x7Fu);
+            switch (param) {
+                case 1: d.pitch_set = true; d.pitch_coarse = value; break;
+                case 2: d.level_set = true; d.level = value; break;
+                case 3: d.alt_group_set = true; d.alt_group = value; break;
+                case 4: d.pan_set = true; d.pan = value; break;
+                case 5: d.reverb_set = true; d.reverb_send = value; break;
+                case 6: d.chorus_set = true; d.chorus_send = value; break;
+                case 7: d.rcv_note_off_set = true; d.rcv_note_off = value != 0; break;
+                case 8: d.rcv_note_on_set = true; d.rcv_note_on = value != 0; break;
+                default: break;
             }
         }
         return;
     }
-    voices_ = {};
-    gs_mode_ = gs_reset;
-    master_volume_ = 127;
-    gs_drum_setup_ = {};
-    reset_all_parts();
-    reset_effect1_parameters();
-    effect_.reset_audio_state();
-    effect_sample_pos_ = 0;
-    // SGP2 uses bank MSB 127 for GM/XG channel-10 drums, but selects the
-    // GM2/GS drum bank (bank MSB 120) after GM2 and GS resets.
-    if (gm2_reset || gs_reset) {
-        commit_part_patch(parts_[9], 120, 0, 0);
-    } else if (gm_reset || xg_reset) {
-        commit_part_patch(parts_[9], 0x7F, 0, 0);
+
+    if (hi == 0x40 && (mid & 0xF0u) == 0x10u) {
+        const int channel = kGsPartToChannel[mid & 0x0Fu];
+        Part& p = parts_[static_cast<size_t>(channel)];
+        if (lo == 0x00) {
+            if (len >= 2) {
+                const int bank = static_cast<int>(data[0] & 0x7Fu);
+                const int program = static_cast<int>(data[1] & 0x7Fu);
+                p.bank_msb = bank;
+                p.bank_lsb = 0;
+                p.program = program;
+                commit_part_patch(p, bank, 0, program);
+            }
+            return;
+        }
+        if (lo == 0x01) return;
+        if (lo == 0x17) {
+            if (len >= 2) {
+                const int b1 = clamp_int(static_cast<int>(data[0] & 0x7Fu), 0, 15);
+                const int b2 = clamp_int(static_cast<int>(data[1] & 0x7Fu), 0, 15);
+                p.xg_raw[0x09] = static_cast<uint8_t>(b1);
+                p.xg_raw[0x0A] = static_cast<uint8_t>(b2);
+                const int raw = (b1 << 4) | b2;
+                const double ratio =
+                    1.0 + (static_cast<double>(raw - 0x80) / 10.0) / 220.0;
+                p.detune_cents = static_cast<int>(
+                    std::llround(1200.0 * std::log2(ratio)));
+            }
+            return;
+        }
+        if (lo == 0x18) return;
+        const int value = static_cast<int>(data[0] & 0x7Fu);
+        switch (lo) {
+            case 0x02: p.rcv_channel = static_cast<uint8_t>(value >= 0x40 ? 127 : value); break;
+            case 0x03: case 0x04: case 0x05: case 0x06: case 0x07:
+            case 0x08: case 0x09: case 0x0A: case 0x0B: case 0x0C:
+            case 0x0D: case 0x0E: case 0x0F: case 0x10: case 0x11:
+            case 0x12:
+                p.xg_raw[static_cast<size_t>(0x30 + (lo - 0x03))] =
+                    static_cast<uint8_t>(value ? 1 : 0);
+                break;
+            case 0x13: p.mono_mode = (value == 0); reset_mono_state(p); break;
+            case 0x14: {
+                int assign = clamp_int(value, 0, 2);
+                if (assign == 2) assign = 1;
+                p.assign_mode = assign;
+                break;
+            }
+            case 0x15: {
+                int mode = 0;
+                if (value == 1) mode = 2;
+                else if (value == 2) mode = 3;
+                else if (value >= 3) mode = 2;
+                p.gs_part_mode = mode;
+                break;
+            }
+            case 0x16: p.note_shift = clamp_int(value, 40, 88) - 64; break;
+            case 0x19: p.volume = value; apply_part_gains(channel); break;
+            case 0x1A: p.velocity_sense_depth = value; break;
+            case 0x1B: p.velocity_sense_offset = value; break;
+            case 0x1C: p.pan = value; apply_part_gains(channel); break;
+            case 0x1D: p.note_limit_low = value; break;
+            case 0x1E: p.note_limit_high = value; break;
+            case 0x1F:
+                p.xg_raw[0x59] = static_cast<uint8_t>(clamp_int(value, 0, 0x5F));
+                break;
+            case 0x20:
+                p.xg_raw[0x60] = static_cast<uint8_t>(clamp_int(value, 0, 0x5F));
+                break;
+            case 0x21: p.chorus_send = value; break;
+            case 0x22: p.reverb_send = value; break;
+            case 0x23: p.xg_raw[0x40] = static_cast<uint8_t>(value ? 1 : 0); break;
+            case 0x30: p.vibrato_rate = value; break;
+            case 0x31:
+                p.vibrato_depth = clamp_int((value - 64) * 2, 0, 127);
+                break;
+            case 0x32: p.filter_cutoff = value; break;
+            case 0x33: p.filter_resonance = value; break;
+            case 0x34:
+                p.attack_time = value;
+                refresh_part_amp_rates(channel);
+                break;
+            case 0x35:
+                p.decay_time = value;
+                refresh_part_amp_rates(channel);
+                break;
+            case 0x36:
+                p.release_time = value;
+                refresh_part_amp_rates(channel);
+                break;
+            case 0x37: p.vibrato_delay = value; break;
+            case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45:
+            case 0x46: case 0x47: case 0x48: case 0x49: case 0x4A: case 0x4B:
+                if (gs_mode_) {
+                    p.scale_tuning[static_cast<size_t>(lo - 0x40)] =
+                        clamp_int(value - 64, -64, 63);
+                }
+                break;
+            default: break;
+        }
+        return;
+    }
+
+    if (hi == 0x40 && (mid & 0xF0u) == 0x20u) {
+        const int channel = kGsPartToChannel[mid & 0x0Fu];
+        Part& p = parts_[static_cast<size_t>(channel)];
+        const int value = static_cast<int>(data[0] & 0x7Fu);
+        switch (lo) {
+            case 0x00:
+                p.xg_raw[0x1D] = static_cast<uint8_t>(
+                    clamp_int(value, 40, 88));
+                break;
+            case 0x01: p.xg_raw[0x1E] = static_cast<uint8_t>(value); break;
+            case 0x02: p.xg_raw[0x1F] = static_cast<uint8_t>(value); break;
+            case 0x04: p.xg_raw[0x20] = static_cast<uint8_t>(value); break;
+            case 0x05: p.xg_raw[0x21] = static_cast<uint8_t>(value); break;
+            case 0x06: p.xg_raw[0x22] = static_cast<uint8_t>(value); break;
+            case 0x10:
+                p.bend_range_cents =
+                    clamp_int(value - 64, 0,
+                              allow_extended_pitch_bend_ ? 127 : 24) * 100;
+                p.xg_raw[0x23] = static_cast<uint8_t>(value);
+                break;
+            case 0x11: p.xg_raw[0x24] = static_cast<uint8_t>(value); break;
+            case 0x12: p.xg_raw[0x25] = static_cast<uint8_t>(value); break;
+            case 0x14: p.xg_raw[0x26] = static_cast<uint8_t>(value); break;
+            case 0x15: p.xg_raw[0x27] = static_cast<uint8_t>(value); break;
+            case 0x16: p.xg_raw[0x28] = static_cast<uint8_t>(value); break;
+            case 0x20: p.xg_raw[0x4D] = static_cast<uint8_t>(value); break;
+            case 0x21: p.xg_raw[0x4E] = static_cast<uint8_t>(value); break;
+            case 0x22: p.xg_raw[0x4F] = static_cast<uint8_t>(value); break;
+            case 0x24: p.xg_raw[0x50] = static_cast<uint8_t>(value); break;
+            case 0x25: p.xg_raw[0x51] = static_cast<uint8_t>(value); break;
+            case 0x26: p.xg_raw[0x52] = static_cast<uint8_t>(value); break;
+            case 0x30: p.xg_raw[0x53] = static_cast<uint8_t>(value); break;
+            case 0x31: p.xg_raw[0x54] = static_cast<uint8_t>(value); break;
+            case 0x32: p.xg_raw[0x55] = static_cast<uint8_t>(value); break;
+            case 0x34: p.xg_raw[0x56] = static_cast<uint8_t>(value); break;
+            case 0x35: p.xg_raw[0x57] = static_cast<uint8_t>(value); break;
+            case 0x36: p.xg_raw[0x58] = static_cast<uint8_t>(value); break;
+            case 0x40: p.xg_raw[0x5A] = static_cast<uint8_t>(value); break;
+            case 0x41: p.xg_raw[0x5B] = static_cast<uint8_t>(value); break;
+            case 0x42: p.xg_raw[0x5C] = static_cast<uint8_t>(value); break;
+            case 0x44: p.xg_raw[0x5D] = static_cast<uint8_t>(value); break;
+            case 0x45: p.xg_raw[0x5E] = static_cast<uint8_t>(value); break;
+            case 0x46: p.xg_raw[0x5F] = static_cast<uint8_t>(value); break;
+            case 0x50: p.xg_raw[0x61] = static_cast<uint8_t>(value); break;
+            case 0x51: p.xg_raw[0x62] = static_cast<uint8_t>(value); break;
+            case 0x52: p.xg_raw[0x63] = static_cast<uint8_t>(value); break;
+            case 0x54: p.xg_raw[0x64] = static_cast<uint8_t>(value); break;
+            case 0x55: p.xg_raw[0x65] = static_cast<uint8_t>(value); break;
+            case 0x56: p.xg_raw[0x66] = static_cast<uint8_t>(value); break;
+            default: break;
+        }
+    }
+}
+
+void Sgp2Engine::apply_universal_realtime09(uint8_t sub_id,
+                                            const uint8_t* data,
+                                            size_t len) {
+    if (data == nullptr) return;
+    if (sub_id == 0x01) {
+        if (len < 3) return;
+        const int channel = static_cast<int>(data[0] & 0x0F);
+        const int param = static_cast<int>(data[1] & 0x7F);
+        const int value = static_cast<int>(data[2] & 0x7F);
+        Part& p = parts_[static_cast<size_t>(channel)];
+        p.xg_raw[0x4D] = 64;
+        p.xg_raw[0x4E] = 64;
+        p.xg_raw[0x4F] = 64;
+        p.xg_raw[0x50] = 0;
+        p.xg_raw[0x51] = 0;
+        p.xg_raw[0x52] = 0;
+        switch (param) {
+            case 0: p.xg_raw[0x4D] = static_cast<uint8_t>(clamp_int(value, 40, 88)); break;
+            case 1: p.xg_raw[0x4E] = static_cast<uint8_t>(value); break;
+            case 2: p.xg_raw[0x4F] = static_cast<uint8_t>(value); break;
+            case 3: p.xg_raw[0x50] = static_cast<uint8_t>(value); break;
+            case 4: p.xg_raw[0x51] = sysex_tables::kMasterControlTable51EA0[value]; break;
+            case 5: p.xg_raw[0x52] = sysex_tables::kMasterControlTable51F20[value]; break;
+            default: break;
+        }
+        return;
+    }
+    if (sub_id == 0x03) {
+        if (len < 4) return;
+        const int channel = static_cast<int>(data[0] & 0x0F);
+        const int cc_number = static_cast<int>(data[1] & 0x7F);
+        const int selector = static_cast<int>(data[2] & 0x7F);
+        const int value = static_cast<int>(data[3] & 0x7F);
+        if (!(cc_number != 0 &&
+              (cc_number < 0x20 || cc_number > 0x3F) &&
+              cc_number < 0x60)) {
+            return;
+        }
+        Part& p = parts_[static_cast<size_t>(channel)];
+        if (p.xg_raw[0x60] != static_cast<uint8_t>(cc_number)) {
+            p.ac_value[1] = 0;
+            p.xg_raw[0x60] = static_cast<uint8_t>(cc_number);
+        }
+        p.xg_raw[0x61] = 64;
+        p.xg_raw[0x62] = 64;
+        p.xg_raw[0x63] = 64;
+        p.xg_raw[0x64] = 0;
+        p.xg_raw[0x65] = 0;
+        p.xg_raw[0x66] = 0;
+        switch (selector) {
+            case 0: p.xg_raw[0x61] = static_cast<uint8_t>(clamp_int(value, 40, 88)); break;
+            case 1: p.xg_raw[0x62] = static_cast<uint8_t>(value); break;
+            case 2: p.xg_raw[0x63] = static_cast<uint8_t>(value); break;
+            case 3: p.xg_raw[0x64] = static_cast<uint8_t>(value); break;
+            case 4: p.xg_raw[0x65] = sysex_tables::kMasterControlTable51EA0[value]; break;
+            case 5: p.xg_raw[0x66] = sysex_tables::kMasterControlTable51F20[value]; break;
+            default: break;
+        }
+    }
+}
+
+void Sgp2Engine::apply_universal_realtime0a(const uint8_t* data, size_t len) {
+    if (data == nullptr || len < 4) return;
+    const int channel = static_cast<int>(data[0] & 0x0F);
+    const int note = static_cast<int>(data[1] & 0x7F);
+    const int selector = static_cast<int>(data[2] & 0x7F);
+    const int value = static_cast<int>(data[3] & 0x7F);
+    if (note < 13 || note > 91) return;
+    Part& p = parts_[static_cast<size_t>(channel)];
+    if (p.gs_part_mode <= 1) return;
+    const int table = clamp_int(p.gs_part_mode - 2, 0, 7);
+    GsDrumOverride& d =
+        gs_drum_setup_[static_cast<size_t>(table)][static_cast<size_t>(note)];
+    switch (selector) {
+        case 7: d.level_set = true; d.level = value; break;
+        case 10: d.pan_set = true; d.pan = value == 0 ? 1 : value; break;
+        case 91: d.reverb_set = true; d.reverb_send = value; break;
+        case 93: d.chorus_set = true; d.chorus_send = value; break;
+        default: break;
+    }
+}
+
+void Sgp2Engine::apply_global_parameter_control(const uint8_t* data,
+                                                size_t len) {
+    if (data == nullptr || len < 7) return;
+    if (data[0] != 0x01 || data[1] != 0x01 || data[2] != 0x01) return;
+    const int mode = (static_cast<int>(data[3] & 0x7F) << 8) |
+                     static_cast<int>(data[4] & 0x7F);
+    const int selector = static_cast<int>(data[5] & 0x7F);
+    const int value = static_cast<int>(data[6] & 0x7F);
+    auto write_eff = [&](int offset, uint8_t v) {
+        effect_.write_xg_byte(offset, v, effect1_params_.data());
+    };
+    if (mode == 0x0101) {
+        if (selector == 0) {
+            int idx = value;
+            if (idx >= 9 || (idx >= 5 && idx <= 7)) idx = 4;
+            write_eff(0, sysex_tables::kGpcReverbTypePairs[2 * idx]);
+            write_eff(1, sysex_tables::kGpcReverbTypePairs[2 * idx + 1]);
+        } else if (selector == 1) {
+            write_eff(2, sysex_tables::kGpcReverbTimeTable[value]);
+        }
+    } else if (mode == 0x0102) {
+        switch (selector) {
+            case 0: {
+                int idx = value >= 6 ? 2 : value;
+                write_eff(32, sysex_tables::kGpcChorusTypePairs[2 * idx]);
+                write_eff(33, sysex_tables::kGpcChorusTypePairs[2 * idx + 1]);
+                write_eff(46, 0);
+                break;
+            }
+            case 1: write_eff(34, sysex_tables::kGpcChorusParam0Table[value]); break;
+            case 2:
+                write_eff(35, effect1_params_[32] == 0x41
+                                  ? sysex_tables::kGpcChorusParam1A[value]
+                                  : sysex_tables::kGpcChorusParam1B[value]);
+                break;
+            case 3:
+                write_eff(36, effect1_params_[32] == 0x41
+                                  ? sysex_tables::kGpcChorusParam2A[value]
+                                  : sysex_tables::kGpcChorusParam2B[value]);
+                break;
+            case 4: write_eff(46, static_cast<uint8_t>(value)); break;
+            default: break;
+        }
+    }
+}
+
+void Sgp2Engine::apply_midi_tuning_scale(const uint8_t* data, size_t len) {
+    if (data == nullptr || len < 15) return;
+    const uint32_t mask =
+        (static_cast<uint32_t>(data[0] & 0x03) << 14) |
+        (static_cast<uint32_t>(data[1] & 0x7F) << 7) |
+        static_cast<uint32_t>(data[2] & 0x7F);
+    for (int channel = 0; channel < kPartCount; ++channel) {
+        if ((mask & (1u << channel)) == 0) continue;
+        Part& p = parts_[static_cast<size_t>(channel)];
+        for (int i = 0; i < 12; ++i) {
+            p.scale_tuning[static_cast<size_t>(i)] =
+                clamp_int(static_cast<int>(data[3 + i] & 0x7F) - 64,
+                          -64, 63);
+        }
+    }
+}
+
+void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
+    if (!ready_ || bytes.size() < 3 || bytes[0] != 0xF0) return;
+    const SysExInfo info = classify_sysex(bytes);
+    auto reset_common = [&]() {
+        for (auto& voice : voices_) voice = Voice{};
+        reset_master_state();
+        for (auto& table : gs_drum_setup_) {
+            table.fill(GsDrumOverride{});
+        }
+        reset_all_parts();
+        reset_effect1_parameters();
+        effect_.reset_audio_state();
+        effect_sample_pos_ = 0;
+    };
+    switch (info.kind) {
+        case SysExKind::GmReset:
+            gs_mode_ = false;
+            reset_common();
+            for (auto& p : parts_) p.xg_raw[0x40] = 0;
+            break;
+        case SysExKind::GmOff:
+            gs_mode_ = false;
+            reset_common();
+            break;
+        case SysExKind::Gm2Reset:
+            gs_mode_ = false;
+            reset_common();
+            for (int ch = 0; ch < kPartCount; ++ch) {
+                Part& p = parts_[static_cast<size_t>(ch)];
+                p.bank_msb = p.bank_lsb = 0;
+                p.program = 0;
+                if (p.channel == 9) {
+                    commit_part_patch(p, 120, 0, 0);
+                } else {
+                    commit_part_patch(p, 121, 0, 0);
+                }
+            }
+            break;
+        case SysExKind::Tg300bOn:
+        case SysExKind::GsReset:
+            gs_mode_ = true;
+            reset_common();
+            if (parts_.size() > 9) {
+                parts_[9].gs_part_mode = 2;
+                parts_[9].assign_mode = 0;
+                commit_part_patch(parts_[9], 120, 0, 0);
+            }
+            break;
+        case SysExKind::XgReset:
+            gs_mode_ = false;
+            reset_common();
+            commit_part_patch(parts_[9], 0x7F, 0, 0);
+            break;
+        case SysExKind::XgParameter:
+            if (info.has_address) {
+                apply_xg_parameter(info.address, info.payload.data(),
+                                   info.payload.size());
+            }
+            break;
+        case SysExKind::GsParameter:
+            if (info.has_address) {
+                apply_gs_parameter(info.address, info.payload.data(),
+                                   info.payload.size());
+            }
+            break;
+        case SysExKind::XgBulkDump: {
+            if (!info.has_address || info.payload.empty()) break;
+            if (info.model_id == 0x4B) break;
+            const uint32_t base = info.address;
+            const uint8_t hi = static_cast<uint8_t>((base >> 16) & 0x7Fu);
+            const uint8_t mid = static_cast<uint8_t>((base >> 8) & 0x7Fu);
+            const uint8_t lo = static_cast<uint8_t>(base & 0x7Fu);
+            const uint8_t* data = info.payload.data();
+            const size_t len = info.payload.size();
+            if (hi == 0x08) {
+                size_t off = 0;
+                int part = mid & 0x0F;
+                while (off < len && part < kPartCount) {
+                    size_t chunk = 0x70;
+                    if (off == 0 && lo != 0) chunk = 0x70 - lo;
+                    if (chunk > len - off) chunk = len - off;
+                    const uint32_t addr =
+                        (0x08u << 16) |
+                        (static_cast<uint32_t>(part) << 8) |
+                        (off == 0 ? lo : 0);
+                    apply_xg_parameter(addr, data + off, chunk);
+                    off += chunk;
+                    ++part;
+                }
+                break;
+            }
+            if (hi == 0x02 && mid == 0x01) {
+                size_t off = 0;
+                while (off < len) {
+                    const uint32_t addr = base + static_cast<uint32_t>(off);
+                    const uint8_t low = static_cast<uint8_t>(addr & 0x7Fu);
+                    size_t step = 1;
+                    if (low == 0x00 || low == 0x20 || low == 0x40) {
+                        step = 2;
+                    } else if (low >= 0x42 && low <= 0x55 &&
+                               ((low - 0x42) & 1u) == 0) {
+                        step = 2;
+                    }
+                    if (step > len - off) step = len - off;
+                    apply_xg_parameter(addr, data + off, step);
+                    off += step;
+                }
+                break;
+            }
+            if (hi == 0x00 && mid == 0x00) {
+                size_t off = 0;
+                while (off < len) {
+                    const uint32_t addr = base + static_cast<uint32_t>(off);
+                    const uint8_t low = static_cast<uint8_t>(addr & 0x7Fu);
+                    const size_t step = (low == 0x00) ? 4 : 1;
+                    const size_t n = step > len - off ? len - off : step;
+                    apply_xg_parameter(addr, data + off, n);
+                    off += n;
+                }
+                break;
+            }
+            for (size_t off = 0; off < len; ++off) {
+                const uint32_t addr = base + static_cast<uint32_t>(off);
+                const uint8_t b = data[off];
+                apply_xg_parameter(addr, &b, 1);
+            }
+            break;
+        }
+        case SysExKind::MasterVolume:
+            if (info.payload.size() >= 2) {
+                master_volume_ = clamp_int(
+                    static_cast<int>(info.payload[1] & 0x7Fu), 0, 127);
+            }
+            break;
+        case SysExKind::MasterFineTuning:
+            if (info.payload.size() >= 2) {
+                const int ll = static_cast<int>(info.payload[0] & 0x7Fu);
+                const int mm = static_cast<int>(info.payload[1] & 0x7Fu);
+                master_fine_tune_cents_ = clamp_int(
+                    (100 * (ll + ((mm - 64) << 7))) / 8192, -100, 100);
+            }
+            break;
+        case SysExKind::MasterCoarseTuning:
+            if (info.payload.size() >= 2) {
+                master_coarse_tune_semitones_ = clamp_int(
+                    static_cast<int>(info.payload[1] & 0x7Fu) - 64, -12, 12);
+            }
+            break;
+        case SysExKind::GlobalParameterControl:
+            apply_global_parameter_control(info.payload.data(),
+                                           info.payload.size());
+            break;
+        case SysExKind::UniversalRealtime09:
+            apply_universal_realtime09(info.sub_id, info.payload.data(),
+                                       info.payload.size());
+            break;
+        case SysExKind::UniversalRealtime0A:
+            apply_universal_realtime0a(info.payload.data(),
+                                       info.payload.size());
+            break;
+        case SysExKind::MidiTuningScale:
+            apply_midi_tuning_scale(info.payload.data(), info.payload.size());
+            break;
+        case SysExKind::MasterTuning:
+            if (info.payload.size() >= 3) {
+                const int d0 = clamp_int(
+                    static_cast<int>(info.payload[0] & 0x7Fu), 0, 15);
+                const int d1 = clamp_int(
+                    static_cast<int>(info.payload[1] & 0x7Fu), 0, 15);
+                const int v = clamp_int(16 * d0 + d1, 28, 228);
+                master_tune_cents_ = clamp_int((5 * v - 640) / 5, -100, 100);
+            }
+            break;
+        default: break;
     }
 }
 

@@ -17,12 +17,24 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
     info.manufacturer = bytes[1];
 
     if (info.manufacturer == 0x7F) {
-        // Universal Real-Time: F0 7F <dev> 04 01 ll mm F7.
+        // Universal Real-Time: F0 7F <dev> <subID1> <subID2> <data...> F7.
         info.device = bytes[2];
-        if (bytes.size() >= 7 && bytes[2] == 0x7F && bytes[3] == 0x04 &&
-            bytes[4] == 0x01) {
-            info.kind = SysExKind::MasterVolume;
-            info.payload = {bytes[5], bytes[6]};
+        info.sub_id = bytes.size() > 4 ? bytes[4] : 0;
+        if (bytes.size() >= 6 && bytes[3] == 0x04) {
+            info.payload.assign(bytes.begin() + 5, bytes.begin() + end);
+            switch (bytes[4]) {
+                case 0x01: info.kind = SysExKind::MasterVolume; break;
+                case 0x03: info.kind = SysExKind::MasterFineTuning; break;
+                case 0x04: info.kind = SysExKind::MasterCoarseTuning; break;
+                case 0x05: info.kind = SysExKind::GlobalParameterControl; break;
+                default: info.kind = SysExKind::Other; break;
+            }
+        } else if (bytes.size() >= 6 &&
+                   (bytes[3] == 0x09 || bytes[3] == 0x0A)) {
+            info.payload.assign(bytes.begin() + 5, bytes.begin() + end);
+            info.kind = bytes[3] == 0x09
+                            ? SysExKind::UniversalRealtime09
+                            : SysExKind::UniversalRealtime0A;
         } else {
             info.kind = SysExKind::Other;
         }
@@ -30,16 +42,24 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
     }
 
     if (info.manufacturer == 0x7E) {
-        // Universal Non-Real-Time: F0 7E <dev> 09 01/02/03 F7.
+        // Universal Non-Real-Time: F0 7E <dev> 09 01/02/03 or 08 08 F7.
+        info.device = bytes[2];
+        info.sub_id = bytes.size() > 4 ? bytes[4] : 0;
         if (bytes.size() >= 5 && bytes[3] == 0x09) {
-            info.device = bytes[2];
             if (bytes[4] == 0x01) {
                 info.kind = SysExKind::GmReset;
-            } else if (bytes[4] == 0x02 || bytes[4] == 0x03) {
+            } else if (bytes[4] == 0x02) {
+                info.kind = SysExKind::GmOff;
+            } else if (bytes[4] == 0x03) {
                 info.kind = SysExKind::Gm2Reset;
             } else {
                 info.kind = SysExKind::Other;
             }
+            return info;
+        }
+        if (bytes.size() >= 6 && bytes[4] == 0x08 && bytes[3] == 0x08) {
+            info.kind = SysExKind::MidiTuningScale;
+            info.payload.assign(bytes.begin() + 5, bytes.begin() + end);
             return info;
         }
         info.kind = SysExKind::Other;
@@ -105,13 +125,12 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
                 return info;
             }
         }
-        if (bytes[3] == 0x27 && bytes[4] == 0x30) {
+        if (bytes.size() >= 10 && (bytes[2] & 0xF0) == 0x10 &&
+            bytes[3] == 0x27 && bytes[4] == 0x30 &&
+            bytes[5] == 0x00 && bytes[6] == 0x00) {
             info.kind = SysExKind::MasterTuning;
             info.device = bytes[2];
-            info.payload.clear();
-            for (size_t i = 7; i < end; ++i) {
-                info.payload.push_back(bytes[i]);
-            }
+            info.payload.assign(bytes.begin() + 7, bytes.begin() + end);
             return info;
         }
         info.kind = SysExKind::Other;
@@ -119,26 +138,20 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
     }
 
     if (info.manufacturer == 0x41) {
-        // Roland GS: F0 41 <dev> 42 12 <addr...> <data...> F7.
-        if (bytes.size() >= 9 && (bytes[2] & 0xF0) == 0x10 && bytes[3] == 0x42 &&
-            bytes[4] == 0x12) {
+        // Roland GS: F0 41 <dev> 42 12 <addr...> <data...> <checksum> F7.
+        // The original driver requires the trailing checksum byte (though it
+        // ignores its value), so a message without one is not accepted.
+        if (bytes.size() >= 11 && (bytes[2] & 0xF0) == 0x10 &&
+            bytes[3] == 0x42 && bytes[4] == 0x12) {
             info.device = bytes[2];
             info.address = (static_cast<uint32_t>(bytes[5]) << 16) |
                            (static_cast<uint32_t>(bytes[6]) << 8) |
                            static_cast<uint32_t>(bytes[7]);
             info.has_address = true;
-            size_t data_end = end;
-            if (end > 8) {
-                uint32_t sum = 0;
-                for (size_t i = 5; i + 1 < end; ++i) {
-                    sum += bytes[i] & 0x7Fu;
-                }
-                const uint8_t expected =
-                    static_cast<uint8_t>((0x80u - (sum & 0x7Fu)) & 0x7Fu);
-                if (bytes[end - 1] == expected) {
-                    --data_end;
-                }
-            }
+            // Original driver ignores the checksum value but always consumes
+            // the final byte before F7 as the checksum (minimum valid frame
+            // was enforced above).
+            const size_t data_end = end > 8 ? end - 1 : 8;
             if (8 < data_end) {
                 info.payload.assign(bytes.begin() + 8, bytes.begin() + data_end);
             }
@@ -160,10 +173,28 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
     return info;
 }
 
+bool is_reset_sysex(const SysExInfo& info) {
+    switch (info.kind) {
+        case SysExKind::GmReset:
+        case SysExKind::GmOff:
+        case SysExKind::Gm2Reset:
+        case SysExKind::XgReset:
+        case SysExKind::GsReset:
+        case SysExKind::Tg300bOn:
+            return true;
+        case SysExKind::XgParameter:
+            return info.model_id == 0x4C && info.has_address &&
+                   info.address == 0x00007F;
+        default:
+            return false;
+    }
+}
+
 const char* sysex_kind_name(SysExKind kind) {
     switch (kind) {
         case SysExKind::Unknown: return "unknown";
         case SysExKind::GmReset: return "gm-reset";
+        case SysExKind::GmOff: return "gm-off";
         case SysExKind::Gm2Reset: return "gm2-reset";
         case SysExKind::XgReset: return "xg-reset";
         case SysExKind::GsReset: return "gs-reset";
@@ -172,6 +203,12 @@ const char* sysex_kind_name(SysExKind kind) {
         case SysExKind::XgBulkDump: return "xg-bulk-dump";
         case SysExKind::GsParameter: return "gs-parameter";
         case SysExKind::MasterVolume: return "master-volume";
+        case SysExKind::MasterFineTuning: return "master-fine-tuning";
+        case SysExKind::MasterCoarseTuning: return "master-coarse-tuning";
+        case SysExKind::GlobalParameterControl: return "global-parameter-control";
+        case SysExKind::UniversalRealtime09: return "universal-realtime-09";
+        case SysExKind::UniversalRealtime0A: return "universal-realtime-0a";
+        case SysExKind::MidiTuningScale: return "midi-tuning-scale";
         case SysExKind::MasterTuning: return "master-tuning";
         case SysExKind::Other: return "other";
     }

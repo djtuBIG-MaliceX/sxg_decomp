@@ -168,14 +168,28 @@ public:
     const std::vector<uint8_t>& qs300_bulk() const { return qs300_bulk_; }
     uint32_t qs300_bulk_address() const { return qs300_bulk_address_; }
     const int master_tune_cents() const { return master_tune_cents_; }
+    const int master_fine_tune_cents() const { return master_fine_tune_cents_; }
+    const int master_coarse_tune_semitones() const {
+        return master_coarse_tune_semitones_;
+    }
+    const uint8_t master_attenuation() const { return master_attenuation_; }
+    const int master_attenuation_level() const {
+        return master_attenuation_level_;
+    }
     const int transpose_semitones() const { return transpose_semitones_; }
     const uint8_t voice_mode() const { return voice_mode_; }
     const DrumSetupOverride& drum_setup(int note) const {
-        return drum_setup_[static_cast<size_t>(note < 0 ? 0 : (note > 127 ? 127 : note))];
+        return drum_setup_table(0, note);
     }
     const DrumSetupOverride& drum_setup_shared(int note) const {
         return drum_setup_shared_[static_cast<size_t>(
             note < 0 ? 0 : (note > 127 ? 127 : note))];
+    }
+    const DrumSetupOverride& drum_setup_table(int table, int note) const {
+        const size_t n = static_cast<size_t>(note < 0 ? 0 : (note > 127 ? 127 : note));
+        if (table <= 0) return drum_setup_[n];
+        if (table >= 8) return drum_setup_table(7, note);
+        return drum_setup_extra_[static_cast<size_t>(table - 1)][n];
     }
 
     bool render_block(int frames, int16_t* pcm, int ratio = 4,
@@ -203,9 +217,14 @@ private:
     float variation_send_r_ = -1.0f;
     uint8_t master_volume_ = 127;
     int master_tune_cents_ = 0;
+    int master_fine_tune_cents_ = 0;
+    int master_coarse_tune_semitones_ = 0;
+    uint8_t master_attenuation_ = 0;
+    int master_attenuation_level_ = 0;
     int transpose_semitones_ = 0;
     uint8_t voice_mode_ = 1;  // 0 = GS/TG300B path, 1 = XG/GM path
-    bool gm_mode_ = false;
+    // 0 = XG/GM2 Off, 1 = GM1, 2 = GM2 On.
+    uint8_t gm_mode_ = 0;
     bool xg_channel10_melodic_bank_select_ = false;
     bool active_sensing_seen_ = false;
     uint64_t active_sensing_frame_ = 0;
@@ -242,8 +261,9 @@ private:
     // second table (original/VST NRPN probe matrix: ch0/8/10/... share one
     // table; ch9 is isolated).
     std::array<DrumSetupOverride, 128> drum_setup_shared_{};
-    // GS drum setup maps 1 and 2 (addresses 41 01..08 and 41 11..18).
-    std::array<std::array<DrumSetupOverride, 128>, 2> gs_drum_setup_{};
+    // XG Drum Setup tables 1..7 (table 0 is drum_setup_). GS maps 0/1 share
+    // tables 0/1, matching the original driver's per-part drum table slots.
+    std::array<std::array<DrumSetupOverride, 128>, 7> drum_setup_extra_{};
     std::array<int16_t, 512> voice_note_{};
     std::array<int8_t, 512> voice_channel_{};
     // Set for one-shot percussion after Note Off: the sample may keep
@@ -347,6 +367,12 @@ private:
     void refresh_voice_pitch(int channel);
     void apply_rpn_nrpn(int channel);
     const DrumSetupOverride* drum_setup_for(int channel, int note) const;
+    DrumSetupOverride* drum_setup_table_mut(int table, int note);
+    int master_pitch_offset_cents() const {
+        return transpose_semitones_ * 100 + master_tune_cents_ +
+               master_fine_tune_cents_ +
+               master_coarse_tune_semitones_ * 100;
+    }
     void clear_voice_metadata(int index);
     void deactivate_index(int index);
     void refresh_default_part_reserves();
@@ -355,6 +381,11 @@ private:
     void reset_effect_dsp();
     void apply_xg_parameter(uint32_t address, const uint8_t* data, size_t len);
     void apply_gs_parameter(uint32_t address, const uint8_t* data, size_t len);
+    void apply_universal_realtime09(uint8_t sub_id, const uint8_t* data,
+                                    size_t len);
+    void apply_universal_realtime0a(const uint8_t* data, size_t len);
+    void apply_global_parameter_control(const uint8_t* data, size_t len);
+    void apply_midi_tuning_scale(const uint8_t* data, size_t len);
     void update_effect_config();
     void refresh_insertion_routing_for_part(int channel);
     void refresh_insertion_routing_for_master();

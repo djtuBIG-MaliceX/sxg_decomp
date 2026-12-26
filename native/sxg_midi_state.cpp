@@ -271,7 +271,16 @@ void MidiState::handle_sysex(const std::vector<uint8_t>& bytes) {
     ++sysex_events;
     const auto info = classify_sysex(bytes);
     switch (info.kind) {
+        case SysExKind::XgParameter:
+            if (is_reset_sysex(info)) {
+                reset_xg();
+                xg_resets++;
+            } else {
+                ++xg_parameter_events;
+            }
+            break;
         case SysExKind::GmReset:
+        case SysExKind::GmOff:
         case SysExKind::Gm2Reset:
             reset_gm();
             gm_resets++;
@@ -281,10 +290,10 @@ void MidiState::handle_sysex(const std::vector<uint8_t>& bytes) {
             xg_resets++;
             break;
         case SysExKind::GsReset:
+        case SysExKind::Tg300bOn:
             reset_gs();
             gs_resets++;
             break;
-        case SysExKind::XgParameter:
         case SysExKind::XgBulkDump:
             ++xg_parameter_events;
             break;

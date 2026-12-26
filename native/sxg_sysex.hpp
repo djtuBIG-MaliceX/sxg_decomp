@@ -10,6 +10,7 @@ namespace sxg {
 enum class SysExKind {
     Unknown,
     GmReset,
+    GmOff,
     Gm2Reset,
     XgReset,
     GsReset,
@@ -18,6 +19,12 @@ enum class SysExKind {
     XgBulkDump,
     GsParameter,
     MasterVolume,
+    MasterFineTuning,
+    MasterCoarseTuning,
+    GlobalParameterControl,
+    UniversalRealtime09,
+    UniversalRealtime0A,
+    MidiTuningScale,
     MasterTuning,
     Other,
 };
@@ -27,6 +34,7 @@ struct SysExInfo {
     uint8_t manufacturer = 0;
     uint8_t device = 0;
     uint8_t model_id = 0;
+    uint8_t sub_id = 0;
     uint32_t address = 0;
     bool has_address = false;
     std::vector<uint8_t> payload;
@@ -34,6 +42,9 @@ struct SysExInfo {
 
 SysExInfo classify_sysex(const std::vector<uint8_t>& bytes);
 const char* sysex_kind_name(SysExKind kind);
+// True for messages that reset synth/player state, including XG All
+// Parameter Reset (00 00 7F), which remains classified as XgParameter.
+bool is_reset_sysex(const SysExInfo& info);
 
 // Accumulates SMF SysEx segments (F0 start followed by F7 continuation
 // escapes) and emits only when a terminating F7 is present or on flush().

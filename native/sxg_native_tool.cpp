@@ -569,17 +569,17 @@ int cmd_sgp2_render(const std::string& meta_path, const std::string& wave_path,
         }
         const auto info = sxg::classify_sysex(bytes);
         engine.sysex(bytes);
-        if (info.kind == sxg::SysExKind::XgReset ||
-            info.kind == sxg::SysExKind::GmReset ||
-            info.kind == sxg::SysExKind::Gm2Reset ||
-            info.kind == sxg::SysExKind::GsReset) {
+        if (sxg::is_reset_sysex(info)) {
             for (int i = 0; i < 16; ++i) {
                 bank_msb[i] = 0;
                 bank_lsb[i] = 0;
                 program[i] = 0;
             }
-            if (info.kind == sxg::SysExKind::Gm2Reset ||
-                info.kind == sxg::SysExKind::GsReset) {
+            if (info.kind == sxg::SysExKind::Gm2Reset) {
+                for (int i = 0; i < 16; ++i) bank_msb[i] = 121;
+                bank_msb[9] = 120;
+            } else if (info.kind == sxg::SysExKind::GsReset ||
+                       info.kind == sxg::SysExKind::Tg300bOn) {
                 bank_msb[9] = 120;
             } else {
                 bank_msb[9] = 0x7F;
@@ -714,16 +714,16 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
         }
         const auto info = sxg::classify_sysex(bytes);
         engine.sysex(bytes);
-        if (info.kind == sxg::SysExKind::XgReset ||
-            info.kind == sxg::SysExKind::GmReset ||
-            info.kind == sxg::SysExKind::Gm2Reset ||
-            info.kind == sxg::SysExKind::GsReset) {
+        if (sxg::is_reset_sysex(info)) {
             for (int i = 0; i < 16; ++i) {
                 bank_msb[i] = 0;
                 bank_lsb[i] = 0;
                 program[i] = 0;
             }
-            if (info.kind != sxg::SysExKind::GsReset) {
+            if (info.kind == sxg::SysExKind::Gm2Reset) {
+                for (int i = 0; i < 16; ++i) bank_msb[i] = 121;
+                bank_msb[9] = 120;
+            } else {
                 bank_msb[9] = 0x7F;
             }
         }
