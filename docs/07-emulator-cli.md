@@ -394,12 +394,14 @@ does not provide interactive key events.
 ### Original-driver C++ player (32-bit, no Unicorn)
 
 `sxg_original_play` is the C++ player that executes the original
-`sxgxgwdm.sys` natively. It is a 32-bit executable: it maps the driver PE into
-the process (at `0x10000`, or relocates it to `0x30000000` when that address is
-`unavailable), patches the kernel imports to small Win32 shims, patches the
-privileged interrupt-flag guards, and calls the original command dispatcher
-directly. It uses the driver's normal MMX DSP path (mode 2) by default because
-that path matches the VST/XP chorus and variation effect chains; the x87
+`sxgxgwdm.sys` natively, or the Win9x `Sxgxgknl.vxd` when selected with
+`--driver` or `[original] driver` in `config.ini`. It is a 32-bit executable:
+it maps the driver PE into the process (at `0x10000`, or relocates it to
+`0x30000000` when that address is unavailable), patches the kernel imports to
+small Win32 shims, patches the privileged interrupt-flag guards, and calls
+the original command dispatcher directly. It uses the driver's normal MMX DSP
+path (mode 2) by default because that path matches the VST/XP chorus and
+variation effect chains; the x87
 path's legacy effect chain (`sub_20927`) renders chorus/variation significantly
 weaker. Set `SXG_CPU_MODE=1` to force the old x87 path for A/B comparison. No
 Python or Unicorn process is involved.
@@ -428,12 +430,27 @@ It supports the same `--backend`, `--rate`, `--duration`, `--tail`, `--wav`,
 `--start-logging`, and W/Q/Esc controls as the native player. `--offline`
 renders as fast as possible and starts WAV logging automatically.
 
-On 32-bit Windows, `--driver` also accepts the Win9x LE VxD `Sxgxgknl.vxd`
-(with `--meta sxgbin21.tbl --wave sxgwave2.tbl` for the 2 MB package). The
-player selects the WDM PE or Win9x LE path from the image signature;
+On 32-bit Windows, `--driver` also accepts the Win9x LE VxD `Sxgxgknl.vxd`.
+The player selects the WDM PE or Win9x LE path from the image signature;
 non-32-bit-Windows builds report `VxD playback requires 32-bit Windows`. See
 [`SXG_ORIGINAL_VXD_MAP.md`](../xg9x/SXG_ORIGINAL_VXD_MAP.md) for the
 entrypoint and command map.
+
+To use `Sxgxgknl.vxd` as the default playback engine through `config.ini`,
+add:
+
+```ini
+[original]
+driver = Sxgxgknl.vxd
+```
+
+Use the VxD's path when it is not in the config file's directory or the
+working directory. `--driver` overrides this config value; leaving `driver`
+unset or commented keeps the default WDM `sxgxgwdm.sys`. The player also reads
+the shared `meta_bank`/`wave_bank` keys from `config.ini` when `--meta`/
+`--wave` are not given. The default remains the 4 MB pair
+`sxgbin41.tbl`/`sxgwave4.tbl`, which is compatible with both engines; the
+2 MB package tables (`sxgbin21.tbl`/`sxgwave2.tbl`) are optional overrides.
 
 On 32-bit Windows the original player can compose the PolyVL (`Sxgpvknl.vxd`)
 and Speech Generation (`sxgsgknl.vxd`) VxD engines into the base four-plane

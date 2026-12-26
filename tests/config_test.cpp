@@ -16,6 +16,9 @@ TEST_CASE("repository config.ini loads", "[config]") {
     CHECK(config.polyphony.has_value());
     REQUIRE(config.meta_bank.has_value());
     REQUIRE(config.wave_bank.has_value());
+    CHECK(*config.meta_bank == "sxgbin41.tbl");
+    CHECK(*config.wave_bank == "sxgwave4.tbl");
+    CHECK_FALSE(config.original_driver.has_value());
 }
 
 TEST_CASE("NativeConfig defaults", "[config]") {
@@ -39,7 +42,9 @@ TEST_CASE("config values can be overridden", "[config]") {
                "channel10_melodic_bank_select = true\n"
                "fast_midi = true\n"
                "allow_extended_pitch_bend = true\n"
-               "fix_broken_legato_porta = false\n";
+               "fix_broken_legato_porta = false\n"
+               "[original]\n"
+               "driver = Sxgxgknl.vxd\n";
     }
     sxg::NativeConfig config;
     std::string error;
@@ -57,4 +62,6 @@ TEST_CASE("config values can be overridden", "[config]") {
     CHECK(config.fast_midi);
     CHECK(config.allow_extended_pitch_bend);
     CHECK_FALSE(config.fix_broken_legato_porta);
+    REQUIRE(config.original_driver.has_value());
+    CHECK(*config.original_driver == "Sxgxgknl.vxd");
 }

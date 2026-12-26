@@ -85,7 +85,8 @@ int usage() {
         << "32-bit C++ player that maps and executes the original WDM or Win9x VxD.\n"
         << "With no MIDI file it opens a live MIDI input device.\n"
         << "  --driver PATH      WDM sxgxgwdm.sys or Win9x Sxgxgknl.vxd\n"
-        << "                     (a .vxd selects direct VxD playback; default: sxgxgwdm.sys)\n"
+        << "                     (a .vxd selects direct VxD playback; default:\n"
+        << "                     [original] driver from config.ini, else sxgxgwdm.sys)\n"
         << "  --meta PATH        metadata table (default: sxgbin41.tbl)\n"
         << "  --wave PATH        wave table (default: sxgwave4.tbl)\n"
         << "  --rate HZ          11025, 22050 or 44100 (default: 44100)\n"
@@ -97,6 +98,8 @@ int usage() {
         << "  --duration SEC     stop after SEC seconds\n"
         << "  --backend NAME     auto, waveout, audioqueue, alsa or null\n"
         << "  --config PATH      config.ini path (default: discover config.ini)\n"
+        << "                     [original] driver = Sxgxgknl.vxd selects the Win9x VxD;\n"
+        << "                     shared meta_bank/wave_bank default to the 4 MB tables.\n"
         << "  --pvl / --no-pvl   enable/disable PVL Sxgpvknl.vxd plugin playback\n"
         << "  --sg / --no-sg     enable/disable SG sxgsgknl.vxd plugin playback\n"
         << "  --pvl-driver PATH  Sxgpvknl.vxd path\n"
@@ -312,6 +315,22 @@ void apply_configuration(Options& opt) {
             throw std::runtime_error("cannot load config " +
                                      config_file->string() + ": " + error);
         }
+    }
+    if (opt.driver_path.empty() && config.original_driver &&
+        !config.original_driver->empty()) {
+        opt.driver_path = sxg::resolve_native_config_path(
+                              config, *config.original_driver)
+                              .string();
+    }
+    if (opt.meta_path.empty() && config.meta_bank &&
+        !config.meta_bank->empty()) {
+        opt.meta_path =
+            sxg::resolve_native_config_path(config, *config.meta_bank).string();
+    }
+    if (opt.wave_path.empty() && config.wave_bank &&
+        !config.wave_bank->empty()) {
+        opt.wave_path =
+            sxg::resolve_native_config_path(config, *config.wave_bank).string();
     }
     if (!opt.pvl_cli_set) {
         opt.pvl_enabled = config.pvl;

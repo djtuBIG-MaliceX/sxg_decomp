@@ -438,6 +438,11 @@ The original player wraps the base engine (`OriginalEngine` for WDM PE or
 - Command 20 is fed 16-frame-padded frame counts so the MMX stage's 3/4
   scaling stays 4-frame aligned; the MIDI drain (`command 17/0`) runs before
   command 20 just as command 7 does.
+- `sxg_original_play` defaults to the WDM `sxgxgwdm.sys` engine; set
+  `[original] driver = Sxgxgknl.vxd` in `config.ini` (or pass `--driver`) to
+  use the Win9x VxD as the playback engine. Shared `meta_bank`/`wave_bank`
+  config values default to the 4 MB `sxgbin41.tbl`/`sxgwave4.tbl` pair, which
+  is compatible with both engines.
 - VL routing selects PVL for bank MSB `33`/`81`/`97` plus explicit voice
   assignments; bank selects are sent to both the base and PVL engines,
   and non-note VL events continue to the base engine so a late PVL failure

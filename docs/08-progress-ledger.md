@@ -74,15 +74,20 @@ engine feature. The portable native engine and CLAP/VST plugins are unchanged.
   render (not the Win9x command-20 S16 internal-rate bus), and its
   `enableCallbackStackCode()` pre-protects the callback stack range. The
   33.075 kHz command-20 bus rate is specific to the original-driver path.
-- Shared `config.ini` parser now reads `[original] pvl`, `sg`, `pvl_driver`,
-  `sg_driver` (aliases `pvl_enabled`/`sg_enabled`; paths resolve relative to
-  the config file). `sxg_original_play` accepts `--config`, `--pvl`/`--no-pvl`,
-  `--sg`/`--no-sg`, `--pvl-driver`, `--sg-driver`; CLI overrides config.
-  The 64-bit launcher resolves config and appends the four plugin arguments to
-  the 32-bit worker. PVL/SG playback requires 44100 Hz; non-44100 Hz playback,
-  disabled plugins, or missing/failed VxD drivers use the base command-7 path
-  and normal capital-tone/AWM output. Non-Windows builds ignore plugin
-  composition and keep the base path.
+- Shared `config.ini` parser now reads `[original] driver`, `pvl`, `sg`,
+  `pvl_driver`, `sg_driver` (aliases `pvl_enabled`/`sg_enabled`; paths resolve
+  relative to the config file), and `sxg_original_play` reads the shared
+  `meta_bank`/`wave_bank` values when `--meta`/`--wave` are absent. Setting
+  `[original] driver = Sxgxgknl.vxd` selects the Win9x VxD playback engine;
+  leaving it unset keeps the WDM default. The 4 MB `sxgbin41.tbl`/`sxgwave4.tbl`
+  default remains compatible with both engines; 2 MB tables are optional
+  overrides. `sxg_original_play` accepts `--config`, `--pvl`/`--no-pvl`,
+  `--sg`/`--no-sg`, `--pvl-driver`, `--sg-driver`, and `--driver`; CLI
+  overrides config. The 64-bit launcher resolves config and appends the four
+  plugin arguments to the 32-bit worker. PVL/SG playback requires 44100 Hz;
+  non-44100 Hz playback, disabled plugins, or missing/failed VxD drivers use
+  the base command-7 path and normal capital-tone/AWM output. Non-Windows
+  builds ignore plugin composition and keep the base path.
 - Verification:
   - All 16 `vl_songs` rendered in 8 s plugin-enabled and disabled with exit 0;
     11 produced different output within 8 s (first VL note earlier), the
@@ -116,6 +121,15 @@ engine feature. The portable native engine and CLAP/VST plugins are unchanged.
     overrode config. 64-bit `sxg_original_play` + 32-bit worker matched the
     32-bit direct render byte-for-byte. WDM `sxgxgwdm.sys` mini VL command-20
     render matched the VxD plugin render byte-for-byte (exit 0).
+  - Config `[original] driver = Sxgxgknl.vxd` resolved from the config
+    directory and selected VxD playback with the default 4 MB bank; output
+    matched the explicit `--driver Sxgxgknl.vxd --meta sxgbin41.tbl --wave
+    sxgwave4.tbl` render byte-for-byte. CLI `--driver sxgxgwdm.sys` overrode
+    the config value and matched the explicit WDM render. An invalid config
+    `meta_bank` failed while `--meta`/`--wave` overrides succeeded; 2 MB
+    `meta_bank`/`wave_bank` values matched explicit 2 MB playback. The 64-bit
+    launcher with config-selected VxD matched the direct 32-bit render.
+    `sxg_tests [config]` passed (28 assertions, 3 test cases).
   - Release builds: 32-bit `sxg_original_play`/`sxg_original_worker` and
     64-bit root `sxg_original_play` compile; temporary `pvl_probe`/`sg_probe`
     targets and sources were removed.

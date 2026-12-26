@@ -249,6 +249,8 @@ bool load_native_config(const std::filesystem::path& path, NativeConfig& out,
                             "' (expected true/false or 1/0)");
             }
             parsed.allow_extended_pitch_bend = enabled;
+        } else if (key == "driver") {
+            parsed.original_driver = value;
         } else if (key == "fix_broken_legato_porta") {
             bool enabled = true;
             if (!parse_bool(value, enabled)) {

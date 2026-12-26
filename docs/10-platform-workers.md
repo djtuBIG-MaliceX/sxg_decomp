@@ -36,11 +36,13 @@ The helper is launched with fixed positional arguments:
 
 The original worker accepts four optional trailing arguments for PVL/SG
 composition: `pvl sg pvl_driver sg_driver` (`pvl`/`sg` are `0` or `1`). The
-64-bit launcher resolves `config.ini` and `--pvl`/`--sg`/driver overrides and
-appends these arguments; older 9-argument worker invocations remain valid and
-default to base XG playback. PVL/SG plugin engines are compiled for 32-bit
-Windows workers only; other workers ignore the plugin arguments and keep the
-base engine path.
+64-bit launcher resolves `config.ini` — including `[original] driver` and the
+shared `meta_bank`/`wave_bank` defaults, which remain the compatible 4 MB
+`sxgbin41.tbl`/`sxgwave4.tbl` pair — and passes the resolved driver, metadata,
+wave, plugin arguments, and CLI overrides to the worker; older 9-argument
+worker invocations remain valid and default to base XG playback. PVL/SG
+plugin engines are compiled for 32-bit Windows workers only; other workers
+ignore the plugin arguments and keep the base engine path.
 
 After initialization, the worker writes one status byte to stdout (`0` ok,
 `1` error followed by a little-endian `u32` length and UTF-8 message). Commands

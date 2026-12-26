@@ -227,7 +227,8 @@ clamp on RPN 0/0 pitch-bend sensitivity and RPN 0/2 coarse tuning; default
 false keeps the existing clamp.
 
 `sxg_original_play` is the 32-bit C++ player that natively maps and executes
-the original `sxgxgwdm.sys` image without Unicorn or Python:
+the original `sxgxgwdm.sys` WDM image (or the Win9x `Sxgxgknl.vxd` VxD) without
+Unicorn or Python:
 
 ```bash
 cmake -S original -B build-win32 -A Win32
@@ -242,9 +243,23 @@ build-win32/original/Release/sxg_original_play.exe --offline --wav out.wav song.
 `tools/sxg_render.py` for the same settings and block size.
 
 On 32-bit Windows, `--driver Sxgxgknl.vxd` selects the Win9x LE VxD engine
-instead of the default WDM PE; use the 2 MB package tables `sxgbin21.tbl` and
-`sxgwave2.tbl` (pass their paths when they are not in the working directory).
-The VxD entrypoint map is in
+instead of the default WDM PE. The same selection can be made persistent in
+`config.ini`:
+
+```ini
+[original]
+driver = Sxgxgknl.vxd
+```
+
+Use the VxD path if it is not in the config or working directory;
+`--driver` overrides the config value. Leave `driver` unset/commented to keep
+the default WDM `sxgxgwdm.sys`.
+
+`sxg_original_play` also uses the shared `meta_bank`/`wave_bank` values from
+`config.ini` unless `--meta`/`--wave` is passed. The default remains the 4 MB
+pair `sxgbin41.tbl`/`sxgwave4.tbl`, which is compatible with both the WDM and
+Win9x VxD playback engines; pass the 2 MB tables (`sxgbin21.tbl`/
+`sxgwave2.tbl`) only when explicitly desired. The VxD entrypoint map is in
 [`SXG_ORIGINAL_VXD_MAP.md`](xg9x/SXG_ORIGINAL_VXD_MAP.md); other build targets
 report `VxD playback requires 32-bit Windows`.
 
@@ -265,6 +280,7 @@ controls this:
 
 | Key | Default | Meaning |
 |---|---|---|
+| `driver` | unset (`sxgxgwdm.sys`) | Playback engine image for `sxg_original_play`; set to `Sxgxgknl.vxd` (or its path) for Win9x VxD playback. Shared `meta_bank`/`wave_bank` default to the compatible 4 MB tables |
 | `pvl` | `true` | Enable PolyVL synthesis for VL bank/voice-assignment parts |
 | `sg` | `true` | Enable Speech Generation synthesis for SG-configured parts |
 | `pvl_driver` | `Sxgpvknl.vxd` | PolyVL VxD default filename; configured paths resolve relative to the config file or working directory |
