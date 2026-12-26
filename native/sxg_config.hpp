@@ -27,6 +27,14 @@ struct NativeConfig {
     // the driver-compatible clamping.
     bool allow_extended_pitch_bend = false;
 
+    // Mono legato portamento fix. When true (default), mono mode with
+    // portamento retunes the active shared voice in place on Note On and
+    // Note Off held-key restores. When false, reproduce the original/VST
+    // (S-YXG50 and S-YXG2006LE) behavior where mono voice allocation is
+    // bypassed while portamento is active, so gliding notes allocate new
+    // voices like polyphonic portamento. Poly mode is unaffected.
+    bool fix_broken_legato_porta = true;
+
     // Optional native defaults:
     //   polyphony = 512
     //   meta_bank = sxgbin41.tbl

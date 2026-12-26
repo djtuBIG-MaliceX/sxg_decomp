@@ -635,22 +635,29 @@ flag). GS portamento uses CC65 (>= 64 enables it, SGP2 part+98), CC5
 jumps directly). Each new melodic voice starts at the previous real Note On
 key and glides linearly in cents to the played key; the speed table is
 indexed by `127 - CC5`, and each 64-sample engine tick advances
-`table[speed] * 75 / 4096` cents. SGP2 mono mode (CC126 values 0..16 set
-mono at part+7; CC127 value 0 restores poly) keeps an 8-key held-note stack
+`table[speed] * 75 / 4096` cents. SGP2 mono mode (CC126 sets mono at part+7
+and CC127 restores poly for any controller value 0..127; the engine treats
+the command presence as the mode toggle and ignores the value, consistently
+in `NativeEngine` and `Sgp2Engine`) keeps an 8-key held-note stack
 and remembers the last voice-slot indices used for its mono layers (up to
-four). Each mono Note On stops the previous layer voice(s) immediately and
+four). In fixed mode (`fix_broken_legato_porta=true`) each mono Note On and
+Note Off held-key restore retunes the active shared voice(s) in place and
+portamento glides from the sounding key. With `fix_broken_legato_porta=false`
+the original/VST portamento path bypasses mono voice allocation while
+portamento is active: gliding notes allocate new voices like polyphonic
+portamento, the previous voice enters its normal release path, and Note Off
+releases by key. Without portamento, the original mono slot-reinitialization
+path remains: each mono Note On stops the previous layer voice(s) and
 initializes the new note's zone/sample/layer selection into those saved
 slots; the previous slot runtime's velocity-curve setup and current
 amplitude-EG state are carried over (SGP2.OLD element+524 and
-element+468/+478 match this), and portamento glides from the previous
-sounding key. Releasing the current key restores the highest still-held key
-by reinitializing the same slots (gliding from the released key, using the
-last real Note On velocity), releasing an older held key leaves the current
-key sounding, and releasing the last key stops the mono voice immediately
-unless Hold1 defers it. Reference probes confirm CC126=127 alone does not
-enable mono, while CC126=1 followed by CC126=127 stays mono, and SGP2.OLD
-starts fresh zone element blocks on each mono note change rather than
-pitch-retuning the previous zone. Other GS part/effect blocks are non-reset
+element+468/+478 match this). Releasing the current key restores the highest
+still-held key by reinitializing the same slots (gliding from the released
+key, using the last real Note On velocity), releasing an older held key
+leaves the current key sounding, and releasing the last key stops the mono
+voice immediately unless Hold1 defers it. CC126=127 exercises the same gated
+behavior in `NativeEngine` and `Sgp2Engine`. Other GS part/effect blocks are
+non-reset
 messages; GS effect macro/character mapping into SGP2 Effect1 remains a
 residual item.
 Capital-tone fallback follows SGP2.OLD VST probes:

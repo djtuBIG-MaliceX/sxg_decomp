@@ -215,7 +215,8 @@ coarse tuning (with `allow_extended_pitch_bend` support; RPN/NRPN selectors
 mutually cancel and CC6/38 apply only to a complete active selector),
 bank/program changes,
 CC5/CC65 portamento (CC84 resets the source), CC126/CC127 mono/poly mode
-with an 8-key held-note stack, saved mono voice-slot reuse, and held-note
+for any controller value 0..127 (presence toggles the mode) with an 8-key
+held-note stack, saved mono voice-slot reuse, and held-note
 portamento restore, CC73 attack / CC72 release envelope timing with
 multiplicative amplitude LFO,
 CC7/CC10/CC11/CC74/CC75,
@@ -329,6 +330,12 @@ segments are queued and only processed when the terminating `F7` arrives or on
 an explicit flush. `allow_extended_pitch_bend` (default false) permits RPN 0/0
 pitch-bend sensitivity up to 127 semitones and RPN 0/2 coarse tuning in
 `-64..+63`; when false the existing 24-semitone clamps remain.
+`fix_broken_legato_porta` (default true) retunes the active shared mono voice
+in place on mono Note On and Note Off held-key restores. When false, mono
+voice allocation is bypassed while portamento is active, so gliding notes
+allocate new voices like polyphonic portamento, matching the original S-YXG50
+VST / S-YXG2006LE VST. Poly mode is unaffected. Both the native and SGP2
+backends honor the flag.
 
 ## Native realtime playback CLI
 

@@ -249,6 +249,14 @@ bool load_native_config(const std::filesystem::path& path, NativeConfig& out,
                             "' (expected true/false or 1/0)");
             }
             parsed.allow_extended_pitch_bend = enabled;
+        } else if (key == "fix_broken_legato_porta") {
+            bool enabled = true;
+            if (!parse_bool(value, enabled)) {
+                return fail("line " + std::to_string(line_number) +
+                            ": invalid value for '" + key +
+                            "' (expected true/false or 1/0)");
+            }
+            parsed.fix_broken_legato_porta = enabled;
         } else if (key == "polyphony" || key == "poly") {
             long long voices = 0;
             if (!parse_int(value, voices)) {

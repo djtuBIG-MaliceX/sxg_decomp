@@ -6,6 +6,7 @@
 #include "sxg_tables.hpp"
 #include "sxg_voice_param.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -56,6 +57,49 @@ std::vector<uint8_t> make_native_drum_metadata() {
     desc[27] = 0;    // 16-bit sample
     desc[28] = 0;
     desc[29] = 0;
+    return data;
+}
+
+std::vector<uint8_t> make_native_melodic_metadata() {
+    std::array<uint32_t, 17> sizes{};
+    sizes[8] = 128;         // XG bank MSB map
+    sizes[12] = 256;        // XG voice index
+    sizes[13] = 2 + 78;     // pre-voice: header + one element
+    sizes[15] = 2;          // sample selector
+    sizes[16] = 16;         // sample record
+    size_t total = 0;
+    for (uint32_t size : sizes) total += size;
+    std::vector<uint8_t> data(0x64 + total, 0);
+    std::memcpy(data.data(), "S-YXG50", 7);
+    std::array<size_t, 17> offsets{};
+    size_t offset = 0x64;
+    for (size_t i = 0; i < 17; ++i) {
+        offsets[i] = offset;
+        put_le32(data, 0x20 + i * 4, sizes[i]);
+        offset += sizes[i];
+    }
+    // XG bank MSB 0 maps to row 0; program 0 selects pre-voice 0.
+    std::fill(data.begin() + offsets[8], data.begin() + offsets[8] + 128,
+              0xFF);
+    data[offsets[8]] = 0;
+    // Pre-voice: one element covering all keys and velocities.
+    uint8_t* pre = data.data() + offsets[13];
+    pre[0] = 0;
+    pre[1] = 1;
+    uint8_t* elem = pre + 2;
+    elem[0] = 0;    // sample selector 0
+    elem[1] = 0;    // key low
+    elem[2] = 127;  // key high
+    elem[3] = 0;    // velocity low
+    elem[4] = 127;  // velocity high
+    // Section 15 selector 0 -> record 0.
+    uint8_t* rec = data.data() + offsets[16];
+    rec[1] = 60;
+    rec[5] = 2;     // a_before = 2 samples
+    rec[8] = 8;     // b_after = 8 samples
+    rec[11] = 32;   // anchor = 32 bytes
+    rec[14] = 0;    // key low
+    rec[15] = 127;  // key high
     return data;
 }
 
@@ -176,6 +220,72 @@ TEST_CASE("NativeEngine XG/GS pitch bend SysEx honor allow_extended_pitch_bend")
     CHECK(engine.part(3).pitch_bend_range == 12);
     engine.sysex(xg_bend(76));
     CHECK(engine.part(3).pitch_bend_range == 12);
+}
+
+TEST_CASE("NativeEngine CC126/CC127 mono/poly ignore controller value") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto meta = sxg::Metadata::parse(make_native_melodic_metadata());
+    std::vector<uint8_t> wave(128, 0);
+    sxg::NativeEngine engine;
+    engine.configure(params, render, wave, &meta);
+    engine.set_sample_rate(44100);
+    engine.control_change(0, 91, 0);
+    engine.control_change(0, 93, 0);
+
+    // Driver sub_33546 hard-stops the part's voices (sub_3952A +
+    // sub_37BAA), not the CC123 release path: Hold1 cannot defer the flush
+    // and already-released tails are stopped too.
+    engine.control_change(0, 64, 127);
+    REQUIRE(engine.note_on(0, 48, 100));
+    REQUIRE(engine.note_on(0, 60, 100));
+    REQUIRE(engine.active_voice_count() == 2);
+    engine.control_change(0, 126, 0);
+    CHECK(engine.active_voice_count() == 0);
+    engine.control_change(0, 64, 0);
+    engine.control_change(0, 127, 1);
+    REQUIRE(engine.note_on(0, 48, 100));
+    engine.note_off(0, 48);
+    REQUIRE(engine.active_voice_count() == 1);
+    engine.control_change(0, 126, 0);
+    CHECK(engine.active_voice_count() == 0);
+
+    // Any CC126 value enables mono: the second note reuses the first voice.
+    for (int value : {0, 1, 2, 64, 127}) {
+        engine.all_sound_off(0);
+        engine.control_change(0, 126, value);
+        CHECK(engine.part(0).mono_poly == 0);
+        REQUIRE(engine.note_on(0, 48, 100));
+        REQUIRE(engine.note_on(0, 60, 100));
+        CHECK(engine.active_voice_count() == 1);
+    }
+    // Any CC127 value restores poly mode: both notes allocate voices.
+    for (int value : {0, 1, 2, 64, 127}) {
+        engine.all_sound_off(0);
+        engine.control_change(0, 127, value);
+        CHECK(engine.part(0).mono_poly == 1);
+        REQUIRE(engine.note_on(0, 48, 100));
+        REQUIRE(engine.note_on(0, 60, 100));
+        CHECK(engine.active_voice_count() == 2);
+    }
+    // With portamento active, CC126=0 and CC127=127 still toggle the mode
+    // exactly like values 1/0 in the fixed legato-portamento path.
+    engine.all_sound_off(0);
+    engine.control_change(0, 65, 127);
+    engine.control_change(0, 5, 32);
+    engine.control_change(0, 126, 0);
+    CHECK(engine.part(0).mono_poly == 0);
+    REQUIRE(engine.note_on(0, 48, 100));
+    REQUIRE(engine.note_on(0, 60, 100));
+    CHECK(engine.active_voice_count() == 1);
+    engine.all_sound_off(0);
+    engine.control_change(0, 127, 127);
+    CHECK(engine.part(0).mono_poly == 1);
+    REQUIRE(engine.note_on(0, 48, 100));
+    REQUIRE(engine.note_on(0, 60, 100));
+    CHECK(engine.active_voice_count() == 2);
 }
 
 TEST_CASE("NativeEngine one-shot drum voices retire and free active slots") {

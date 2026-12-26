@@ -135,6 +135,18 @@ public:
     bool allow_extended_pitch_bend() const {
         return allow_extended_pitch_bend_;
     }
+    // Mono legato portamento fix: when true (default), mono mode with
+    // portamento retunes the active shared voice in place on Note On and
+    // Note Off held-key restores. When false, reproduce the original/VST
+    // behavior where mono voice allocation is bypassed while portamento is
+    // active, so gliding notes allocate new voices like polyphonic
+    // portamento. Poly mode is unaffected.
+    void set_fix_broken_legato_porta(bool fix) {
+        fix_broken_legato_porta_ = fix;
+    }
+    bool fix_broken_legato_porta() const {
+        return fix_broken_legato_porta_;
+    }
     void set_fast_midi(bool fast) { fast_midi_mode_ = fast; }
     bool fast_midi() const { return fast_midi_mode_; }
     bool note_on(int channel, int note, int velocity,
@@ -293,6 +305,20 @@ private:
     // XG Level 1 voices use at most 2 layers/voice slots per note; newer
     // XG devices can use more layers, so keep a little headroom here.
     std::array<std::array<int8_t, 4>, 16> mono_voice_slots_{};
+    // Mono respawn in original/VST mode carries the current amplitude-EG
+    // runtime state across the replaced zone voice (matching the original
+    // slot reuse and SGP2's MonoEgState carry).
+    struct MonoEgCarry {
+        bool valid = false;
+        int32_t level = 0;
+        int32_t target = 0;
+        int32_t rate = 0;
+        int32_t stage = 0;
+        uint32_t flags = 0;
+        uint8_t velocity = 0;
+    };
+    std::array<std::array<MonoEgCarry, 4>, 16> mono_eg_carry_{};
+    std::array<uint8_t, 16> mono_eg_carry_valid_{};
     std::array<std::array<uint8_t, 8>, 16> mono_notes_{};
     std::array<std::array<uint8_t, 8>, 16> mono_notes_vel_{};
     std::array<uint8_t, 16> mono_note_count_{};
@@ -301,9 +327,11 @@ private:
     std::array<uint8_t, 512> voice_decay_time_{};
     std::array<uint32_t, 512> voice_instance_{};
     uint32_t next_note_instance_ = 1;
-    std::array<float, 512> voice_porta_cents_{};
-    std::array<float, 512> voice_porta_remaining_{};
-    std::array<float, 512> voice_porta_rate_{};
+    // Driver sub_36866 portamento state: current offset from the target base
+    // pitch in cents, signed accumulator (voice+56), and active flag.
+    std::array<int16_t, 512> voice_porta_offset_cents_{};
+    std::array<int16_t, 512> voice_porta_accum_{};
+    std::array<uint8_t, 512> voice_porta_active_{};
     std::array<float, 512> voice_lfo_phase_{};
     std::array<float, 512> voice_lfo_delay_{};
     std::array<FilterEgState, 512> filter_eg_{};
@@ -346,6 +374,7 @@ private:
     uint32_t mode2_smooth_schedule_index_ = 0;
     bool allow_extended_pitch_bend_ = false;
     bool fast_midi_mode_ = false;
+    bool fix_broken_legato_porta_ = true;
 
     int resolve_part(int midi_channel) const;
     std::vector<int> resolve_parts(int midi_channel) const;
@@ -360,10 +389,13 @@ private:
     void poly_aftertouch_part(int channel, int note, int value);
     void all_notes_off_part(int channel);
     void all_sound_off_part(int channel);
+    void flush_mode_change_notes(int channel);
     void reset_controllers_part(int channel);
     void release_voice(int index, int channel);
     void release_voice_mono(int index, int channel);
     void retune_mono_voice(int index, int channel, int new_note, int velocity);
+    void capture_mono_eg(int channel);
+    void advance_portamento_tick();
     void refresh_voice_pitch(int channel);
     void apply_rpn_nrpn(int channel);
     const DrumSetupOverride* drum_setup_for(int channel, int note) const;

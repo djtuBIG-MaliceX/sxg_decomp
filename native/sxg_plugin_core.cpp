@@ -110,6 +110,8 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
                 config.allow_extended_pitch_bend);
             sgp2_engine_.set_xg_channel10_melodic_bank_select(
                 config.channel10_melodic_bank_select);
+            sgp2_engine_.set_fix_broken_legato_porta(
+                config.fix_broken_legato_porta);
             sgp2_mode_ = true;
             loaded_ = true;
             reset();
@@ -132,6 +134,8 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
             config.channel10_melodic_bank_select);
         engine_.set_allow_extended_pitch_bend(
             config.allow_extended_pitch_bend);
+        engine_.set_fix_broken_legato_porta(
+            config.fix_broken_legato_porta);
         // The plugin stream adapter feeds arbitrary host block sizes in
         // 16-frame aligned chunks; fast-midi keeps the 128-frame voice
         // control cadence and dispatches scheduled events inside each block.

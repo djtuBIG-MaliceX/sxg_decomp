@@ -14,6 +14,30 @@ parity.
 
 ## 2026-12-26 plugin block continuity, CI archives, and SGP2 drum policy (latest)
 
+### CC126/CC127 mono/poly mode ignore controller value (DONE)
+
+- `NativeEngine` and `Sgp2Engine` now treat CC126 (Mono Mode) and CC127
+  (Poly Mode) as presence-based mode switches for every controller value
+  0..127 instead of gating on nonzero/zero values. Any CC126 sets mono mode
+  and any CC127 restores poly mode.
+- Mode changes now hard-stop active voices instead of taking the CC123
+  release path: `NativeEngine` mirrors `sub_33546` (`sub_3952A` + `sub_37BAA`,
+  the CC120 All Sound Off voice teardown), so Hold1/Sostenuto cannot defer
+  the flush and one-shot drums do not survive; it clears the held-key count
+  (part+213), mono flags (part+218), and resets the current mono note
+  (part+203) to 60 while retaining the saved mono voice slots (part+214) and
+  last Note On velocity (part+219). `Sgp2Engine` invokes its hard-stop path
+  (`sub_10026160` calls part vtable `+12`, the CC120 All Sound Off path) and
+  clears mono state.
+- The portamento paths consume the same mono flag, so fixed mono legato
+  retune-in-place (`fix_broken_legato_porta=true`) and the original/VST
+  portamento bypass (`false`) behave identically for CC126=0 and CC126=1,
+  and for CC127=127 and CC127=0.
+- Verification: added NativeEngine and SGP2 regression tests covering
+  CC126/CC127 values 0/1/2/64/127, immediate hard flush under Hold1 and of
+  released tails, and portamento behavior in `tests/engine_alloc_test.cpp`
+  and `tests/sgp2_test.cpp`.
+
 ### SysEx compatibility expansion for NativeEngine and Sgp2Engine (DONE)
 
 - Extended `native/sxg_sysex.{hpp,cpp}` with explicit kinds and sub-IDs for
@@ -78,6 +102,51 @@ parity.
   reverb/chorus mapping, UR 09 state, and GM2 On/Off bank defaults. SGP2 probe
   checked note/velocity limits, receive switches, channel routing, master
   coarse tuning, GS/GPC/effect/drum paths, MTS scale, and XG master volume.
+
+### Mono legato portamento config and driver curve (DONE)
+
+- Added `config.ini` `[native]` key `fix_broken_legato_porta` (default
+  `true`), wired through `sxg_native_play`, `sxg_native_tool`,
+  `PluginInstance` (CLAP/VST2), `NativeEngine`, and `Sgp2Engine`.
+- Preferred mode (`true`) retunes the active shared mono voice(s) in place
+  on every mono Note On and Note Off held-key restore while portamento is
+  active, preserving the voice's zone/sample and envelope runtime. This is
+  the NativeEngine legato fix; Sgp2Engine implements the same in-place retune
+  path and now accepts CC126/CC127 for any value 0..127 as a presence-based
+  mono/poly mode toggle. SGP2
+  fixed held-key restores intentionally retune every active mono voice on the
+  channel regardless of `voice.note`: the released staccato key is still
+  sounding, so filtering for the target held key previously fell through to
+  the slot-respawn path and restarted the attack. The regression test checks
+  immediate post-Note-Off amplitude continuity for the fixed path.
+- Setting it to `false` reproduces the original/VST behavior present in both
+  the S-YXG50 VST and S-YXG2006LE VST: while portamento is active, mono voice
+  allocation is bypassed, so every gliding note allocates a new voice like
+  polyphonic portamento and the previous voice follows the normal release
+  path; held-key restore is not wired through the shared mono voice. Poly
+  mode is unaffected. Without portamento, the original mono slot-reuse path
+  remains. This matches the long-G1 + staccato-D5 behavior in
+  `GABBERXG3.mid` channel 1 and the `xgportatest.mid` legato cases.
+- NativeEngine portamento follows the original `sub_36866` curve at the
+  432/448-frame drain tick in cents: time values below 24 step by
+  `2 * word_4F318[time]`, while values >= 24 use the high-byte base step and
+  the low-byte accumulator (`voice+56`) with the original clamp behavior.
+  The previous continuous `1200/4096 * rate/128` approximation was removed.
+- Verification: `xgportatest.mid` program-79 channel-1 cases (held 43 with
+  83/63/71 staccato, 71/63 releases restoring 43):
+  - Native false vs original: overall RMS `3346 vs 3342`, envelope
+    correlation `0.992`, overlap segments spectral similarity
+    `0.999-1.000` (old key and new key both sounding like the reference).
+  - Native true (fixed): RMS `2699`, no old-key overlap, distinct from false.
+  - Sgp2 false vs SGP2.OLD/S-YXG2006LE: RMS `4466 vs 3658`, envelope
+    correlation `0.994`, overlap segments spectral similarity `0.998-1.000`.
+  - Sgp2 true (fixed): RMS `4016`, no old-key overlap, distinct from false.
+  - `GABBERXG3.mid` channel-1 probe: Sgp2 false RMS `11000`, low/high ratio
+    `7.00` vs original `11280`/`7.22`; Sgp2 true fixed RMS `8310`, ratio
+    `5.97`. Native true/false remain distinct (`7459` vs `8044`).
+  - Poly CC5=80 glide slope: original `994.72 cents/s`, native
+    `995.63 cents/s` (previous approximation `1004.53`). Release build +
+    ctest 4/4 passed; `sxg_sgp2_tests` is 627 assertions / 27 cases.
 
 ### Native plugin host-block continuity (DONE)
 
@@ -285,10 +354,14 @@ parity.
 
 ### SGP2 mono mode and CC73/LFO envelope parity (DONE)
 
-- SGP2 mono mode: CC126 values 0..16 set `Part::mono_mode` (SGP2 part+7);
-  CC127 value 0 restores poly. The engine maintains an 8-key held-note stack,
-  `mono_current_note`, and `mono_voice_slots` (up to four saved voice-slot
-  indices per part). Every mono note change stops the previous layer voices
+- SGP2 mono mode: any CC126 value 0..127 sets `Part::mono_mode` (SGP2 part+7);
+  any CC127 value restores poly (the command presence is the mode toggle and
+  the value is ignored in both `NativeEngine` and `Sgp2Engine`; with
+  `fix_broken_legato_porta=false` and portamento
+  active it falls back to polyphonic voice allocation like the reference).
+  The engine maintains an 8-key held-note stack, `mono_current_note`, and
+  `mono_voice_slots` (up to four saved voice-slot indices per part). In the
+  original mono path every mono note change stops the previous layer voices
   immediately and initializes the target note's zone/sample/layer selection
   into those saved slots, stealing the saved slot back if another channel
   has occupied it. The slot's velocity-curve setup and current amplitude-EG
@@ -297,10 +370,9 @@ parity.
   the previous sounding key. Releasing the current key restores the highest
   held key into the same slots; releasing an older held key leaves the
   current note sounding; releasing the last key stops the mono voice
-  immediately (Hold1 still defers). `CC126=127` alone remains poly.
-  `tests/sgp2_test.cpp` covers held-note restoration, portamento glide
-  crossing, CC127 poly restore, and explicit saved-slot reuse under a
-  two-voice pool with cross-channel stealing.
+  immediately (Hold1 still defers). `tests/sgp2_test.cpp` covers held-note
+  restoration, portamento glide crossing, CC127 poly restore, and explicit
+  saved-slot reuse under a two-voice pool with cross-channel stealing.
 - CC73 attack/initial level: the mapped attack index before the 0..126 clamp
   chooses the start level (sub[8] for >127, else sub[7]) via `sub_1000BC10`.
   This fixes patches with raw attack 128 (piano PC0/harmonica PC23) switching
@@ -1505,7 +1577,7 @@ This section supersedes older status cells below where they conflict.
 - **Reverb/chorus type builders**: type coefficient sets are now captured/ported from the original driver builders (`sub_19723`/`sub_19A39` reverb, `sub_1A2FD`/`sub_1A59A` chorus) into `native/sxg_effect_presets.cpp` and selected when the effect type changes without overwriting live parameter edits. Verified reverb type 1 vs 2 rendering trends match original.
 - **Drum delayed-decay retirement**: when a one-shot drum reaches its delayed envelope target, the delayed-decay work item now advances the envelope stage to 2 so the renderer retires it. `TheSuxorianDiamond_BGM1_new.mid` steady drum-active counts stay near the original (~30–40 vs saturation at 512), and the isolated drum-59 probe retires at 10 s (original ~8 s).
 - **Native player startup banks**: the offline player now performs the driver's channel-9 Bank MSB 127 default and applies bank-select updates consistently, fixing default drum-channel presets and explicit Bank MSB 127 routing.
-- **Drum controller and mono fixes**: CC73 attack values above 64 update drum attack envelopes; CC74/CC71 filter offsets apply to drum voices; CC126/CC127 mode switching only changes state for values ≤ 16 while latching the mode; mono note-on releases existing part voices and portamento rate/CC5 remains active.
+- **Drum controller and mono fixes**: CC73 attack values above 64 update drum attack envelopes; CC74/CC71 filter offsets apply to drum voices; CC126/CC127 mode switching is presence-based for all values 0..127 and hard-flushes active voices plus mono state; mono note-on releases existing part voices and portamento rate/CC5 remains active.
 - **Verified probes**: Planet/Waspy pitch/band probes remain aligned with the original RMS/centroid envelopes; B3 long-note RMS matches original at 0.1/1/2/3/3.9 s (native 1276/786/339/134/48 vs original 1263/701/310/121/44).
 - **GS SysEx fixes**: Roland DT1 checksums are stripped from payloads; GS `40 2n xx` modulation-matrix controls now map to the XG MW/BEND/CAF/PAF/CC1/CC2 pitch/filter/amp matrix; GS Drum Setup parameter 1 is applied as per-note coarse pitch using the original driver's note-60-centered drum pitch baseline (isolated note-36 probe: values 52/57/64/69 shift approximately -8/-3/+4/+8 semitones). This addresses drum pitch changes in `Jim_Andron_Tetris_CD-i_-_Level_1_MIDI.mid` and channel-7 transpose/controller effects in `YS4DW_8820.MID`. Isolated GS drum pitch probe correlation is `0.976` vs original after the fix.
 - **Filter EG clamp fix**: filter-EG rate key scaling now uses the clamped attack byte as in `sub_35F12`, fixing part-time/attack clamping behavior relevant to WaspySyn.

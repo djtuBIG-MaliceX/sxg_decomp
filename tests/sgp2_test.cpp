@@ -1110,7 +1110,7 @@ TEST_CASE("SGP2 mono mode reuses voice slots and restores the previous key") {
     REQUIRE(glide.active_voice_count(0, 48) == 1);
     REQUIRE(crossings(early) > crossings(late) * 1.5);
 
-    // CC127=0 returns to poly mode.
+    // CC127 returns to poly mode for any controller value.
     glide.control_change(0, 127, 0);
     glide.all_sound_off();
     REQUIRE(glide.note_on(0, 48, 100));
@@ -1134,6 +1134,161 @@ TEST_CASE("SGP2 mono mode reuses voice slots and restores the previous key") {
     CHECK(reuse.active_voice_count(0, 60) == 1);
     CHECK(reuse.active_voice_count(1, 55) == 0);
     CHECK(reuse.active_voice_count(1, 50) == 1);
+
+    // fix_broken_legato_porta gates mono legato retune-in-place (fixed)
+    // versus the original/VST respawn of the target key's zone layers in the
+    // shared mono slots. Render the G1-held / D5-staccato pattern in both
+    // modes; fixed mode must retune the shared voice while broken mode
+    // must reinitialize the slot, so their PCM must diverge.
+    auto render_mono_pattern = [&](bool fix) {
+        sxg::Sgp2Engine gate;
+        gate.configure(meta, wave, 44100, 32);
+        gate.set_fix_broken_legato_porta(fix);
+        gate.control_change(0, 91, 0);
+        gate.control_change(0, 93, 0);
+        gate.control_change(0, 126, 127);
+        gate.control_change(0, 65, 127);
+        gate.control_change(0, 5, 32);
+        REQUIRE(gate.note_on(0, 48, 100));
+        std::vector<int16_t> out(2048 * 2, 0);
+        std::vector<int16_t> block(4096 * 2, 0);
+        gate.render_block(2048, out.data());
+        REQUIRE(gate.active_voice_count(0, 48) == 1);
+        REQUIRE(gate.note_on(0, 60, 100));
+        REQUIRE(gate.active_voice_count(0, 60) == 1);
+        gate.render_block(4096, block.data());
+        out.insert(out.end(), block.begin(), block.end());
+        gate.note_off(0, 60);
+        REQUIRE(gate.active_voice_count(0, 48) == 1);
+        gate.render_block(4096, block.data());
+        out.insert(out.end(), block.begin(), block.end());
+        gate.note_off(0, 48);
+        REQUIRE(gate.note_on(0, 72, 100));
+        REQUIRE(gate.active_voice_count(0, 72) == 1);
+        gate.render_block(512, block.data());
+        out.insert(out.end(), block.begin(), block.begin() + 512 * 2);
+        return out;
+    };
+    const auto fixed = render_mono_pattern(true);
+    const auto broken = render_mono_pattern(false);
+    REQUIRE(fixed.size() == broken.size());
+    long long pcm_diff = 0;
+    for (size_t i = 0; i < fixed.size(); ++i) {
+        const long long diff =
+            static_cast<long long>(fixed[i]) - broken[i];
+        pcm_diff += diff < 0 ? -diff : diff;
+    }
+    REQUIRE(pcm_diff > 1000);
+    // Fixed held-key restore retunes the sounding mono voice in place: the
+    // amplitude right after Note Off must continue the prior envelope/sample
+    // instead of restarting the attack as the broken respawn path does.
+    auto rms_range = [](const std::vector<int16_t>& pcm, size_t begin,
+                        size_t frames) {
+        double sum = 0.0;
+        for (size_t i = begin; i < begin + frames * 2 && i < pcm.size(); ++i) {
+            const double v = static_cast<double>(pcm[i]);
+            sum += v * v;
+        }
+        return std::sqrt(sum / static_cast<double>(frames * 2));
+    };
+    const size_t note_off_pos = (2048 + 4096) * 2;
+    const double pre_rms = rms_range(fixed, note_off_pos - 256 * 2, 256);
+    const double post_rms = rms_range(fixed, note_off_pos, 32);
+    REQUIRE(pre_rms > 100.0);
+    CHECK(post_rms > pre_rms * 0.85);
+}
+
+TEST_CASE("SGP2 CC126/CC127 mono/poly ignore controller value") {
+    auto bytes = make_metadata();
+    auto le32_at = [&](size_t off) {
+        return static_cast<uint32_t>(bytes[off]) |
+               (static_cast<uint32_t>(bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(bytes[off + 2]) << 16) |
+               (static_cast<uint32_t>(bytes[off + 3]) << 24);
+    };
+    const size_t sample_off = le32_at(0x18 + 6 * 4);
+    bytes[sample_off + 6] = 0x00;
+    put_le32(bytes, sample_off + 16, 32);
+    const auto meta = sxg::sgp2::Metadata::parse(bytes);
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 36; ++f) {
+        const double phase = 2.0 * 3.14159265358979323846 *
+                             static_cast<double>((f - 2) % 32) / 32.0;
+        const int16_t value =
+            static_cast<int16_t>(12000.0 * std::sin(phase));
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 32);
+    engine.control_change(0, 91, 0);
+    engine.control_change(0, 93, 0);
+
+    // SGP2 sub_10026160 invokes the part hard-stop method (+12, the CC120
+    // All Sound Off path) rather than the CC123 release path: Hold1 cannot
+    // defer the flush and released tails are stopped too.
+    engine.control_change(0, 64, 127);
+    REQUIRE(engine.note_on(0, 48, 100));
+    REQUIRE(engine.note_on(0, 60, 100));
+    REQUIRE(engine.active_voice_count() == 2);
+    engine.control_change(0, 126, 0);
+    CHECK(engine.active_voice_count() == 0);
+    engine.control_change(0, 64, 0);
+    engine.all_sound_off();
+    engine.control_change(0, 127, 1);
+    REQUIRE(engine.note_on(0, 48, 100));
+    engine.note_off(0, 48);
+    REQUIRE(engine.active_voice_count() == 1);
+    engine.control_change(0, 126, 0);
+    CHECK(engine.active_voice_count() == 0);
+
+    // Any CC126 value enables mono: the second note reuses the first slot.
+    for (int value : {0, 1, 2, 64, 127}) {
+        engine.all_sound_off();
+        engine.control_change(0, 126, value);
+        REQUIRE(engine.note_on(0, 48, 100));
+        REQUIRE(engine.note_on(0, 60, 100));
+        CHECK(engine.active_voice_count() == 1);
+        CHECK(engine.active_voice_count(0, 60) == 1);
+    }
+    // Any CC127 value restores poly mode: both notes allocate voices.
+    for (int value : {0, 1, 2, 64, 127}) {
+        engine.all_sound_off();
+        engine.control_change(0, 127, value);
+        REQUIRE(engine.note_on(0, 48, 100));
+        REQUIRE(engine.note_on(0, 60, 100));
+        CHECK(engine.active_voice_count() == 2);
+    }
+    // With portamento active, the fixed legato path still honors CC126=0
+    // and CC127=127 as mono/poly toggles.
+    engine.all_sound_off();
+    engine.control_change(0, 65, 127);
+    engine.control_change(0, 5, 32);
+    engine.control_change(0, 126, 0);
+    REQUIRE(engine.note_on(0, 48, 100));
+    REQUIRE(engine.note_on(0, 60, 100));
+    CHECK(engine.active_voice_count() == 1);
+    CHECK(engine.active_voice_count(0, 60) == 1);
+    engine.all_sound_off();
+    engine.control_change(0, 127, 127);
+    REQUIRE(engine.note_on(0, 48, 100));
+    REQUIRE(engine.note_on(0, 60, 100));
+    CHECK(engine.active_voice_count() == 2);
+    // Original/VST portamento bypass (fix_broken_legato_porta=false):
+    // CC126=0 still sets mono mode, so gliding notes allocate like poly while
+    // portamento is on, and mono slot reuse returns once CC65 is released.
+    engine.all_sound_off();
+    engine.set_fix_broken_legato_porta(false);
+    engine.control_change(0, 65, 127);
+    engine.control_change(0, 126, 0);
+    REQUIRE(engine.note_on(0, 48, 100));
+    REQUIRE(engine.note_on(0, 60, 100));
+    CHECK(engine.active_voice_count() == 2);
+    engine.all_sound_off();
+    engine.control_change(0, 65, 0);
+    REQUIRE(engine.note_on(0, 48, 100));
+    REQUIRE(engine.note_on(0, 60, 100));
+    CHECK(engine.active_voice_count() == 1);
 }
 
 TEST_CASE("SGP2 GS reset maps Bank Select to bank 119 and drums to 120") {

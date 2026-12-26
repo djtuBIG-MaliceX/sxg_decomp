@@ -206,6 +206,7 @@ The root example [`config.ini`](config.ini) carries these `[native]` keys:
 | `channel10_melodic_bank_select` | `false` | Opt in to melodic presets on XG channel 10 via MIDI CC0/32 Bank Select (applies to the native engine and the SGP2 backend) |
 | `fast_midi` | `false` | Opt in to fine-grained event dispatch in `sxg_native_tool native-render`: apply events between 4-internal-frame voice segments inside 512-frame blocks instead of at block boundaries; partial `F0...F7` SysEx is queued until the terminating `F7` or explicit flush |
 | `allow_extended_pitch_bend` | `false` | Allow RPN 0/0 pitch-bend sensitivity and RPN 0/2 coarse tuning outside the default 24-semitone limits (`0..127` and `-64..+63`) |
+| `fix_broken_legato_porta` | `true` | Retune the active shared mono voice in place on mono Note On and Note Off held-key restores (preferred); set `false` for the original/VST (S-YXG50 and S-YXG2006LE) behavior where mono voice allocation is bypassed while portamento is active, so gliding notes allocate new voices like polyphonic portamento (applies to NativeEngine and Sgp2Engine; poly mode is unaffected) |
 
 GM mode always keeps MIDI channel 10 on drums; GS uses the SysEx
 drum-channel/part-mode setting (default channel 10). XG normally keeps the

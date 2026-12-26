@@ -1422,7 +1422,8 @@ Sgp2Engine::Voice* Sgp2Engine::allocate_voice() {
 
 bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                                   const sgp2::EntryMatch& match,
-                                  int preferred_slot, int* out_slot) {
+                                  int preferred_slot, int* out_slot,
+                                  int portamento_source_override) {
     if (match.voice_index >= metadata_.voices.size()) {
         return false;
     }
@@ -1576,11 +1577,14 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
         // key and glides linearly in cents to the played key. CC65 >= 64
         // enables it (sub_100267E0); CC5 selects the speed (sub_10016740).
         const Part& part = parts_[static_cast<size_t>(voice->channel)];
-        if (part.portamento && part.portamento_source_note >= 0 &&
-            part.portamento_source_note != note) {
+        const int source_note = portamento_source_override >= 0
+            ? portamento_source_override
+            : part.portamento_source_note;
+        if (part.portamento && source_note >= 0 &&
+            source_note != static_cast<int>(key)) {
             voice->portamento_active = true;
             voice->portamento_remaining_cents =
-                static_cast<double>(part.portamento_source_note - note) * 100.0;
+                static_cast<double>(source_note - static_cast<int>(key)) * 100.0;
         }
     }
     voice->ignore_note_off = drum_voice && !receives_note_off;
@@ -2205,7 +2209,7 @@ void Sgp2Engine::clear_mono_voices(int channel) {
 }
 
 bool Sgp2Engine::start_mono_note(int channel, int note, int velocity,
-                                 int portamento_source) {
+                                 int portamento_source, bool from_note_off) {
     const int ch = clamp_channel(channel);
     const int n = clamp_note(note);
     const int vel = std::clamp(velocity, 1, 127);
@@ -2252,6 +2256,50 @@ bool Sgp2Engine::start_mono_note(int channel, int note, int velocity,
     }
     if (layer_count == 0) {
         return false;
+    }
+    // Fixed legato portamento reuses the active mono voice(s) by retuning
+    // their pitch in place; the original/VST bug stops the old voice and
+    // starts the target note's zone in the saved mono slots instead.
+    if (fix_broken_legato_porta_) {
+        int active_mono = 0;
+        for (const auto& voice : voices_) {
+            if (voice.active && voice.channel == ch && !voice.drum_voice &&
+                voice.note >= 0) {
+                ++active_mono;
+            }
+        }
+        if (active_mono > 0 &&
+            (from_note_off || active_mono == static_cast<int>(layer_count))) {
+            bool retuned = false;
+            const bool portamento = p.portamento;
+            for (auto& voice : voices_) {
+                if (!voice.active || voice.channel != ch || voice.drum_voice ||
+                    voice.note < 0) {
+                    continue;
+                }
+                // Note Off held-key restores retune the currently sounding
+                // shared voice(s) back to the restored key in place. Do not
+                // filter by voice.note here: the voice is still on the
+                // released staccato key, not the target held key.
+                const int old_note = voice.note;
+                voice.note = n;
+                voice.velocity = vel;
+                voice.base_ratio *= std::pow(
+                    2.0, static_cast<double>(n - old_note) / 12.0);
+                if (portamento && old_note != n) {
+                    voice.portamento_active = true;
+                    voice.portamento_remaining_cents =
+                        static_cast<double>(old_note - n) * 100.0;
+                } else {
+                    voice.portamento_active = false;
+                    voice.portamento_remaining_cents = 0.0;
+                }
+                retuned = true;
+            }
+            if (retuned) {
+                return true;
+            }
+        }
     }
     struct MonoEgState {
         bool valid = false;
@@ -2305,7 +2353,6 @@ bool Sgp2Engine::start_mono_note(int channel, int note, int velocity,
     // envelope state over (so held-note changes do not reset the attack), and
     // glides from the previous sounding key when portamento is enabled.
     clear_mono_voices(ch);
-    p.portamento_source_note = portamento_source;
     bool started = false;
     for (size_t i = 0; i < layer_count; ++i) {
         const int preferred = p.mono_voice_slots[i];
@@ -2315,11 +2362,12 @@ bool Sgp2Engine::start_mono_note(int channel, int note, int velocity,
                 : vel;
         int used_slot = -1;
         if (start_zone_voice(ch, n, spawn_velocity, layers[i], preferred,
-                             &used_slot)) {
+                             &used_slot, portamento_source)) {
             if (i < p.mono_voice_slots.size()) {
                 p.mono_voice_slots[i] = used_slot;
             }
-            if (i < saved_eg.size() && saved_eg[i].valid &&
+            if (!fix_broken_legato_porta_ &&
+                i < saved_eg.size() && saved_eg[i].valid &&
                 used_slot >= 0 &&
                 used_slot < static_cast<int>(voices_.size())) {
                 Voice& fresh = voices_[static_cast<size_t>(used_slot)];
@@ -2341,7 +2389,6 @@ bool Sgp2Engine::start_mono_note(int channel, int note, int velocity,
             started = true;
         }
     }
-    p.portamento_source_note = n;
     return started;
 }
 
@@ -2410,14 +2457,24 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
     if (matches.empty()) {
         return false;
     }
-    if (p.mono_mode && !drum_patch) {
-        // SGP2 mono mode: each new Note On stops the previous layer voices
-        // and starts the new note's zone layers in the part's saved mono
-        // slots (reusing the same slots).  The held-note stack determines
-        // which key is restored when the current key is released.
-        const int source = p.mono_current_note >= 0
-            ? p.mono_current_note
-            : p.portamento_source_note;
+    // Original driver/VST: mono voice allocation is bypassed while
+    // portamento is enabled, so every gliding note allocates a new voice
+    // like polyphonic portamento. Keep the fixed mono shared-voice path
+    // behind fix_broken_legato_porta=true.
+    const bool broken_mono_porta =
+        p.mono_mode && !drum_patch && p.portamento &&
+        !fix_broken_legato_porta_;
+    const bool mono_effective =
+        p.mono_mode && !drum_patch && !broken_mono_porta;
+    if (mono_effective) {
+        // SGP2 mono mode: the fixed path retunes the active mono voice(s) in
+        // place (legato shared voice); the original/VST path stops the
+        // previous layer voices and starts the new note's zone layers in the
+        // part's saved mono slots.
+        const int source = fix_broken_legato_porta_
+            ? p.portamento_source_note
+            : (p.mono_current_note >= 0 ? p.mono_current_note
+                                        : p.portamento_source_note);
         if (!start_mono_note(ch, n, velocity, source)) {
             return false;
         }
@@ -2448,6 +2505,7 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
         }
         p.mono_last_velocity = velocity;
         p.mono_current_note = n;
+        p.portamento_source_note = n;
         return true;
     }
     // XG Drum Setup Alt Group exclusivity: triggering a drum note with a
@@ -2542,7 +2600,12 @@ void Sgp2Engine::note_off(int channel, int note) {
     const bool drum_patch =
         part.active_voice_valid && part.active_voice < metadata_.voices.size() &&
         metadata_.voices[part.active_voice].field1 != 0;
-    if (part.mono_mode && !drum_patch) {
+    const bool broken_mono_porta =
+        part.mono_mode && !drum_patch && part.portamento &&
+        !fix_broken_legato_porta_;
+    const bool mono_effective =
+        part.mono_mode && !drum_patch && !broken_mono_porta;
+    if (mono_effective) {
         auto& notes = part.mono_notes;
         auto& vels = part.mono_notes_vel;
         for (int k = 0; k < part.mono_note_count; ++k) {
@@ -2565,11 +2628,23 @@ void Sgp2Engine::note_off(int channel, int note) {
                     target, static_cast<int>(notes[static_cast<size_t>(k)]));
             }
             if (target >= 0) {
-                // Restore the highest held key by reusing the mono voice
-                // slots for the restored note's zone layers, gliding from
-                // the released key when portamento is enabled.
-                if (start_mono_note(ch, target, part.mono_last_velocity, n)) {
+                // Fixed mode retunes the active mono voice(s) back to the
+                // last held key in place without restarting envelopes or
+                // spawning voices. The original/VST bug stops the released
+                // key's voice(s) and starts the restored key's zone layers
+                // in the saved slots.
+                const int restore_source = fix_broken_legato_porta_
+                    ? part.portamento_source_note
+                    : n;
+                if (start_mono_note(ch, target, part.mono_last_velocity,
+                                    restore_source, true)) {
                     part.mono_current_note = target;
+                    if (!fix_broken_legato_porta_) {
+                        // Original/VST returns subsequent mono notes to the
+                        // last remaining Note On for the channel (the
+                        // restored key) instead of the last real Note On.
+                        part.portamento_source_note = target;
+                    }
                 } else {
                     clear_mono_voices(ch);
                     part.mono_current_note = -1;
@@ -2578,6 +2653,7 @@ void Sgp2Engine::note_off(int channel, int note) {
             }
         }
         // Releasing the current note with no held keys ends the mono voice.
+        // (Fixed held-key restores returned above after in-place retuning.)
         // Like NativeEngine's mono path, stop it immediately so a following
         // note does not overlap a release tail; Hold1 still defers it.
         const bool sustain = part.sustain;
@@ -2907,20 +2983,18 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
             all_notes_off_part(ch);
             break;
         case 126:
-            // SGP2 part+7: values 0..16 set mono (sub_10025460 case 126).
-            if (v <= 16) {
-                p.mono_mode = true;
-                reset_mono_state(p);
-                all_notes_off_part(ch);
-            }
+            // Mono Mode: the presence of CC126 enables mono mode for any
+            // value 0..127 (the synth ignores the controller value).
+            // SGP2 sub_10026160 invokes the part's hard-stop method (+12,
+            // the CC120 All Sound Off path), not the CC123 release path.
+            p.mono_mode = true;
+            all_sound_off_part(ch);
             break;
         case 127:
-            // SGP2 sub_10025460 case 127 accepts poly mode only for value 0.
-            if (v == 0) {
-                p.mono_mode = false;
-                reset_mono_state(p);
-                all_notes_off_part(ch);
-            }
+            // Poly Mode: the presence of CC127 restores poly mode for any
+            // value 0..127 (the synth ignores the controller value).
+            p.mono_mode = false;
+            all_sound_off_part(ch);
             break;
         default:
             break;

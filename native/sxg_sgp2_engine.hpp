@@ -46,6 +46,18 @@ public:
     bool xg_channel10_melodic_bank_select() const {
         return xg_channel10_melodic_bank_select_;
     }
+    // Mono legato portamento fix: when true (default), mono mode with
+    // portamento retunes the active shared voice in place on Note On and
+    // Note Off held-key restores. When false, reproduce the original/VST
+    // behavior where mono voice allocation is bypassed while portamento is
+    // active, so gliding notes allocate new voices like polyphonic
+    // portamento. Poly mode is unaffected.
+    void set_fix_broken_legato_porta(bool fix) {
+        fix_broken_legato_porta_ = fix;
+    }
+    bool fix_broken_legato_porta() const {
+        return fix_broken_legato_porta_;
+    }
     int active_voice_count() const {
         int count = 0;
         for (const auto& voice : voices_) {
@@ -404,11 +416,12 @@ private:
     void all_sound_off_part(int part);
     void clear_mono_voices(int channel);
     bool start_mono_note(int channel, int note, int velocity,
-                         int portamento_source);
+                         int portamento_source, bool from_note_off = false);
     Voice* allocate_voice();
     bool start_zone_voice(int channel, int note, int velocity,
                           const sgp2::EntryMatch& match,
-                          int preferred_slot = -1, int* out_slot = nullptr);
+                          int preferred_slot = -1, int* out_slot = nullptr,
+                          int portamento_source_override = -1);
     double sample_at(double frame) const;
     void reset_effect1_parameters();
 
@@ -421,6 +434,7 @@ private:
     bool ready_ = false;
     bool allow_extended_pitch_bend_ = false;
     bool xg_channel10_melodic_bank_select_ = false;
+    bool fix_broken_legato_porta_ = true;
     bool gs_mode_ = false;
     int master_volume_ = 127;
     int master_tune_cents_ = 0;
