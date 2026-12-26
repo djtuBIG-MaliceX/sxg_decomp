@@ -465,7 +465,11 @@ Override them with `--config PATH`, `--pvl`/`--no-pvl`, `--sg`/`--no-sg`,
 `sxg_original_worker`.
 
 Both plugin VxDs are 44.1 kHz only. PVL runs one `PvlEngine` per assigned
-voice (polyphony 1, 256-frame warm-up before the first note) and routes VL
+voice (polyphony 1, 256-frame warm-up before the first note). Eight one-voice
+instances are preinitialized at configure and simultaneous voices render in
+parallel on a bounded worker pool; channel reassignment or MIDI reset reuses
+the existing instance, replays setup, and repeats the silent warm-up before
+the next note. PVL routes VL
 bank MSB `33`/`81`/`97` parts, bank LSB `112..119` with valid programs, plus
 explicit `F0 43 10 4C 70 00 <voice> <channel> F7` assignments; unassigned
 mono VL songs use voice 0 on the source channel. SG starts on

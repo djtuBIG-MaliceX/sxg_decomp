@@ -423,6 +423,17 @@ The original player wraps the base engine (`OriginalEngine` for WDM PE or
 
 - PVL voice engines and the SG engine render four-plane stereo S16 output
   (dry, reverb, chorus, variation; `0x2000` byte plane stride).
+- `CompositeEngine` preloads eight one-voice PVL engines during configure
+  (image loads sequentially, `initialize()` runs on a persistent fork-join
+  pool capped at 8 total threads) and renders simultaneous started voices
+  concurrently. Channel reassignment and MIDI reset keep the initialized
+  engines, send CC120 to the old native channel, replay setup SysEx/short
+  state, and run the 256-frame silent warm-up again before the next note;
+  without that warm-up the first note per channel after stop/replay is
+  swallowed by the VxD renderer generation. Multi-voice `ForYou.MID` offline
+  render dropped from 16.7 s to 7.8 s for 20 s audio (about 2.5x realtime on
+  one 32-bit process); the 64-bit launcher + 32-bit worker path renders about
+  3.4x realtime.
 - Plugin output is summed into the external four-plane bus and passed through
   base command 20 via `render_with_bus()`. PVL and SG render at 44.1 kHz, but
   command 20 consumes `desc[2]` at the base engine's internal 3/4 rate

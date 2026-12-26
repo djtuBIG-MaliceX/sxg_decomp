@@ -5,14 +5,18 @@
 
 #include <algorithm>
 #include <array>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -139,6 +143,149 @@ void downsamplePlane4To3(const std::array<int32_t, kExternalBusFrames * 2>& inpu
         }
     }
 }
+
+// Small persistent fork-join executor used to prepare the eight PVL VxD
+// instances and to render simultaneous VL voices in parallel. The main thread
+// participates in every job, so a one-thread configuration falls back to
+// sequential execution with no worker threads.
+class ParallelFor {
+public:
+    using Task = void (*)(void* context, int index);
+
+    ParallelFor() = default;
+    ~ParallelFor() { shutdown(); }
+    ParallelFor(const ParallelFor&) = delete;
+    ParallelFor& operator=(const ParallelFor&) = delete;
+
+    void configureThreadCount(int total_threads) {
+        shutdown();
+        if (total_threads <= 1) {
+            return;
+        }
+        const unsigned hardware = std::thread::hardware_concurrency();
+        if (hardware > 0) {
+            total_threads = std::min(
+                total_threads, static_cast<int>(hardware));
+        }
+        if (total_threads <= 1) {
+            return;
+        }
+        total_threads_ = total_threads;
+        worker_count_ = total_threads - 1;
+        try {
+            workers_.reserve(static_cast<size_t>(worker_count_));
+            for (int slot = 0; slot < worker_count_; ++slot) {
+                workers_.emplace_back([this, slot] { workerLoop(slot); });
+            }
+        } catch (...) {
+            shutdown();
+        }
+    }
+
+    void run(int count, Task task, void* context) {
+        if (count <= 0 || task == nullptr) {
+            return;
+        }
+        if (count == 1 || workers_.empty()) {
+            for (int index = 0; index < count; ++index) {
+                task(context, index);
+            }
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            task_ = task;
+            context_ = context;
+            count_ = count;
+            done_ = 0;
+            ++generation_;
+        }
+        start_cv_.notify_all();
+        for (int index = worker_count_; index < count;
+             index += total_threads_) {
+            task(context, index);
+        }
+        std::unique_lock<std::mutex> lock(mutex_);
+        done_cv_.wait(lock, [this] { return done_ >= worker_count_; });
+        task_ = nullptr;
+        context_ = nullptr;
+        count_ = 0;
+    }
+
+    void shutdown() noexcept {
+        if (workers_.empty()) {
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            shutdown_ = true;
+            ++generation_;
+        }
+        start_cv_.notify_all();
+        for (auto& worker : workers_) {
+            if (worker.joinable()) {
+                worker.join();
+            }
+        }
+        workers_.clear();
+        worker_count_ = 0;
+        total_threads_ = 1;
+        std::lock_guard<std::mutex> lock(mutex_);
+        shutdown_ = false;
+        done_ = 0;
+        task_ = nullptr;
+        context_ = nullptr;
+        count_ = 0;
+        generation_ = 0;
+    }
+
+private:
+    void workerLoop(int slot) {
+        uint64_t seen = 0;
+        for (;;) {
+            Task task = nullptr;
+            void* context = nullptr;
+            int count = 0;
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                start_cv_.wait(lock, [this, seen] {
+                    return shutdown_ || generation_ != seen;
+                });
+                if (shutdown_) {
+                    return;
+                }
+                seen = generation_;
+                task = task_;
+                context = context_;
+                count = count_;
+            }
+            if (task != nullptr) {
+                for (int index = slot; index < count;
+                     index += total_threads_) {
+                    task(context, index);
+                }
+            }
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                ++done_;
+            }
+            done_cv_.notify_one();
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable start_cv_;
+    std::condition_variable done_cv_;
+    std::vector<std::thread> workers_;
+    Task task_ = nullptr;
+    void* context_ = nullptr;
+    int count_ = 0;
+    int worker_count_ = 0;
+    int total_threads_ = 1;
+    int done_ = 0;
+    uint64_t generation_ = 0;
+    bool shutdown_ = false;
+};
 
 bool isSystemReset(const std::vector<uint8_t>& bytes) {
     if (bytes.size() >= 6 && bytes[0] == 0xF0 && bytes[1] == 0x7E &&
@@ -431,6 +578,16 @@ struct CompositeEngine::Impl {
     std::array<std::array<int32_t, kExternalBusFrames * 2>, 4> accum{};
     std::array<int16_t, kExternalBusFrames * 2 * 4> bus{};
     std::array<std::array<int16_t, kExternalBusFrames * 2>, 4> temp{};
+    using VoicePlanes =
+        std::array<std::array<int16_t, kExternalBusFrames * 2>, 4>;
+    std::array<VoicePlanes, 8> voice_temp{};
+    std::array<std::unique_ptr<PvlEngine>, 8> preloaded;
+    std::array<std::exception_ptr, 8> preload_errors{};
+    std::array<std::exception_ptr, 8> render_errors{};
+    ParallelFor pool;
+    int render_frames = 0;
+
+    ~Impl() { pool.shutdown(); }
 
     void configure(const std::string& metadata_path,
                    const std::string& wave_path, int rate_hz, int polyphony,
@@ -487,7 +644,66 @@ struct CompositeEngine::Impl {
         }
         base->configure(metadata_path, wave_path, rate_hz, polyphony,
                         cpu_limit, reverb, chorus, variation);
+        if (pvl_active) {
+            try {
+                startPvlPool();
+                preloadPvlEngines();
+            } catch (const std::exception& error) {
+                if (options.verbose) {
+                    std::fprintf(stderr,
+                                 "PVL disabled after initialization failure: "
+                                 "%s\n",
+                                 error.what());
+                }
+                disablePvl();
+                bus_mode = pvl_active || sg_active;
+            }
+        }
         configured = true;
+    }
+
+    void startPvlPool() {
+        const unsigned hardware = std::thread::hardware_concurrency();
+        const int threads = std::max(
+            1, std::min(8, hardware == 0 ? 1 : static_cast<int>(hardware)));
+        pool.configureThreadCount(threads);
+    }
+
+    static void initializePreloadedTask(void* context, int index) {
+        auto* self = static_cast<Impl*>(context);
+        try {
+            self->preloaded[static_cast<size_t>(index)]->initialize(
+                1, self->options.rate_hz);
+        } catch (...) {
+            self->preload_errors[static_cast<size_t>(index)] =
+                std::current_exception();
+        }
+    }
+
+    void preloadPvlEngines() {
+        for (size_t index = 0; index < preloaded.size(); ++index) {
+            auto engine = std::make_unique<PvlEngine>();
+            engine->load(options.pvl_driver);
+            preloaded[index] = std::move(engine);
+        }
+        preload_errors.fill(nullptr);
+        pool.run(static_cast<int>(preloaded.size()),
+                 &Impl::initializePreloadedTask, this);
+        for (const auto& error : preload_errors) {
+            if (error) {
+                std::rethrow_exception(error);
+            }
+        }
+    }
+
+    void clearPreloaded() {
+        for (auto& engine : preloaded) {
+            if (engine) {
+                engine->dispose();
+                engine.reset();
+            }
+        }
+        preload_errors.fill(nullptr);
     }
 
     bool isVlChannel(uint8_t channel) const {
@@ -598,6 +814,8 @@ struct CompositeEngine::Impl {
     void disablePvl() {
         pvl_disabled = true;
         pvl_active = false;
+        pool.shutdown();
+        clearPreloaded();
         for (auto& voice : voices) {
             if (voice.engine) {
                 voice.engine->dispose();
@@ -624,10 +842,23 @@ struct CompositeEngine::Impl {
     }
 
     void resetPvlPlayback() {
+        // Keep the already-initialized PVL VxD instances alive across a MIDI
+        // system reset so the next notes do not pay an audio-thread startup
+        // stall. Silence each old channel, then re-arm setup on the next note.
         for (auto& voice : voices) {
             if (voice.engine) {
-                voice.engine->dispose();
-                voice.engine.reset();
+                if (voice.channel != kUnassignedChannel) {
+                    const uint8_t native_channel =
+                        explicit_assignments ? kCanonicalVlChannel
+                                             : voice.channel;
+                    try {
+                        sendVlShort(*voice.engine, 0x000078B0u,
+                                    native_channel);
+                    } catch (...) {
+                        voice.engine->dispose();
+                        voice.engine.reset();
+                    }
+                }
             }
             voice.channel = kUnassignedChannel;
             voice.started = false;
@@ -756,23 +987,52 @@ struct CompositeEngine::Impl {
         }
     }
 
+    void resetVlVoiceForChannel(VlVoiceRuntime& voice,
+                                uint8_t previous_native_channel,
+                                uint8_t native_channel) {
+        // Mirror hybrid voice reassignment: restore the target channel's VL
+        // SysEx and controller/program state, stop old notes, then play the
+        // new note on the existing worker instead of rebuilding the VxD.
+        for (const auto& event : vl_setup) {
+            if (event.kind == SetupEvent::Kind::sysex) {
+                sendVlSysex(*voice.engine, event.bytes, voice.channel,
+                            native_channel);
+            }
+        }
+        if (previous_native_channel != kUnassignedChannel) {
+            sendVlShort(*voice.engine, 0x000078B0u,
+                        previous_native_channel);
+        }
+        sendVlShort(*voice.engine, 0x000078B0u, native_channel);
+        for (const auto& event : vl_setup) {
+            if (event.kind == SetupEvent::Kind::shortMessage &&
+                event.channel == voice.channel) {
+                sendVlShort(*voice.engine, event.packed, native_channel);
+            }
+        }
+        // Re-run the silent warm-up transaction after re-applying setup so
+        // the generated renderer consumes it before the real note. Without
+        // this, the first note after a reset/channel change is swallowed.
+        warmupPvl(*voice.engine);
+        voice.prepared = true;
+    }
+
     bool ensureVoiceEngine(uint8_t voice_index, uint8_t source_channel) {
         if (voice_index >= voices.size() || !pvl_active) {
             return false;
         }
         auto& voice = voices[voice_index];
-        if (voice.engine && voice.channel != source_channel) {
-            voice.engine->dispose();
-            voice.engine.reset();
-            voice.started = false;
-            voice.prepared = false;
-            voice.channel = kUnassignedChannel;
-        }
         if (!voice.engine) {
             try {
-                auto engine = std::make_unique<PvlEngine>();
-                engine->load(options.pvl_driver);
-                engine->initialize(1, options.rate_hz);
+                std::unique_ptr<PvlEngine> engine;
+                if (voice_index < preloaded.size() &&
+                    preloaded[voice_index] != nullptr) {
+                    engine = std::move(preloaded[voice_index]);
+                } else {
+                    engine = std::make_unique<PvlEngine>();
+                    engine->load(options.pvl_driver);
+                    engine->initialize(1, options.rate_hz);
+                }
                 voice.engine = std::move(engine);
                 voice.channel = source_channel;
                 voice.started = false;
@@ -787,6 +1047,27 @@ struct CompositeEngine::Impl {
                 if (options.verbose) {
                     std::fprintf(stderr,
                                  "PVL disabled after initialization failure: "
+                                 "%s\n",
+                                 error.what());
+                }
+                disablePvl();
+                return false;
+            }
+        } else if (voice.channel != source_channel) {
+            const uint8_t previous_channel = voice.channel;
+            const uint8_t previous_native =
+                explicit_assignments ? kCanonicalVlChannel : previous_channel;
+            voice.channel = source_channel;
+            try {
+                const uint8_t native_channel =
+                    explicit_assignments ? kCanonicalVlChannel
+                                         : source_channel;
+                resetVlVoiceForChannel(voice, previous_native,
+                                       native_channel);
+            } catch (const std::exception& error) {
+                if (options.verbose) {
+                    std::fprintf(stderr,
+                                 "PVL disabled after channel reset failure: "
                                  "%s\n",
                                  error.what());
                 }
@@ -887,25 +1168,35 @@ struct CompositeEngine::Impl {
             explicit_assignments = true;
             const bool changed =
                 allocator.configureVoice(assigned_voice, assigned_channel);
-            if (changed && assigned_voice < voices.size() &&
-                voices[assigned_voice].engine) {
-                auto& voice = voices[assigned_voice];
-                voice.engine->dispose();
-                voice.engine.reset();
-                voice.channel = kUnassignedChannel;
-                voice.started = false;
-                voice.prepared = false;
-            } else if (!was_explicit) {
-                // Switching from mono to explicit routing invalidates any
-                // already-created voice's channel remapping assumption.
-                for (auto& voice : voices) {
-                    if (voice.engine) {
+            auto resetAssignment = [&](VlVoiceRuntime& voice,
+                                       bool previous_explicit) {
+                if (voice.engine && voice.channel != kUnassignedChannel) {
+                    const uint8_t previous_native =
+                        previous_explicit ? kCanonicalVlChannel
+                                          : voice.channel;
+                    try {
+                        sendVlShort(*voice.engine, 0x000078B0u,
+                                    previous_native);
+                    } catch (...) {
                         voice.engine->dispose();
                         voice.engine.reset();
                     }
-                    voice.channel = kUnassignedChannel;
-                    voice.started = false;
-                    voice.prepared = false;
+                }
+                voice.channel = kUnassignedChannel;
+                voice.started = false;
+                voice.prepared = false;
+            };
+            if (changed && assigned_voice < voices.size()) {
+                resetAssignment(voices[assigned_voice], was_explicit);
+            }
+            if (!was_explicit) {
+                // Switching from mono to explicit routing changes every
+                // engine's native channel mapping. Re-arm them on next note.
+                for (size_t index = 0; index < voices.size(); ++index) {
+                    if (changed && index == assigned_voice) {
+                        continue;
+                    }
+                    resetAssignment(voices[index], false);
                 }
             }
         }
@@ -1066,6 +1357,23 @@ struct CompositeEngine::Impl {
         }
     }
 
+    static void renderPvlVoiceTask(void* context, int index) {
+        auto* self = static_cast<Impl*>(context);
+        const size_t slot = static_cast<size_t>(index);
+        auto& voice = self->voices[slot];
+        if (!voice.engine || !voice.started) {
+            return;
+        }
+        auto& planes = self->voice_temp[slot];
+        try {
+            voice.engine->render(
+                planes[0].data(), planes[1].data(), planes[2].data(),
+                planes[3].data(), self->render_frames);
+        } catch (...) {
+            self->render_errors[slot] = std::current_exception();
+        }
+    }
+
     void renderPlugins(int frames) {
         // frames is a multiple of 16 (Output 44.1 kHz frames); both PVL and
         // SG render at 44.1 kHz. The base command-20 external bus runs at the
@@ -1087,25 +1395,69 @@ struct CompositeEngine::Impl {
             }
         };
         if (pvl_active) {
-            for (auto& voice : voices) {
-                if (!voice.engine || !voice.started) {
-                    continue;
+            std::array<size_t, 8> active{};
+            int active_count = 0;
+            for (size_t index = 0; index < voices.size(); ++index) {
+                if (voices[index].engine && voices[index].started) {
+                    active[active_count++] = index;
                 }
-                try {
-                    voice.engine->render(
-                        temp[0].data(), temp[1].data(), temp[2].data(),
-                        temp[3].data(), frames);
-                } catch (const std::exception& error) {
-                    if (options.verbose) {
-                        std::fprintf(stderr,
-                                     "PVL disabled after render failure: %s\n",
-                                     error.what());
+            }
+            if (active_count > 0) {
+                render_errors.fill(nullptr);
+                render_frames = frames;
+                bool failed = false;
+                if (active_count == 1) {
+                    const size_t index = active[0];
+                    try {
+                        auto& planes = voice_temp[index];
+                        voices[index].engine->render(
+                            planes[0].data(), planes[1].data(),
+                            planes[2].data(), planes[3].data(), frames);
+                    } catch (const std::exception& error) {
+                        if (options.verbose) {
+                            std::fprintf(
+                                stderr,
+                                "PVL disabled after render failure: %s\n",
+                                error.what());
+                        }
+                        disablePvl();
+                        failed = true;
                     }
-                    disablePvl();
-                    break;
+                } else {
+                    pool.run(static_cast<int>(voices.size()),
+                             &Impl::renderPvlVoiceTask, this);
+                    for (const auto& error : render_errors) {
+                        if (!error) {
+                            continue;
+                        }
+                        if (options.verbose) {
+                            try {
+                                std::rethrow_exception(error);
+                            } catch (const std::exception& exception) {
+                                std::fprintf(
+                                    stderr,
+                                    "PVL disabled after render failure: "
+                                    "%s\n",
+                                    exception.what());
+                            } catch (...) {
+                                std::fprintf(
+                                    stderr,
+                                    "PVL disabled after render failure\n");
+                            }
+                        }
+                        disablePvl();
+                        failed = true;
+                        break;
+                    }
                 }
-                for (size_t plane = 0; plane < 4; ++plane) {
-                    add_plane(plane, temp[plane].data(), frames);
+                if (!failed) {
+                    for (int item = 0; item < active_count; ++item) {
+                        const size_t index = active[item];
+                        for (size_t plane = 0; plane < 4; ++plane) {
+                            add_plane(plane, voice_temp[index][plane].data(),
+                                      frames);
+                        }
+                    }
                 }
             }
         }

@@ -295,7 +295,13 @@ at the local package location.
 PVL runs one `PvlEngine` per assigned voice and handles VL bank MSB `33`/`81`/
 `97` parts, bank LSB `112..119` with valid programs, and explicit
 `F0 43 10 4C 70 00 <voice> <channel> F7` assignments; unassigned mono VL songs
-use voice 0 on the source channel. SG starts on `F0 43 10 5D ...` configuration
+use voice 0 on the source channel. Eight one-voice PVL instances are
+preinitialized at configure and simultaneous voices render concurrently on a
+bounded worker pool (one thread per voice, up to 8). Channel reassignment or a
+MIDI reset reuses the initialized instance, silences the old channel with
+CC120, replays setup SysEx/controllers, and performs a 256-frame silent warm-up
+before the next note so the first note after stop/replay is not swallowed. SG
+starts on `F0 43 10 5D ...` configuration
 and accepts bank MSB `0x52`/`0x62` with bank LSB `0` on its configured route
 (channel 0 in the demo songs), suppressing only those channels from base AWM.
 Plugin output is rendered at 44.1 kHz, resampled 4:3 to the base command-20

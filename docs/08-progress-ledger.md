@@ -32,6 +32,18 @@ engine feature. The portable native engine and CLAP/VST plugins are unchanged.
   hangs). `PvlEngine` supports multiple simultaneous instances (VEH finds the
   instance containing EIP) and renders 256-frame quanta with four planes at
   `0x2000` byte stride.
+- Multi-voice PVL underrun fix: eight one-voice `PvlEngine` instances are now
+  loaded sequentially and `initialize()`d in parallel at `configure()` on a
+  persistent fork-join pool capped at 8 total threads; active voices render
+  concurrently per block. Reassignment/reset reuses initialized engines
+  (CC120 + setup SysEx/short replay) and repeats the 256-frame silent warm-up
+  before the next note; without the warm-up the first note per channel after
+  stop/replay was swallowed. `ForYou.MID` 20 s offline render improved from
+  16.7 s (1.2x realtime) to 7.8 s (2.5x realtime), with byte-identical output
+  to the sequential reference; the 64-bit launcher + 32-bit worker matched
+  direct 32-bit output at 3.4x realtime. A duplicated-`E_Kleine.MID` stop/play
+  reset test now produces audible second-pass first notes (RMS 1063/2953 in
+  the first 50/100 ms vs 0 before the warm-up fix).
 - PVL per-voice model: one `PvlEngine` per assigned voice (polyphony 1,
   44100 Hz). Explicit `F0 43 10 4C 70 00 <voice> <channel> F7` assignments
   are remapped per engine to voice 0 / canonical channel 2; unassigned mono
@@ -90,12 +102,16 @@ engine feature. The portable native engine and CLAP/VST plugins are unchanged.
   builds ignore plugin composition and keep the base path.
 - Verification:
   - All 16 `vl_songs` rendered in 8 s plugin-enabled and disabled with exit 0;
-    11 produced different output within 8 s (first VL note earlier), the
+    16/16 final renders were byte-identical to the sequential PVL reference;
+    earlier 11 produced different output within 8 s (first VL note earlier), the
     remaining 5 have first VL note after 8 s; `G01.mid` is silent in both
     (first note 38.55 s). Representative active mono VL: `A11.mid` 8 s plugin
     peak 17552, RMS 1536.5.
   - All 32 `pvl_songs` rendered 5 s plugin-enabled and disabled with exit 0;
-    19 differ within 5 s; the 5 plugin/base-silent 5 s files have first VL
+    the final sweep matched the earlier sequential PVL reference byte-for-byte
+    for 31/32 songs (`Taiga.mid`'s stored baseline was a truncated empty WAV;
+    its final render produced 220,500 nonzero frames); 19 differ within 5 s;
+    the 5 plugin/base-silent 5 s files have first VL
     notes at 5.85–8.12 s. Representative multi-voice results: `E_Kleine.MID`
     10 s plugin peak 16792/RMS 1848.2; `PRckStar.MID` 8 s plugin peak
     30424/RMS 2156.0; `Be-Bop.mid` 8 s plugin peak 3248/RMS 409.1; no
