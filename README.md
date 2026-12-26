@@ -241,6 +241,12 @@ build-win32/original/Release/sxg_original_play.exe --offline --wav out.wav song.
 `--offline` renders as fast as possible and is byte-identical to
 `tools/sxg_render.py` for the same settings and block size.
 
+On 32-bit Windows, `--driver xg9x/Sxgxgknl.vxd` selects the Win9x LE VxD
+engine instead of the default WDM PE; use the xg9x package tables with
+`--meta xg9x/sxgbin21.tbl --wave xg9x/sxgwave2.tbl`. The VxD entrypoint map is
+in `xg9x/SXG_ORIGINAL_VXD_MAP.md`; other build targets report
+`VxD playback requires 32-bit Windows`.
+
 On 64-bit Windows/Linux, the same commands are built as launchers that find
 `sxg_original_worker`/`sxg_vst_worker` beside the executable, in `worker/` or
 `driver/`, or via `SYXG50_WORKER`. 32-bit Windows and 32-bit Linux builds keep

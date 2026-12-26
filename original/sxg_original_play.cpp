@@ -5,7 +5,7 @@
 // command dispatcher directly. It does not use Unicorn or a Python process.
 
 #if defined(SXG_DIRECT_ORIGINAL)
-#include "sxg_driver.hpp"
+#include "sxg_engine.hpp"
 #else
 #include "sxg_worker_client.hpp"
 #endif
@@ -69,9 +69,10 @@ int usage() {
         << "       sxg_original_play --list-midi\n"
         << "       sxg_original_play --list-devices\n"
         << "\n"
-        << "32-bit C++ player that maps and executes the original sxgxgwdm.sys.\n"
+        << "32-bit C++ player that maps and executes the original WDM or Win9x VxD.\n"
         << "With no MIDI file it opens a live MIDI input device.\n"
-        << "  --driver PATH      original driver image (default: sxgxgwdm.sys)\n"
+        << "  --driver PATH      WDM sxgxgwdm.sys or Win9x Sxgxgknl.vxd\n"
+        << "                     (a .vxd selects direct VxD playback; default: sxgxgwdm.sys)\n"
         << "  --meta PATH        metadata table (default: sxgbin41.tbl)\n"
         << "  --wave PATH        wave table (default: sxgwave4.tbl)\n"
         << "  --rate HZ          11025, 22050 or 44100 (default: 44100)\n"
@@ -248,23 +249,22 @@ int run_playback(const Options& opt) {
         : opt.wav_path;
 
 #if defined(SXG_DIRECT_ORIGINAL)
-    sxg::OriginalEngine engine;
-    engine.load(driver_path);
-    engine.configure(meta_path, wave_path, opt.rate, opt.polyphony,
-                     opt.cpu_limit, opt.reverb, opt.chorus, opt.variation);
+    auto engine = sxg::open_original_synth(driver_path);
+    engine->configure(meta_path, wave_path, opt.rate, opt.polyphony,
+                      opt.cpu_limit, opt.reverb, opt.chorus, opt.variation);
     auto send_message = [&](const std::vector<uint8_t>& data) {
         if (data.empty()) return;
         const uint8_t status = data[0];
         if (status == 0xF0 || status == 0xF7) {
-            engine.push_long(data);
+            engine->push_long(data);
         } else if (status >= 0x80 && status < 0xF0) {
-            engine.push_short(status,
-                              data.size() > 1 ? data[1] : 0,
-                              data.size() > 2 ? data[2] : 0);
+            engine->push_short(status,
+                               data.size() > 1 ? data[1] : 0,
+                               data.size() > 2 ? data[2] : 0);
         }
     };
     auto render_block = [&](int16_t* pcm, int frames) {
-        engine.render(pcm, frames);
+        engine->render(pcm, frames);
     };
 #else
     std::vector<sxg::WorkerArg> worker_args = {
@@ -491,13 +491,12 @@ static int run_original_worker(int argc, char** argv) {
         return 2;
     }
     try {
-        sxg::OriginalEngine engine;
-        engine.load(argv[1]);
-        engine.configure(argv[2], argv[3], std::stoi(argv[4]),
-                         std::stoi(argv[5]), std::stoi(argv[6]),
-                         std::string(argv[7]) != "0",
-                         std::string(argv[8]) != "0",
-                         std::string(argv[9]) != "0");
+        auto engine = sxg::open_original_synth(argv[1]);
+        engine->configure(argv[2], argv[3], std::stoi(argv[4]),
+                          std::stoi(argv[5]), std::stoi(argv[6]),
+                          std::string(argv[7]) != "0",
+                          std::string(argv[8]) != "0",
+                          std::string(argv[9]) != "0");
         if (!worker::write_status_ok(stdout)) return 1;
         for (;;) {
             uint8_t command = 0;
@@ -518,11 +517,11 @@ static int run_original_worker(int argc, char** argv) {
                 if (!data.empty()) {
                     const uint8_t status = data[0];
                     if (status == 0xF0 || status == 0xF7) {
-                        engine.push_long(data);
+                        engine->push_long(data);
                     } else if (status >= 0x80 && status < 0xF0) {
-                        engine.push_short(status,
-                                          data.size() > 1 ? data[1] : 0,
-                                          data.size() > 2 ? data[2] : 0);
+                        engine->push_short(status,
+                                           data.size() > 1 ? data[1] : 0,
+                                           data.size() > 2 ? data[2] : 0);
                     }
                 }
                 if (!worker::write_status_ok(stdout)) return 1;
@@ -534,7 +533,7 @@ static int run_original_worker(int argc, char** argv) {
                     return 1;
                 }
                 std::vector<int16_t> pcm(static_cast<size_t>(frames) * 2);
-                engine.render(pcm.data(), static_cast<int>(frames));
+                engine->render(pcm.data(), static_cast<int>(frames));
                 if (!worker::write_status_ok(stdout) ||
                     !worker::write_exact(stdout, pcm.data(), pcm.size() * sizeof(int16_t))) {
                     return 1;

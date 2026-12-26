@@ -1948,6 +1948,27 @@ Still missing or incomplete:
 - 2 MB versus 4 MB patch differences beyond the tested program-0/note-60 path
   still need systematic differential coverage.
 
+## Windows 9x VxD playback support (2026-12-26)
+
+- Mapped the Win9x `Sxgxgknl.vxd` engine and the `sxgma.drv`/`sxgxg.dll`/
+  `sxgapi.dll` ring-3 chain in `xg9x/SXG_ORIGINAL_VXD_MAP.md`; retained IDA
+  databases in `xg9x/`.
+- Added `original/sxg_le_image.*` (LE object/fixup loader) and
+  `original/sxg_vxd_driver.*` (`VxDEngine` runtime, VEH, service shims, direct
+  command 7 render path, command 17/`0x60`/`0x61` MIDI).
+- Added `original/sxg_engine.*` interface/factory; `sxg_original_play` and the
+  32-bit original worker select WDM PE or Win9x LE VxD by image signature.
+- Verified on 32-bit Windows: 2 MB and 4 MB tables at 44.1 kHz, 2 MB at
+  22.05 kHz, `--block 100` (88200 frames), SysEx `0x27fd` accepted and
+  `0x27fe` rejected, WDM baseline byte-identical, 64-bit launcher output
+  byte-identical to the direct 32-bit render, and the 32-bit Linux build
+  reporting `VxD playback requires 32-bit Windows`.
+- Runtime findings recorded in the map: command 17/`0x50` must precede
+  `0x40`; effect types need direct `sub_C00A83D3(0xFF, 0x01010001)` before
+  per-slot `sub_C00A84FB` enables; VxD MIDI command 17 return code 67 includes
+  the full `0x2800` event ring and is drained/retried; the VEH emulates
+  `cli`/`sti`, `mov eax, cr0`, `clts`, and `mov cr0, eax` in the FPU guard.
+
 ## Test matrix for closing the gaps
 
 The original driver path is available as the oracle:

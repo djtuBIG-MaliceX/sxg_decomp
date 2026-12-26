@@ -428,6 +428,13 @@ It supports the same `--backend`, `--rate`, `--duration`, `--tail`, `--wav`,
 `--start-logging`, and W/Q/Esc controls as the native player. `--offline`
 renders as fast as possible and starts WAV logging automatically.
 
+On 32-bit Windows, `--driver` also accepts the Win9x LE VxD
+`xg9x/Sxgxgknl.vxd` (with `--meta xg9x/sxgbin21.tbl --wave
+xg9x/sxgwave2.tbl` for the 2 MB package). The player selects the WDM PE or
+Win9x LE path from the image signature; non-32-bit-Windows builds report
+`VxD playback requires 32-bit Windows`. See `xg9x/SXG_ORIGINAL_VXD_MAP.md`
+for the entrypoint and command map.
+
 The Python/Unicorn reference and the native original-driver player both use
 CPU mode 1 (x87) for filter/CC75 parity with VST/XP. Use `SXG_CPU_MODE=2` only
 when comparing the driver's legacy MMX kernel path.

@@ -26,9 +26,16 @@ if(SXG_DIRECT_HOST)
     add_executable(sxg_original_play
         sxg_original_play.cpp
         sxg_driver.cpp
+        sxg_engine.cpp
         ${SXG_AUDIO_SOURCES}
     )
     target_compile_definitions(sxg_original_play PRIVATE SXG_DIRECT_ORIGINAL=1)
+    if(WIN32)
+        target_sources(sxg_original_play PRIVATE
+            sxg_le_image.cpp
+            sxg_vxd_driver.cpp
+        )
+    endif()
 
     add_executable(sxg_vst_play
         sxg_vst_play.cpp
@@ -39,12 +46,19 @@ if(SXG_DIRECT_HOST)
     add_executable(sxg_original_worker
         sxg_original_play.cpp
         sxg_driver.cpp
+        sxg_engine.cpp
         ${SXG_AUDIO_SOURCES}
     )
     target_compile_definitions(sxg_original_worker PRIVATE
         SXG_DIRECT_ORIGINAL=1
         SXG_WORKER_ONLY=1
     )
+    if(WIN32)
+        target_sources(sxg_original_worker PRIVATE
+            sxg_le_image.cpp
+            sxg_vxd_driver.cpp
+        )
+    endif()
 
     add_executable(sxg_vst_worker
         sxg_vst_play.cpp

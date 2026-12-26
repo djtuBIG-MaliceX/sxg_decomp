@@ -19,6 +19,13 @@ The worker split preserves standalone 32-bit builds: a 32-bit player keeps the
 original in-process engine path and needs no helper. A 64-bit or cross-build
 launcher speaks the same binary protocol to the helper.
 
+On 32-bit Windows, `sxg_original_play` and `sxg_original_worker` also accept
+the Win9x LE VxD `Sxgxgknl.vxd` through the unchanged `--driver`/worker
+argument. The factory selects PE (WDM) or LE (VxD) from the image signature;
+32-bit Linux and other non-32-bit-Windows builds report
+`VxD playback requires 32-bit Windows`. See `xg9x/SXG_ORIGINAL_VXD_MAP.md` for
+the VxD entrypoint map.
+
 ## Worker protocol
 
 The helper is launched with fixed positional arguments:
