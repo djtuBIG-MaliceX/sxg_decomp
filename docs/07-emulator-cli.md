@@ -428,12 +428,39 @@ It supports the same `--backend`, `--rate`, `--duration`, `--tail`, `--wav`,
 `--start-logging`, and W/Q/Esc controls as the native player. `--offline`
 renders as fast as possible and starts WAV logging automatically.
 
-On 32-bit Windows, `--driver` also accepts the Win9x LE VxD
-`xg9x/Sxgxgknl.vxd` (with `--meta xg9x/sxgbin21.tbl --wave
-xg9x/sxgwave2.tbl` for the 2 MB package). The player selects the WDM PE or
-Win9x LE path from the image signature; non-32-bit-Windows builds report
-`VxD playback requires 32-bit Windows`. See `xg9x/SXG_ORIGINAL_VXD_MAP.md`
-for the entrypoint and command map.
+On 32-bit Windows, `--driver` also accepts the Win9x LE VxD `Sxgxgknl.vxd`
+(with `--meta sxgbin21.tbl --wave sxgwave2.tbl` for the 2 MB package). The
+player selects the WDM PE or Win9x LE path from the image signature;
+non-32-bit-Windows builds report `VxD playback requires 32-bit Windows`. See
+[`SXG_ORIGINAL_VXD_MAP.md`](../xg9x/SXG_ORIGINAL_VXD_MAP.md) for the
+entrypoint and command map.
+
+On 32-bit Windows the original player can compose the PolyVL (`Sxgpvknl.vxd`)
+and Speech Generation (`sxgsgknl.vxd`) VxD engines into the base four-plane
+bus through command 20. Defaults come from the `[original]` section of
+`config.ini` (`pvl`, `sg`, `pvl_driver`, `sg_driver`) discovered via
+`SYXG50_CONFIG`, the executable directory and its ancestors, then cwd.
+Default driver filenames are `Sxgpvknl.vxd` and `sxgsgknl.vxd`; paths in
+`config.ini` resolve relative to the config file (falling back to cwd).
+Override them with `--config PATH`, `--pvl`/`--no-pvl`, `--sg`/`--no-sg`,
+`--pvl-driver PATH`, and `--sg-driver PATH`; CLI flags win over config. The
+64-bit Windows launcher passes the resolved plugin settings to
+`sxg_original_worker`.
+
+Both plugin VxDs are 44.1 kHz only. PVL runs one `PvlEngine` per assigned
+voice (polyphony 1, 256-frame warm-up before the first note) and routes VL
+bank MSB `33`/`81`/`97` parts, bank LSB `112..119` with valid programs, plus
+explicit `F0 43 10 4C 70 00 <voice> <channel> F7` assignments; unassigned
+mono VL songs use voice 0 on the source channel. SG starts on
+`F0 43 10 5D ...` configuration, accepts bank MSB `0x52`/`0x62` with bank LSB
+`0` on its configured route (channel 0 in the demo songs), and suppresses
+base notes only on channels accepted by the SG route table. Plugin four-plane
+output is 44.1 kHz and is resampled 4:3 into the base command-20 internal
+(3/4-rate) bus so pitch matches the base engine. When a plugin is disabled, at
+a non-44100 Hz rate, or fails to load/initialize, its routing is dropped and
+the base XG engine plays the normal AWM/capital-tone fallback; `--no-pvl
+--no-sg` uses the plain command-7 path. PVL/SG composition is unavailable
+on non-Windows builds (they keep the base path).
 
 The Python/Unicorn reference and the native original-driver player both use
 CPU mode 1 (x87) for filter/CC75 parity with VST/XP. Use `SXG_CPU_MODE=2` only

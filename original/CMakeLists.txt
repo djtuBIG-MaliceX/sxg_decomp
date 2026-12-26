@@ -14,6 +14,7 @@ set(SXG_AUDIO_SOURCES
     ../native/sxg_wav.cpp
     ../native/sxg_smf.cpp
     ../native/sxg_sysex.cpp
+    ../native/sxg_config.cpp
 )
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 4)
@@ -34,8 +35,12 @@ if(SXG_DIRECT_HOST)
         target_sources(sxg_original_play PRIVATE
             sxg_le_image.cpp
             sxg_vxd_driver.cpp
+            sxg_pvl_engine.cpp
+            sxg_sg_engine.cpp
+            sxg_plugin_engine.cpp
         )
     endif()
+
 
     add_executable(sxg_vst_play
         sxg_vst_play.cpp
@@ -57,6 +62,9 @@ if(SXG_DIRECT_HOST)
         target_sources(sxg_original_worker PRIVATE
             sxg_le_image.cpp
             sxg_vxd_driver.cpp
+            sxg_pvl_engine.cpp
+            sxg_sg_engine.cpp
+            sxg_plugin_engine.cpp
         )
     endif()
 

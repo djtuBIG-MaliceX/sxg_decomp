@@ -148,7 +148,17 @@ struct ObjectLayout {
 
 LeImage::LeImage(const std::string& path) {
     try {
-        load(path);
+        load(path, 0, 0x1000);
+    } catch (...) {
+        release();
+        throw;
+    }
+}
+
+LeImage::LeImage(const std::string& path, uintptr_t preferred_base,
+                 size_t object_alignment) {
+    try {
+        load(path, preferred_base, object_alignment);
     } catch (...) {
         release();
         throw;
@@ -167,7 +177,8 @@ void LeImage::release() noexcept {
     size_ = 0;
 }
 
-void LeImage::load(const std::string& path) {
+void LeImage::load(const std::string& path, uintptr_t preferred_base,
+                   size_t object_alignment) {
     const std::vector<uint8_t> file = readFile(path);
     requireRange(path, file, 0, kDosHeaderSize, "DOS header");
     if (file[0] != 'M' || file[1] != 'Z') {
@@ -231,7 +242,7 @@ void LeImage::load(const std::string& path) {
         object.imageOffset = index == 0
                                  ? 0
                                  : alignUp(path, nextObjectOffset,
-                                           kObjectAlignment);
+                                           object_alignment);
         if (object.imageOffset >
             std::numeric_limits<size_t>::max() - object.size) {
             fail(path, "LE object image is too large");
@@ -268,7 +279,9 @@ void LeImage::load(const std::string& path) {
         read32(file, header + kLeDataPages));
 
     base_ = static_cast<uint8_t*>(::VirtualAlloc(
-        nullptr, mappedSize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+        preferred_base == 0 ? nullptr
+                            : reinterpret_cast<void*>(preferred_base),
+        mappedSize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     if (base_ == nullptr) {
         fail(path, "VirtualAlloc failed for " + hexValue(mappedSize) +
                        " bytes");
@@ -588,9 +601,13 @@ LeImage::LeImage(const std::string&) {
     throw std::runtime_error("VxD playback requires 32-bit Windows");
 }
 
+LeImage::LeImage(const std::string&, uintptr_t, size_t) {
+    throw std::runtime_error("VxD playback requires 32-bit Windows");
+}
+
 LeImage::~LeImage() = default;
 
-void LeImage::load(const std::string&) {}
+void LeImage::load(const std::string&, uintptr_t, size_t) {}
 
 void LeImage::release() noexcept {}
 

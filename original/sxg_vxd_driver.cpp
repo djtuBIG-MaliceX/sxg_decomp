@@ -166,9 +166,18 @@ struct VxDEngine::Impl {
                 eip - reinterpret_cast<uintptr_t>(runtime->base));
             std::fprintf(stderr,
                          "sxg VxD exception code=0x%08lx eip=0x%08lx "
-                         "image_offset=0x%zx\n",
+                         "image_offset=0x%zx fault=%08lx eax=%08lx "
+                         "edi=%08lx esi=%08lx ecx=%08lx\n",
                          static_cast<unsigned long>(code),
-                         static_cast<unsigned long>(eip), offset);
+                         static_cast<unsigned long>(eip), offset,
+                         info->ExceptionRecord->NumberParameters >= 2
+                             ? static_cast<unsigned long>(
+                                   info->ExceptionRecord->ExceptionInformation[1])
+                             : 0ul,
+                         static_cast<unsigned long>(info->ContextRecord->Eax),
+                         static_cast<unsigned long>(info->ContextRecord->Edi),
+                         static_cast<unsigned long>(info->ContextRecord->Esi),
+                         static_cast<unsigned long>(info->ContextRecord->Ecx));
         } else {
             std::fprintf(stderr,
                          "sxg VxD exception code=0x%08lx eip=0x%08lx "
@@ -560,6 +569,48 @@ void VxDEngine::render(int16_t* pcm, int frames) {
     impl_->render(pcm, frames);
 }
 
+void VxDEngine::render_with_bus(int16_t* pcm, int frames,
+                                int16_t* external_bus) {
+    if (impl_ == nullptr) {
+        throw std::runtime_error("VxD not configured");
+    }
+    if (frames <= 0 || pcm == nullptr) {
+        return;
+    }
+    if (external_bus == nullptr) {
+        impl_->render(pcm, frames);
+        return;
+    }
+    if (frames > kExternalBusFrames) {
+        throw std::runtime_error(
+            "external four-plane bus render exceeds 2048 frames");
+    }
+    const int padded = (frames + 15) & ~15;
+    std::vector<int16_t> padded_pcm;
+    int16_t* output = pcm;
+    if (padded != frames) {
+        padded_pcm.assign(static_cast<size_t>(padded) * 2, 0);
+        output = padded_pcm.data();
+    }
+    std::memset(output, 0,
+                static_cast<size_t>(padded) * 2 * sizeof(int16_t));
+    uint32_t descriptor[6] = {
+        0,
+        static_cast<uint32_t>(padded),
+        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(external_bus)),
+        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(output)),
+        0,
+        0,
+    };
+    impl_->cmd17(0, 0);
+    (void)impl_->cmd(20, 0, static_cast<uint32_t>(
+                                  reinterpret_cast<uintptr_t>(descriptor)));
+    if (output != pcm) {
+        std::memcpy(pcm, output,
+                    static_cast<size_t>(frames) * 2 * sizeof(int16_t));
+    }
+}
+
 #else
 
 struct VxDEngine::Impl {};
@@ -585,6 +636,10 @@ void VxDEngine::push_long(const std::vector<uint8_t>&) {
 }
 
 void VxDEngine::render(int16_t*, int) {
+    throw std::runtime_error("VxD playback requires 32-bit Windows");
+}
+
+void VxDEngine::render_with_bus(int16_t*, int, int16_t*) {
     throw std::runtime_error("VxD playback requires 32-bit Windows");
 }
 

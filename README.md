@@ -98,7 +98,7 @@ Of course, this repository only exists thanks to significant advancements in AI-
 Special thanks:
 
 - Soundshock and NightFright2k19 [SXG-Create-NF](https://github.com/NightFright2k19/SXG-Create-NF) for improving on the idea of transplanting new sounds to the existing S-YXG50 VST.
-- OnjLouis [SYXG100-Hybrid](https://github.com/OnjLouis/syxg100-hybrid) for the VXD/DLL hook inspiration and kickstarting the concept of transplanting old softsynths outside of Win9x.
+- OnjLouis [SYXG100-Hybrid](https://github.com/OnjLouis/syxg100-hybrid) for the VXD/DLL hook inspiration, the native PVL/SG integration reference, and kickstarting the concept of transplanting old softsynths outside of Win9x.
 - tarboh [S-MU2000](https://github.com/tarboh/S-MU2000) for fixing up MAME's swp30 emulation and effectively bringing the MU1000/2000 to the desktop.
 - mudlord, kode54 and Falcosoft, for [VST MIDI Driver](https://github.com/Falcosoft/vstdriver).
 
@@ -241,11 +241,12 @@ build-win32/original/Release/sxg_original_play.exe --offline --wav out.wav song.
 `--offline` renders as fast as possible and is byte-identical to
 `tools/sxg_render.py` for the same settings and block size.
 
-On 32-bit Windows, `--driver xg9x/Sxgxgknl.vxd` selects the Win9x LE VxD
-engine instead of the default WDM PE; use the xg9x package tables with
-`--meta xg9x/sxgbin21.tbl --wave xg9x/sxgwave2.tbl`. The VxD entrypoint map is
-in `xg9x/SXG_ORIGINAL_VXD_MAP.md`; other build targets report
-`VxD playback requires 32-bit Windows`.
+On 32-bit Windows, `--driver Sxgxgknl.vxd` selects the Win9x LE VxD engine
+instead of the default WDM PE; use the 2 MB package tables `sxgbin21.tbl` and
+`sxgwave2.tbl` (pass their paths when they are not in the working directory).
+The VxD entrypoint map is in
+[`SXG_ORIGINAL_VXD_MAP.md`](xg9x/SXG_ORIGINAL_VXD_MAP.md); other build targets
+report `VxD playback requires 32-bit Windows`.
 
 On 64-bit Windows/Linux, the same commands are built as launchers that find
 `sxg_original_worker`/`sxg_vst_worker` beside the executable, in `worker/` or
@@ -256,6 +257,40 @@ worker (PE mapping/relocation/import shims), not Wine. See
 
 The detailed native completion ledger is in
 [`docs/08-progress-ledger.md`](docs/08-progress-ledger.md).
+
+On 32-bit Windows, `sxg_original_play` can also compose the PolyVL
+(`Sxgpvknl.vxd`) and Speech Generation (`sxgsgknl.vxd`) VxD engines into the
+base WDM/Win9x four-plane output. The `[original]` section of `config.ini`
+controls this:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `pvl` | `true` | Enable PolyVL synthesis for VL bank/voice-assignment parts |
+| `sg` | `true` | Enable Speech Generation synthesis for SG-configured parts |
+| `pvl_driver` | `Sxgpvknl.vxd` | PolyVL VxD default filename; configured paths resolve relative to the config file or working directory |
+| `sg_driver` | `sxgsgknl.vxd` | SG VxD default filename; configured paths resolve relative to the config file or working directory |
+
+CLI flags override the file: `--config PATH`, `--pvl`/`--no-pvl`,
+`--sg`/`--no-sg`, `--pvl-driver PATH`, and `--sg-driver PATH`. Config discovery
+uses `SYXG50_CONFIG`, the executable directory and its ancestors, then the
+current working directory. The checked-in `config.ini` points the driver keys
+at the local package location.
+
+PVL runs one `PvlEngine` per assigned voice and handles VL bank MSB `33`/`81`/
+`97` parts, bank LSB `112..119` with valid programs, and explicit
+`F0 43 10 4C 70 00 <voice> <channel> F7` assignments; unassigned mono VL songs
+use voice 0 on the source channel. SG starts on `F0 43 10 5D ...` configuration
+and accepts bank MSB `0x52`/`0x62` with bank LSB `0` on its configured route
+(channel 0 in the demo songs), suppressing only those channels from base AWM.
+Plugin output is rendered at 44.1 kHz, resampled 4:3 to the base command-20
+internal rate, and mixed through the base effects; this follows the
+S-YXG100-Hybrid approach of fixing plugin engines at 44.1 kHz and keeping
+rate and stack handling in the host.
+
+PVL/SG playback requires 44.1 kHz and Windows 32-bit. Non-44100 Hz playback,
+disabled plugins, or missing/failed plugin VxDs fall back to the base XG engine
+(normal capital-tone/AWM playback). The 64-bit Windows launcher forwards these
+settings to `sxg_original_worker`; other builds keep the base engine path.
 
 The native engine now implements the MIDI/CC, RPN/NRPN, XG/GS SysEx, drum
 setup, aftertouch and live envelope paths, the portable voice renderer,

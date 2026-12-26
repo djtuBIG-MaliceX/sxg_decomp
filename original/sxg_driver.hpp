@@ -35,6 +35,8 @@ public:
     void push_short(uint8_t status, uint8_t d1 = 0, uint8_t d2 = 0) override;
     void send_long(const std::vector<uint8_t>& data);
     void push_long(const std::vector<uint8_t>& data) override;
+    void render_with_bus(int16_t* pcm, int frames,
+                         int16_t* external_bus) override;
 
     // Renders interleaved stereo S16 frames through the original command 7
     // path. The engine requires a zeroed destination, as did the Python

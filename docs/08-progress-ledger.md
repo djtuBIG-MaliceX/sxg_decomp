@@ -12,7 +12,119 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
-## 2026-12-26 plugin block continuity, CI archives, and SGP2 drum policy (latest)
+## 2026-12-27 PVL/SG VxD playback in `sxg_original_play` (latest)
+
+### PolyVL / Speech Generation composition (DONE — original-driver reference player)
+
+This is original-driver player work (`original/`), not a portable `native/`
+engine feature. The portable native engine and CLAP/VST plugins are unchanged.
+
+- Mapped `Sxgpvknl.vxd` (`SVL Ver.0.20d`, 1,834,123 bytes):
+  critical/device init `0x171860`/`0x171870`, dispatcher `0x171910`,
+  render-state init `0x16d121`, backend gate `0x159640`, and commands 3/4/
+  5/6/7/13. Patched the eight SIDT/SGDT anti-debug checks, their restore
+  companion, and the `0x19a4e0` `Get_DDB` debugger-probe loop to `ret`; VEH
+  emulates remaining `Get_DDB` (`0x0146`) and `Get_Cur_VM_Handle` (`0x0001`)
+  calls plus privileged FPU/ring instructions. PVL generates stack-resident
+  VMMCall thunks and model setup code; execute-fault handling enables both the
+  EIP page and the `ExceptionInformation[1]` page so code straddling a 4 KiB
+  boundary does not re-fault forever (fixed intermittent init/first-note
+  hangs). `PvlEngine` supports multiple simultaneous instances (VEH finds the
+  instance containing EIP) and renders 256-frame quanta with four planes at
+  `0x2000` byte stride.
+- PVL per-voice model: one `PvlEngine` per assigned voice (polyphony 1,
+  44100 Hz). Explicit `F0 43 10 4C 70 00 <voice> <channel> F7` assignments
+  are remapped per engine to voice 0 / canonical channel 2; unassigned mono
+  VL songs use voice 0 on the source channel. Setup history replays bank/
+  program/CCs and remapped SysEx, followed by a 256-frame silent warm-up
+  render before the first note (required for the VxD generated renderer).
+  Non-note VL events also continue to the base engine so late PVL failure
+  leaves complete state for AWM/capital-tone fallback.
+- Mapped `sxgsgknl.vxd` (byte-identical to the hybrid reference, SHA-256
+  `e096c8...`) with fixed base `0x20000000` and **1 MB LE object alignment**
+  (object 0/1/2 at 0/`0x100000`/`0x200000`). Applied startup patch at
+  `0x1533c8`, output selector `0x153bfd = 0x2000`, FPU/ring and VMM heap
+  (`0x1804f`/`0x18051`) VEH handling, and init sequence control 0..2/27,
+  dispatcher 5, `vfmOpen(44100)`, dispatcher `17/5`, `17/0x20`, and
+  `sgEnable(1)`. Rate is re-applied explicitly after control calls because
+  the local rate value was observed corrupted across those calls.
+- SG routing uses `acceptsMidiChannel`; `sub_C0148EE6` accepts both bank MSB
+  `0x52` (82, used by the demo songs) and `0x62` (98, hybrid plugin table)
+  with bank LSB 0, so no bank conversion is needed. SG starts on
+  `F0 43 10 5D ...`; setup history replays, and base note-on/note-off are
+  suppressed only on channels in the SG route mask (channel 0 in the demo
+  corpus). Other channels remain base AWM.
+- Added `OriginalSynth::render_with_bus()` and command-20 bus render in both
+  `OriginalEngine` (WDM) and `VxDEngine` (Win9x LE): descriptor is passed as
+  **arg2** (`cmd(20, 0, desc)`), `desc[2]` is the prefilled external four-plane
+  bus, `desc[3]` receives final stereo. Command 20 consumes the external bus at
+  the base DSP internal 3/4 rate (33.075 kHz for 44.1 kHz output) and
+  upsamples 3:4 at output. `CompositeEngine` pads blocks to 16 frames and
+  downsamples each 44.1 kHz plugin plane 4:3 before placing it on the bus;
+  omitting this made PVL/SG play five semitones flat with block-edge gaps.
+  MIDI queues are drained before command 20, and output is copied back for the
+  requested frame count.
+- Added `CompositeEngine` to sum PVL/SG planes into the external bus and route
+  events. Bank MSB 33/81/97 selects VL; explicit assignments choose per-voice
+  engines; retain-XG note release/reassign logic is ported. PVL/SG failure
+  disables only that plugin and forwards the base fallback.
+- Syxg100-hybrid comparison: `HybridVst.cpp` fixes plugin workers at 44100 Hz
+  and uses `StreamingRateAdapter` only for host-rate conversion; its
+  `XgEffectsBridge` injects 128-frame float buses into the S-YXG50 VST voice
+  render (not the Win9x command-20 S16 internal-rate bus), and its
+  `enableCallbackStackCode()` pre-protects the callback stack range. The
+  33.075 kHz command-20 bus rate is specific to the original-driver path.
+- Shared `config.ini` parser now reads `[original] pvl`, `sg`, `pvl_driver`,
+  `sg_driver` (aliases `pvl_enabled`/`sg_enabled`; paths resolve relative to
+  the config file). `sxg_original_play` accepts `--config`, `--pvl`/`--no-pvl`,
+  `--sg`/`--no-sg`, `--pvl-driver`, `--sg-driver`; CLI overrides config.
+  The 64-bit launcher resolves config and appends the four plugin arguments to
+  the 32-bit worker. PVL/SG playback requires 44100 Hz; non-44100 Hz playback,
+  disabled plugins, or missing/failed VxD drivers use the base command-7 path
+  and normal capital-tone/AWM output. Non-Windows builds ignore plugin
+  composition and keep the base path.
+- Verification:
+  - All 16 `vl_songs` rendered in 8 s plugin-enabled and disabled with exit 0;
+    11 produced different output within 8 s (first VL note earlier), the
+    remaining 5 have first VL note after 8 s; `G01.mid` is silent in both
+    (first note 38.55 s). Representative active mono VL: `A11.mid` 8 s plugin
+    peak 17552, RMS 1536.5.
+  - All 32 `pvl_songs` rendered 5 s plugin-enabled and disabled with exit 0;
+    19 differ within 5 s; the 5 plugin/base-silent 5 s files have first VL
+    notes at 5.85–8.12 s. Representative multi-voice results: `E_Kleine.MID`
+    10 s plugin peak 16792/RMS 1848.2; `PRckStar.MID` 8 s plugin peak
+    30424/RMS 2156.0; `Be-Bop.mid` 8 s plugin peak 3248/RMS 409.1; no
+    multi-instance crashes after the VEH instance registry fix.
+  - All 4 `sg_songs` rendered 35 s plugin-enabled and disabled with exit 0;
+    SG plugin output nonzero and distinct from base (peaks
+    `SG_koi` 19384, `SG_mura` 28360, `SG_umi` 14608, `SG_yuki` 27448). The
+    first plugin/base sample difference is at 18.82 s (`SG_koi`), 15.68 s
+    (`SG_mura`), 30.32 s (`SG_umi`), and 29.28 s (`SG_yuki`), matching each
+    song's first channel-0 note time; output before that is identical.
+  - Pitch check: `mini_vl.mid` (VL bank 97, C4 note) plugin 44.1 kHz output
+    has harmonic peaks at 260/525/785 Hz after the 4:3 internal-rate
+    resampling fix, matching the base C4 reference; plugin peak 3176 vs base
+    2072. A 200-run stress loop of `mini_vl.mid` completed with zero timeouts
+    after the stack page-crossing fix. `--block 100` for 2 s produced exactly
+    88,200 frames and non-silent output.
+  - All 34 `awm_songs` rendered 3 s with plugins enabled and disabled: exit
+    0 and byte-identical WAVs for every song.
+  - Fallback/CLI: `--no-pvl --no-sg`, `pvl=false` config, `--no-pvl` override,
+    non-44100 Hz (22050 Hz), and missing `pvl_driver`/`sg_driver` all produced
+    output identical to the disabled base render. Custom `--config` path
+    resolution relative to `.work` matched the default PVL render; `--no-pvl`
+    overrode config. 64-bit `sxg_original_play` + 32-bit worker matched the
+    32-bit direct render byte-for-byte. WDM `sxgxgwdm.sys` mini VL command-20
+    render matched the VxD plugin render byte-for-byte (exit 0).
+  - Release builds: 32-bit `sxg_original_play`/`sxg_original_worker` and
+    64-bit root `sxg_original_play` compile; temporary `pvl_probe`/`sg_probe`
+    targets and sources were removed.
+- Known limits: PVL/SG are Windows 32-bit VxD-only and 44100 Hz only; PVL
+  has at most 8 per-voice engines; SG setup replay sends pre-config events
+  immediately rather than replaying their original inter-event timing (demo
+  songs configure before their first SG note).
+
+## 2026-12-26 plugin block continuity, CI archives, and SGP2 drum policy
 
 ### Mono Note Off amplitude release phase (DONE)
 
@@ -1951,8 +2063,9 @@ Still missing or incomplete:
 ## Windows 9x VxD playback support (2026-12-26)
 
 - Mapped the Win9x `Sxgxgknl.vxd` engine and the `sxgma.drv`/`sxgxg.dll`/
-  `sxgapi.dll` ring-3 chain in `xg9x/SXG_ORIGINAL_VXD_MAP.md`; retained IDA
-  databases in `xg9x/`.
+  `sxgapi.dll` ring-3 chain in
+  [`SXG_ORIGINAL_VXD_MAP.md`](../xg9x/SXG_ORIGINAL_VXD_MAP.md); retained IDA
+  databases beside it.
 - Added `original/sxg_le_image.*` (LE object/fixup loader) and
   `original/sxg_vxd_driver.*` (`VxDEngine` runtime, VEH, service shims, direct
   command 7 render path, command 17/`0x60`/`0x61` MIDI).

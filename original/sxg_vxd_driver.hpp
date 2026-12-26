@@ -26,6 +26,8 @@ public:
     void push_short(uint8_t status, uint8_t d1, uint8_t d2) override;
     void push_long(const std::vector<uint8_t>& data) override;
     void render(int16_t* pcm, int frames) override;
+    void render_with_bus(int16_t* pcm, int frames,
+                         int16_t* external_bus) override;
 
 private:
     struct Impl;

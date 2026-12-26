@@ -23,8 +23,9 @@ On 32-bit Windows, `sxg_original_play` and `sxg_original_worker` also accept
 the Win9x LE VxD `Sxgxgknl.vxd` through the unchanged `--driver`/worker
 argument. The factory selects PE (WDM) or LE (VxD) from the image signature;
 32-bit Linux and other non-32-bit-Windows builds report
-`VxD playback requires 32-bit Windows`. See `xg9x/SXG_ORIGINAL_VXD_MAP.md` for
-the VxD entrypoint map.
+`VxD playback requires 32-bit Windows`. See
+[`SXG_ORIGINAL_VXD_MAP.md`](../xg9x/SXG_ORIGINAL_VXD_MAP.md) for the VxD
+entrypoint map.
 
 ## Worker protocol
 
@@ -32,6 +33,14 @@ The helper is launched with fixed positional arguments:
 
 - Original worker: `driver meta wave rate polyphony cpu_limit reverb chorus variation`
 - VST worker: `vst_dll rate block_frames polyphony`
+
+The original worker accepts four optional trailing arguments for PVL/SG
+composition: `pvl sg pvl_driver sg_driver` (`pvl`/`sg` are `0` or `1`). The
+64-bit launcher resolves `config.ini` and `--pvl`/`--sg`/driver overrides and
+appends these arguments; older 9-argument worker invocations remain valid and
+default to base XG playback. PVL/SG plugin engines are compiled for 32-bit
+Windows workers only; other workers ignore the plugin arguments and keep the
+base engine path.
 
 After initialization, the worker writes one status byte to stdout (`0` ok,
 `1` error followed by a little-endian `u32` length and UTF-8 message). Commands

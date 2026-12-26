@@ -1,8 +1,9 @@
 # S-YXG50 Windows 9x VxD entrypoint map
 
-Evidence for the Windows 95/98 package in `xg9x/`. The actual synthesizer is
+Evidence for the supplied Windows 95/98 package. The actual synthesizer is
 the 32-bit LE VxD `Sxgxgknl.vxd`; `sxgma.drv` and `sxgxg.dll` are 16-bit NE
-ring-3 wrappers around it.
+ring-3 wrappers around it. The PolyVL and Speech Generation plugin VxDs
+(`Sxgpvknl.vxd`, `sxgsgknl.vxd`) are mapped in the later sections.
 
 ## Artifacts and hashes
 
@@ -14,6 +15,8 @@ SHA-256 values were verified with REA `inspect file_strings` /
 | `Sxgxgknl.vxd` | `a6c042284b4f21e936d9957c0b98a9cfea8a2980da191da545acd89f30abebf7` |
 | `sxgma.drv` | `198ab9b06cc8ddf4b0ef05df5995722d371184488c4eb264d3a6ee972dba5cc8` |
 | `sxgxg.dll` | `c2c2b51ba7414abcdbf89189f4ec20295a291d3cc1db8e0bb7056c4bbbb86ec1` |
+| `Sxgpvknl.vxd` | `308c43dbc35fc8ae06a4cbf4b76276af1a00121773c43b137c3b433b698abcfd` |
+| `sxgsgknl.vxd` | `e096c887c5b0492a0a0e205890933fbf5bcd259b102a8eddcfa3ed1cfe0154fa` |
 | `sxgapi.dll` | supporting 16-bit `recMessageDrv` thunk, not part of the engine |
 
 IDA databases beside this file: `Sxgxgknl.vxd.i64`, `sxgma.drv.i64`,
@@ -289,36 +292,162 @@ messages 0..5 and calls the resolved `recMessageDrv`; message 4 passes the
 six-word argument set used by `SXGRECGENERATE`. `sxgapi32.dll` is the 32-bit
 side of this API.
 
-## Deferred PolyVL / Speech Generation hooks
+## PolyVL (`Sxgpvknl.vxd`) and Speech Generation (`sxgsgknl.vxd`)
 
-Not implemented in this change and not verified in `xg9x/`. Known hook sources
-in the separate `syxg100-hybrid` reference tree
-(`D:/Downloads/sbpci128_unpacked/syxg100-hybrid-ref/Source/`, mirrored in the
-local hybrid package) are:
+Both plugin VxDs are mapped and implemented in `original/sxg_pvl_engine.*`,
+`original/sxg_sg_engine.*`, and `original/sxg_plugin_engine.*`. Integration
+was guided by the S-YXG100 Hybrid reference
+(`github.com/OnjLouis/syxg100-hybrid`, `Source/NativeVlEngine.cpp` and
+`Source/NativeSgEngine.cpp`; local mirror
+`D:/Downloads/sbpci128_unpacked/syxg100-hybrid-ref`). The supplied PVL image is
+a different build from the S-YXG100 Hybrid VST copy, so its offsets must stay
+in `sxg_pvl_engine.cpp`; the SG VxD is byte-identical between the packages
+(`e096c887c5b0492a0a0e205890933fbf5bcd259b102a8eddcfa3ed1cfe0154fa`).
 
-- `NativeVlEngine.cpp` (PolyVL, `Sxgpvknl.vxd` / `Sxgpv.dll`):
-  `criticalInitOffset=0x00172100`, `deviceInitOffset=0x00172110`,
-  `commandDispatcherOffset=0x001721b0`, `renderStateInitOffset=0x0016d9c1`,
-  `callbackPrepareOffset=0x00197620`, `callbackInstallOffset=0x00195730`,
-  `callbackSourceOffset=0x00095ee0`,
-  `callbackSourcePointerOffset=0x000e4200`,
-  `callbackPointerOffset=0x000f1f60`, `backendGateOffset=0x00159ee0`,
-  `backendAvailableOffset=0x00159fcc`,
-  `backendCoefficientUploadOffset=0x001a6dcf`,
-  `backendTransportReadbackOffset=0x001a6e20`,
-  `backendTransportEpilogueOffset=0x001a6e94`, `planeStride=0x2000`,
-  `nativeQuantumFrames=256`.
-- `NativeSgEngine.cpp` (Speech Generation, `Sxgsgknl.vxd` / `Sxgsg.dll`):
-  `controlDispatcherOffset=0x21e`, `sgDispatcherOffset=0x001419f8`,
-  `vfmOpenOffset=0x00143699`, `vfmCloseOffset=0x001437d5`,
-  `processEventsOffset=0x00142109`, `acceptsMidiChannelOffset=0x0015064e`,
-  `sgEnableOffset=0x0014911d`, `renderHostBridgeOffset=0x001460f9`,
-  `outputPlaneSelectorOffset=0x00153bfd`, `fpuGuardStartOffset=0x00143573`,
-  `fpuGuardEndOffset=0x001435df`, `ringCliOffset=0x001422ef`,
-  `ringStiOffset=0x0014230e`, `vmmHeapAllocate=0x0001804f`,
-  `vmmHeapFree=0x00018051`, `outputPlaneStrideSamples=0x1000`,
-  `nativeQuantumFrames=256`.
+Rate/stack strategy of the hybrid reference: `HybridVst.cpp` fixes
+`nativeSampleRate` at 44100 and constructs `NativeVlEngine`/`NativeSgEngine`
+at that rate; `StreamingRateAdapter` linearly resamples plugin buses only
+when the host rate differs from 44100. `XgEffectsBridge` hooks the S-YXG50
+VST voice render (128-frame float buses) rather than the Win9x command-20
+S16 internal-rate bus, and `NativeVlEngine::enableCallbackStackCode()`
+proactively makes the callback stack range executable. The base command-20
+path instead consumes the external four-plane bus at the base engine's
+internal 3/4 rate (33.075 kHz at 44.1 kHz output), so `CompositeEngine`
+must resample 44.1 kHz PVL/SG planes to 33.075 kHz before command 20; see
+below.
 
-These addresses are recorded only as future hooks; do not add PolyVL/SG classes,
-factory branches, or build targets until their images are mapped and verified
-in this package.
+### PVL VxD build
+
+`Sxgpvknl.vxd` is `1,834,123` bytes (`0x1aee3c` mapped object image) and
+reports `SVL Ver.0.20d` at image offset `0x95dac`
+(`SHA-256 308c43dbc35fc8ae06a4cbf4b76276af1a00121773c43b137c3b433b698abcfd`).
+
+| Item | Offset | Notes |
+|---|---:|---|
+| Version string | `0x95dac` | `SVL Ver.0.20d` |
+| Critical init | `0x171860` | returns 1 |
+| Device init | `0x171870` | invokes VMM `Get_DDB` checks |
+| Command dispatcher | `0x171910` | cdecl `(command, arg1, arg2)` |
+| Render-state init | `0x16d121` | command 2 path |
+| Backend gate | `0x159640` | `0` = software renderer active |
+| Backend available | `0x15972c` | 1 after initialization |
+| Generated renderer pointer | `0x159644` | image-resident generated code |
+| Generated heap pointer | `0x15971c` | storage for generated code/state |
+| Generated callback base | `0x16d2d0` | callback code target in generated range |
+| Voice 0 state | `0x95f10` | `0x9c64` bytes per voice |
+| Active voice channel flag | `0x9bc53` | `0xff` unassigned; source channel when active |
+
+Dispatcher commands verified in this build:
+
+- Command 4: sample rate; both arguments must equal `0xac44` (44100).
+- Command 5: short MIDI packed `status | d1<<8 | d2<<16`.
+- Command 6: pointer to `{uint8_t *data; uint32_t size}` for SysEx.
+- Command 7: render descriptor `{frame_offset, frames, reserved, planes,
+  result}`; four contiguous planes at `0x2000` byte strides (dry, reverb,
+  chorus, variation). The VxD uses 256-frame internal cadence.
+- Command 13: polyphony `1..8`; command 3 disposes engine state.
+
+The PVL VxD contains eight SIDT/SGDT anti-debug checks at image offsets
+`0x16d1ba`, `0x172f80`, `0x17ba40`, `0x1830e0`, `0x188020`, `0x18a170`,
+`0x18d760`, and `0x19a5c0`, with restore companion `0x16d26e`. Each uses key
+constants `0x00aec13c` / `0x00a60684`; they are patched to `ret` at image
+load. The debugger-probe loop at `0x19a4e0` (which builds a stack VMMCall
+thunk and calls `Get_DDB` with device IDs `0x0002` SICE, `0x0202` SIWVID, and
+`0x7a5f` SoftICE) is also patched to `ret`. Any remaining VMMCall
+`Get_DDB` (`int 20h`, service `0x0146`) or `Get_Cur_VM_Handle` (`0x0001`)
+probes are emulated by the VEH without invoking the real VMM.
+
+PVL also generates executable code on the stack for VMMCall thunks and
+setup/decoder loops (for example a stack VMMCall stub
+`CD 20 46 01 01 00 C3` and a generated stack decoder loop). The VEH must make
+**both** the page containing EIP and the
+page containing `ExceptionInformation[1]` executable when an execute
+fault occurs: these small code blocks can straddle a 4 KiB page boundary. Protecting
+only the EIP page makes an instruction at page-end re-fault forever (observed
+as an intermittent hang during `deviceInit` or the first note).
+
+PVL bank/program selection is validated by the VxD against the `Sxgpv.dll`
+plugin table: VL content uses bank MSB `0x21`/`0x51`/`0x61` (33/81/97), bank
+LSB `0x70..0x77` (112..119), and a valid program for that LSB row (for
+example LSB `0x70` with program `0x15` or `0x38`). Sending an invalid
+bank/program leaves voice flag `0xff` and produces no voice. A
+`F0 43 10 4C 70 00 <voice> <channel> F7` assignment binds a voice; explicit
+multi-voice assignments are remapped per engine to voice 0 / canonical
+channel 2, while unassigned mono VL songs use voice 0 on the source channel
+(typically channel 0). The VxD must be warmed up by rendering 256 silent
+frames after bank/program/assignment setup and before the first note; without
+this pre-render the generated renderer remains zero.
+
+### SG VxD
+
+`sxgsgknl.vxd` (365,827 bytes) uses three LE objects; unlike the base and PVL
+loaders, the SG image requires **1 MB object alignment** (object 0 at offset
+0, object 1 at `0x100000`, object 2 at `0x200000`; total image
+`0x20005c`). It is mapped at image base `0x20000000`.
+
+| Item | Offset | Notes |
+|---|---:|---|
+| Control dispatcher | `0x21e` | cdecl 4 args; operations 0..2 and 27 init, 28 shutdown |
+| SG dispatcher | `0x1419f8` | cdecl `(operation, arg1, arg2)` |
+| `vfmOpen` / `vfmClose` | `0x143699` / `0x1437d5` | 44100 Hz |
+| `processEvents` | `0x142109` | pump MIDI short/long queue |
+| `acceptsMidiChannel` | `0x15064e` | returns 0 for accepted channels |
+| `sgEnable` | `0x14911d` | unary 0/1 |
+| Render host bridge | `0x1460f9` | `(HostState*, RenderRequest*)`, 0x1000-sample plane stride |
+| Output plane selector | `0x153bfd` | set to `0x2000` |
+| Startup patch | `0x1533c8` | `80 65 fc 00` -> `c6 45 fc 01` (one-slot init fix) |
+| VMM heap services | `0x0001804f` / `0x00018051` | `int 20h` `_HeapAllocate` / `_HeapFree` |
+
+The SG engine calls control operations 0, 1, 2, 27, dispatcher reset 5, opens
+`vfmOpen(44100)`, sends `17/5`, `17/0x20`, enables `sgEnable(1)`, then sends
+all short and SysEx MIDI events through dispatcher commands `17/0x60`/`17/0x61`
+followed by `processEvents`. Rendering runs in 256-frame host-bridge quanta.
+`acceptsMidiChannel` validates the current route via `sub_C0148EE6`, which
+accepts either bank MSB `0x52` (82, used by the demo songs) or `0x62` (98,
+the hybrid plugin-table value) with bank LSB 0; both values are valid. The
+configured SG model in the demo corpus routes channel 0 (`routeMask=0x0001`);
+notes on that channel are suppressed from the base XG engine while other
+channels remain AWM. `SgEngine::render` calls the host bridge with
+`HostState{0, 1}` and `RenderRequest{0, frames, 0, output, done}` in 256-frame
+quanta, copying four planes of `0x1000` int16 samples (`0x2000` bytes) each.
+The bridge's host-callback globals at `0x146121`/`0x14612a` point to
+`0x1210c0`/`0x1210c4`; both must be nonzero for host rendering, which occurs
+after SG configuration. `SgEngine::initialize` calls `vfmOpen(44100)` after
+the control operations using a literal 44100: a local rate value carried
+across the VxD control calls was observed corrupted.
+
+### Composite bus integration
+
+The original player wraps the base engine (`OriginalEngine` for WDM PE or
+`VxDEngine` for Win9x VxD) in `CompositeEngine`:
+
+- PVL voice engines and the SG engine render four-plane stereo S16 output
+  (dry, reverb, chorus, variation; `0x2000` byte plane stride).
+- Plugin output is summed into the external four-plane bus and passed through
+  base command 20 via `render_with_bus()`. PVL and SG render at 44.1 kHz, but
+  command 20 consumes `desc[2]` at the base engine's internal 3/4 rate
+  (33.075 kHz for 44.1 kHz output: 384 internal frames per 512 output frames)
+  and its output stage upsamples 3:4. Composite therefore resamples each
+  plugin plane 4:3 (polyphase linear 4 input -> 3 output) before the bus and
+  pads blocks to 16 frames. Feeding 44.1 kHz frames directly makes plugin
+  audio play 3/4 speed (about five semitones flat) with block-edge gaps and
+  distortion.
+- Base command 20's descriptor is passed as **arg2** (`cmd(20, 0, desc)`) in
+  both base engines. `desc[2]` is the prefilled four-plane bus; the base engine
+  adds its own internal planes and runs effects/final output into `desc[3]`.
+- Command 20 is fed 16-frame-padded frame counts so the MMX stage's 3/4
+  scaling stays 4-frame aligned; the MIDI drain (`command 17/0`) runs before
+  command 20 just as command 7 does.
+- VL routing selects PVL for bank MSB `33`/`81`/`97` plus explicit voice
+  assignments; bank selects are sent to both the base and PVL engines,
+  and non-note VL events continue to the base engine so a late PVL failure
+  leaves a valid AWM/capital-tone fallback state. Retain-XG note
+  release/reassignment logic is ported from the hybrid engine.
+- SG starts on `F0 43 10 5D ...`; setup history (short events and SysEx) is
+  replayed, and base note-on/note-off suppression is limited to channels in
+  the SG route mask. Other channels remain base AWM.
+- When PVL/SG are disabled (or non-44100 Hz playback is requested), the
+  composite sends every event to the base XG engine and uses the normal
+  command-7 path, preserving the original capital-tone/AWM fallback. Missing
+  or failed plugin VxDs disable only that plugin; non-note base forwarding
+  keeps the fallback state complete.

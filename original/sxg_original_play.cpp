@@ -6,9 +6,11 @@
 
 #if defined(SXG_DIRECT_ORIGINAL)
 #include "sxg_engine.hpp"
+#include "sxg_plugin_engine.hpp"
 #else
 #include "sxg_worker_client.hpp"
 #endif
+#include "sxg_config.hpp"
 #include "sxg_worker_protocol.hpp"
 
 #include "sxg_audio.hpp"
@@ -26,6 +28,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -45,6 +49,9 @@ struct Options {
     std::string meta_path;
     std::string wave_path;
     std::string wav_path;
+    std::string config_path;
+    std::string pvl_driver_path;
+    std::string sg_driver_path;
     std::string backend = "auto";
     int rate = 44100;
     int block_frames = 512;
@@ -57,6 +64,12 @@ struct Options {
     double duration_seconds = -1.0;
     bool start_logging = false;
     bool quiet = false;
+    bool pvl_enabled = false;
+    bool sg_enabled = false;
+    bool pvl_cli_set = false;
+    bool sg_cli_set = false;
+    bool pvl_driver_cli_set = false;
+    bool sg_driver_cli_set = false;
     bool list_midi = false;
     bool list_devices = false;
     bool offline = false;
@@ -83,6 +96,11 @@ int usage() {
         << "  --tail SEC         seconds after last MIDI event (default: 2)\n"
         << "  --duration SEC     stop after SEC seconds\n"
         << "  --backend NAME     auto, waveout, audioqueue, alsa or null\n"
+        << "  --config PATH      config.ini path (default: discover config.ini)\n"
+        << "  --pvl / --no-pvl   enable/disable PVL Sxgpvknl.vxd plugin playback\n"
+        << "  --sg / --no-sg     enable/disable SG sxgsgknl.vxd plugin playback\n"
+        << "  --pvl-driver PATH  Sxgpvknl.vxd path\n"
+        << "  --sg-driver PATH   sxgsgknl.vxd path\n"
         << "  --wav PATH         WAV target for the W toggle\n"
         << "  --start-logging    begin WAV logging immediately\n"
         << "  --offline          render as fast as possible to WAV (no realtime audio)\n"
@@ -175,6 +193,32 @@ bool parse_args(int argc, char** argv, Options& opt) {
             const char* v = need_value("--backend");
             if (!v) return false;
             opt.backend = v;
+        } else if (arg == "--config") {
+            const char* v = need_value("--config");
+            if (!v) return false;
+            opt.config_path = v;
+        } else if (arg == "--pvl") {
+            opt.pvl_enabled = true;
+            opt.pvl_cli_set = true;
+        } else if (arg == "--no-pvl") {
+            opt.pvl_enabled = false;
+            opt.pvl_cli_set = true;
+        } else if (arg == "--sg") {
+            opt.sg_enabled = true;
+            opt.sg_cli_set = true;
+        } else if (arg == "--no-sg") {
+            opt.sg_enabled = false;
+            opt.sg_cli_set = true;
+        } else if (arg == "--pvl-driver") {
+            const char* v = need_value("--pvl-driver");
+            if (!v) return false;
+            opt.pvl_driver_path = v;
+            opt.pvl_driver_cli_set = true;
+        } else if (arg == "--sg-driver") {
+            const char* v = need_value("--sg-driver");
+            if (!v) return false;
+            opt.sg_driver_path = v;
+            opt.sg_driver_cli_set = true;
         } else if (arg == "--rate") {
             const char* v = need_value("--rate");
             if (!v) return false;
@@ -239,7 +283,55 @@ bool parse_args(int argc, char** argv, Options& opt) {
     return true;
 }
 
-int run_playback(const Options& opt) {
+std::string resolve_plugin_driver(const sxg::NativeConfig& config,
+                                  const std::optional<std::string>& config_value,
+                                  const char* default_filename) {
+    if (config_value) {
+        return sxg::resolve_native_config_path(config, *config_value).string();
+    }
+    return resolve_file("", default_filename);
+}
+
+void apply_configuration(Options& opt) {
+    std::optional<std::filesystem::path> config_file;
+    if (!opt.config_path.empty()) {
+        const std::filesystem::path path(opt.config_path);
+        if (!file_exists(path)) {
+            throw std::runtime_error("config file not found: " +
+                                     opt.config_path);
+        }
+        config_file = path;
+    } else {
+        config_file = sxg::find_native_config_file(
+            sxg::native_executable_directory());
+    }
+    sxg::NativeConfig config;
+    if (config_file) {
+        std::string error;
+        if (!sxg::load_native_config(*config_file, config, &error)) {
+            throw std::runtime_error("cannot load config " +
+                                     config_file->string() + ": " + error);
+        }
+    }
+    if (!opt.pvl_cli_set) {
+        opt.pvl_enabled = config.pvl;
+    }
+    if (!opt.sg_cli_set) {
+        opt.sg_enabled = config.sg;
+    }
+    if (!opt.pvl_driver_cli_set) {
+        opt.pvl_driver_path = resolve_plugin_driver(
+            config, config.pvl_driver, "Sxgpvknl.vxd");
+    }
+    if (!opt.sg_driver_cli_set) {
+        opt.sg_driver_path = resolve_plugin_driver(
+            config, config.sg_driver, "sxgsgknl.vxd");
+    }
+}
+
+int run_playback(const Options& opt_in) {
+    Options opt = opt_in;
+    apply_configuration(opt);
     const bool live = opt.midi_path.empty();
     const std::string driver_path = resolve_file(opt.driver_path, "sxgxgwdm.sys");
     const std::string meta_path = resolve_file(opt.meta_path, "sxgbin41.tbl");
@@ -249,7 +341,26 @@ int run_playback(const Options& opt) {
         : opt.wav_path;
 
 #if defined(SXG_DIRECT_ORIGINAL)
-    auto engine = sxg::open_original_synth(driver_path);
+    auto base = sxg::open_original_synth(driver_path);
+    sxg::PluginOptions plugin_options;
+    plugin_options.pvl_enabled = opt.pvl_enabled;
+    plugin_options.sg_enabled = opt.sg_enabled;
+    plugin_options.pvl_driver = opt.pvl_driver_path;
+    plugin_options.sg_driver = opt.sg_driver_path;
+    plugin_options.rate_hz = opt.rate;
+    plugin_options.verbose = !opt.quiet;
+    std::unique_ptr<sxg::OriginalSynth> engine;
+#ifdef _WIN32
+    if (plugin_options.pvl_enabled || plugin_options.sg_enabled) {
+        engine = std::make_unique<sxg::CompositeEngine>(
+            std::move(base), std::move(plugin_options));
+    } else {
+        engine = std::move(base);
+    }
+#else
+    (void)plugin_options;
+    engine = std::move(base);
+#endif
     engine->configure(meta_path, wave_path, opt.rate, opt.polyphony,
                       opt.cpu_limit, opt.reverb, opt.chorus, opt.variation);
     auto send_message = [&](const std::vector<uint8_t>& data) {
@@ -277,6 +388,10 @@ int run_playback(const Options& opt) {
         {opt.reverb ? "1" : "0", false},
         {opt.chorus ? "1" : "0", false},
         {opt.variation ? "1" : "0", false},
+        {opt.pvl_enabled ? "1" : "0", false},
+        {opt.sg_enabled ? "1" : "0", false},
+        {opt.pvl_driver_path, true},
+        {opt.sg_driver_path, true},
     };
     sxg::WorkerClient worker("sxg_original_worker", worker_args);
     auto send_message = [&](const std::vector<uint8_t>& data) {
@@ -491,7 +606,29 @@ static int run_original_worker(int argc, char** argv) {
         return 2;
     }
     try {
-        auto engine = sxg::open_original_synth(argv[1]);
+        auto base = sxg::open_original_synth(argv[1]);
+        const bool pvl_enabled =
+            argc > 10 && std::string(argv[10]) == "1";
+        const bool sg_enabled =
+            argc > 11 && std::string(argv[11]) == "1";
+        sxg::PluginOptions plugin_options;
+        plugin_options.pvl_enabled = pvl_enabled;
+        plugin_options.sg_enabled = sg_enabled;
+        plugin_options.pvl_driver = argc > 12 ? argv[12] : "";
+        plugin_options.sg_driver = argc > 13 ? argv[13] : "";
+        plugin_options.rate_hz = std::stoi(argv[4]);
+        std::unique_ptr<sxg::OriginalSynth> engine;
+#ifdef _WIN32
+        if (pvl_enabled || sg_enabled) {
+            engine = std::make_unique<sxg::CompositeEngine>(
+                std::move(base), std::move(plugin_options));
+        } else {
+            engine = std::move(base);
+        }
+#else
+        (void)plugin_options;
+        engine = std::move(base);
+#endif
         engine->configure(argv[2], argv[3], std::stoi(argv[4]),
                           std::stoi(argv[5]), std::stoi(argv[6]),
                           std::string(argv[7]) != "0",

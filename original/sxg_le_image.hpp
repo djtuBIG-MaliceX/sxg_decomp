@@ -11,6 +11,8 @@ namespace sxg {
 class LeImage {
 public:
     explicit LeImage(const std::string& path);
+    LeImage(const std::string& path, uintptr_t preferred_base,
+            size_t object_alignment = 0x1000);
     ~LeImage();
     LeImage(const LeImage&) = delete;
     LeImage& operator=(const LeImage&) = delete;
@@ -19,7 +21,8 @@ public:
     size_t size() const noexcept { return size_; }
 
 private:
-    void load(const std::string& path);
+    void load(const std::string& path, uintptr_t preferred_base,
+              size_t object_alignment);
     void release() noexcept;
 
     uint8_t* base_ = nullptr;

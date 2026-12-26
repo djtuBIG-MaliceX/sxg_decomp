@@ -257,6 +257,26 @@ bool load_native_config(const std::filesystem::path& path, NativeConfig& out,
                             "' (expected true/false or 1/0)");
             }
             parsed.fix_broken_legato_porta = enabled;
+        } else if (key == "pvl" || key == "pvl_enabled") {
+            bool enabled = false;
+            if (!parse_bool(value, enabled)) {
+                return fail("line " + std::to_string(line_number) +
+                            ": invalid value for '" + key +
+                            "' (expected true/false or 1/0)");
+            }
+            parsed.pvl = enabled;
+        } else if (key == "sg" || key == "sg_enabled") {
+            bool enabled = false;
+            if (!parse_bool(value, enabled)) {
+                return fail("line " + std::to_string(line_number) +
+                            ": invalid value for '" + key +
+                            "' (expected true/false or 1/0)");
+            }
+            parsed.sg = enabled;
+        } else if (key == "pvl_driver") {
+            parsed.pvl_driver = value;
+        } else if (key == "sg_driver") {
+            parsed.sg_driver = value;
         } else if (key == "polyphony" || key == "poly") {
             long long voices = 0;
             if (!parse_int(value, voices)) {

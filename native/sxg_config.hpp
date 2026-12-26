@@ -45,6 +45,13 @@ struct NativeConfig {
     std::optional<std::string> wave_bank;
     std::optional<int> waveset;
 
+    // Original-player PVL/SG plugin selection (Windows 32-bit original VxD
+    // playback only). These keys are ignored by the portable native engine.
+    bool pvl = false;
+    bool sg = false;
+    std::optional<std::string> pvl_driver;
+    std::optional<std::string> sg_driver;
+
     std::filesystem::path file_path;
     std::filesystem::path base_directory;
 };

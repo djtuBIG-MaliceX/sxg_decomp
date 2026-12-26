@@ -717,4 +717,46 @@ void OriginalEngine::render(int16_t* pcm, int frames) {
         out_pos += take;
     }
 }
+
+void OriginalEngine::render_with_bus(int16_t* pcm, int frames,
+                                     int16_t* external_bus) {
+    if (frames <= 0 || pcm == nullptr) {
+        return;
+    }
+    if (external_bus == nullptr) {
+        render(pcm, frames);
+        return;
+    }
+    if (frames > kExternalBusFrames) {
+        throw std::runtime_error(
+            "external four-plane bus render exceeds 2048 frames");
+    }
+    const int padded = (frames + 15) & ~15;
+    std::vector<int16_t> padded_pcm;
+    int16_t* output = pcm;
+    if (padded != frames) {
+        padded_pcm.assign(static_cast<size_t>(padded) * 2, 0);
+        output = padded_pcm.data();
+    }
+    std::memset(output, 0,
+                static_cast<size_t>(padded) * 2 * sizeof(int16_t));
+    struct Descriptor {
+        uint32_t values[6];
+    } descriptor{};
+    descriptor.values[0] = 0;
+    descriptor.values[1] = static_cast<uint32_t>(padded);
+    descriptor.values[2] = static_cast<uint32_t>(
+        reinterpret_cast<uintptr_t>(external_bus));
+    descriptor.values[3] = static_cast<uint32_t>(
+        reinterpret_cast<uintptr_t>(output));
+    descriptor.values[4] = 0;
+    descriptor.values[5] = 0;
+    drain();
+    (void)cmd(20, 0, static_cast<uint32_t>(
+                           reinterpret_cast<uintptr_t>(&descriptor)));
+    if (output != pcm) {
+        std::memcpy(pcm, output,
+                    static_cast<size_t>(frames) * 2 * sizeof(int16_t));
+    }
+}
 }  // namespace sxg

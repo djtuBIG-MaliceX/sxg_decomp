@@ -143,6 +143,9 @@ driver with image base `0x10000` and entry point `0xf5180` (`DriverEntry`).
  - [`10-platform-workers.md`](10-platform-workers.md) — 32-bit worker helper
    protocol, 64-bit launcher/32-bit standalone matrix, native Linux PE
    execution (driver and VST, no Wine), and audio/MIDI device selection.
+ - [`SXG_ORIGINAL_VXD_MAP.md`](../xg9x/SXG_ORIGINAL_VXD_MAP.md) — Windows 9x
+   base VxD entrypoints, ring-3 wrappers, PolyVL/Speech Generation entrypoints,
+   VEH/service shims, and command-20 PVL/SG bus integration.
  - [`function-map.md`](function-map.md) — complete 1419-function mapping
    (address, symbol, size, call degree, tags, key notes).
  - [`function-map.csv`](function-map.csv) — same data with complete direct

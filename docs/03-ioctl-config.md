@@ -78,7 +78,7 @@ recovered from `sub_15B50` and the `sub_15EE8` jump table at VA `0x16107`.
 | 17 | `0x30591(arg1, arg2)` | Engine sub-dispatcher (see below): CPU timing, metadata load, engine reset/init, shutdown | Verified |
 | 18 | `0x17987(engine, arg1, arg2)` | Returns 0 if engine nonzero, else 5 | Verified |
 | 19 | `0x1854D(engine, code_a, code_b)` | Map quality codes to sample-rate pair and call `sub_18488` | Verified |
-| 20 | `0x17E79(engine, descriptor)` | Render/parameter query using a 6-DWORD descriptor | Verified structurally |
+| 20 | `0x17E79(engine, descriptor)` | Render/parameter query using a 6-DWORD descriptor passed as **arg2**; `desc[2]` is an optional prefilled external four-plane bus, `desc[3]` receives final stereo PCM; the bus runs at the internal 3/4 rate and host callers pad frame counts to 16 | Verified; used for PVL/SG bus composition |
 | 21 | `0x2FB77(arg1, arg2)` | Calls `sub_2F9AB`; if `arg2 != 0`, `sub_2F96C` + `sub_2F9E6` | Partially mapped |
 | 22 | `0x173A5(1)` | `dword_573A0 = 1`: disables the CPU-load timing/limiter. While set, `sub_1731C` skips timing-based polyphony calculation and forces `engine+0x6E0B8 = 512`. Part of the normal `recMessage` message 0 open sequence; without it the engine recalculates polyphony from timing statistics and can clamp to the startup value 32. | Verified |
 | 23 | `0x173A5(0)` | `dword_573A0 = 0`: re-enables CPU-load timing/limiting | Verified |
