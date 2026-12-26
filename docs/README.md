@@ -23,6 +23,17 @@ render a WAV. The existing XP driver remains the reference.
 All four PE files are 32-bit x86 PE images. `sxgxgwdm.sys` is a native subsystem
 driver with image base `0x10000` and entry point `0xf5180` (`DriverEntry`).
 
+### Windows 9x VxD package
+
+| File | Size | SHA-1 | SHA-256 | Role |
+|---|---:|---|---|---|
+| `Sxgxgknl.vxd` | 1,086,560 | `61fa8a000dd4a8e7cf93c981e106d551531418dc` | `a6c042284b4f21e936d9957c0b98a9cfea8a2980da191da545acd89f30abebf7` | Windows 9x LE VxD base synth engine |
+| `Sxgpvknl.vxd` | 1,834,123 | `538193fc17223ddf3f844c6996a1bd5771769e2c` | `308c43dbc35fc8ae06a4cbf4b76276af1a00121773c43b137c3b433b698abcfd` | PolyVL (PVL) VxD plugin engine |
+| `sxgsgknl.vxd` | 365,827 | `41d8ae86e628f76f9f6bd8beb9a5d61c3c0d516e` | `e096c887c5b0492a0a0e205890933fbf5bcd259b102a8eddcfa3ed1cfe0154fa` | Speech Generation (SG) VxD plugin engine |
+| `sxgma.drv` | 171,152 | `71e87dcbee9d839b040a54aa5305dc15fb0f17ce` | `198ab9b06cc8ddf4b0ef05df5995722d371184488c4eb264d3a6ee972dba5cc8` | 16-bit MME driver/ring-3 wrapper around `Sxgxgknl.vxd` |
+| `sxgxg.dll` | 166,224 | `2750ee28c24ceba45876da4c358661412d58d638` | `c2c2b51ba7414abcdbf89189f4ec20295a291d3cc1db8e0bb7056c4bbbb86ec1` | 16-bit message/long-event API wrapper |
+| `sxgapi.dll` | 9,228 | `f3e690849faa532c96f587e1b4a479b939c9f14d` | `5af13e74acd687b7ca88cd440c0ae30d6c3ea18f4a75c0c169653aea44a79eb8` | 16-bit `recMessageDrv` bridge |
+
 ## Main findings (current state)
 
 1. **Entry point**: `DriverEntry` at `0xf5180` calls `PcInitializeAdapterDriver`

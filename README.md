@@ -70,6 +70,12 @@ The files used for the analysis and their SHA-1 hashes are:
 | `sxgwave2.tbl` | `08d2f3801b0305a3dad3910f635a2ca816b8be90` | 2MB Bank encrypted WaveROM |
 | `sxgwave4.tbl` | `22b0a62d13e013ef7f459b1255ffd079d7b3aac7` | 4MB Bank encrypted WaveROM |
 | `sxgmasys.tbl` | `4f1a80094fb96029c449b7f8255040de0c38a4ae` | System file, don't believe we use this |
+| `Sxgxgknl.vxd` | `61fa8a000dd4a8e7cf93c981e106d551531418dc` | Win9x VxD base synth engine |
+| `Sxgpvknl.vxd` | `538193fc17223ddf3f844c6996a1bd5771769e2c` | Win9x PolyVL (PVL) plugin VxD engine |
+| `sxgsgknl.vxd` | `41d8ae86e628f76f9f6bd8beb9a5d61c3c0d516e` | Win9x Speech Generation (SG) plugin VxD engine |
+| `sxgma.drv` | `71e87dcbee9d839b040a54aa5305dc15fb0f17ce` | Win9x 16-bit MME ring-3 driver wrapper (analysis only) |
+| `sxgxg.dll` | `2750ee28c24ceba45876da4c358661412d58d638` | Win9x 16-bit message/long-event API wrapper (analysis only) |
+| `sxgapi.dll` | `f3e690849faa532c96f587e1b4a479b939c9f14d` | Win9x 16-bit `recMessageDrv` bridge (analysis only) |
 | `S-YXG50.dll`  | `b0d4b5d45900e860e7911630268e7bb65140277f` | VST version, one of many "patched" versions |
 | `S-YXG2006LE.dll` | `66447042c54ce69046986ed17fd4a493f0583830` | S-YXG2006LE / SGP2 VSTi (patched host lock; local only) |
 | `SGP2.dll` | `53b1ddebb2614d02eca28c0003961b804553525b` | Original S-YXG2006LE / SGP2 DLL (host-locked) |
