@@ -14,13 +14,43 @@
 #include <float.h>
 
 #if defined(__SSE__) || defined(_M_X64) || \
-    (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+    ((defined(_M_IX86_FP) && _M_IX86_FP >= 1) && !defined(_M_IX86))
 #define PVL_NATIVE_X86_SIMD 1
 #include <mmintrin.h>
 #include <xmmintrin.h>
 #include <emmintrin.h>
 #else
 #define PVL_NATIVE_X86_SIMD 0
+// 32-bit MSVC maps __m64 to MMX registers and x87 scalar floats in the same
+// generated kernels (warning C4730); use the scalar-equivalent fallback on
+// that ABI while keeping hardware SIMD on x64/GCC targets.
+#if defined(_MSC_VER) && defined(_M_IX86)
+#undef __m64
+#undef __m128
+typedef union {
+    uint64_t m64_u64;
+    int64_t m64_i64;
+    float m64_f32[2];
+    int32_t m64_i32[2];
+    uint16_t m64_u16[4];
+    int16_t m64_i16[4];
+    uint8_t m64_u8[8];
+    int8_t m64_i8[8];
+} __m64;
+typedef union {
+    float m128_f32[4];
+    int32_t m128_i32[4];
+    uint32_t m128_u32[4];
+    uint64_t m128_u64[2];
+    int64_t m128_i64[2];
+} __m128;
+typedef union {
+    int32_t m128i_i32[4];
+    uint32_t m128i_u32[4];
+    uint64_t m128i_u64[2];
+    __m128 m128_f32_as_i;
+} __m128i;
+#else
 typedef union {
     uint64_t m64_u64;
     int64_t m64_i64;
@@ -46,6 +76,7 @@ typedef union {
     uint64_t m128i_u64[2];
     __m128 m128_f32_as_i;
 } __m128i;
+#endif
 #endif
 
 #if PVL_NATIVE_X86_SIMD

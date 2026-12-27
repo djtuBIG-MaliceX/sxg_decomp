@@ -2322,3 +2322,22 @@ prove native-engine parity. The repository README now states this explicitly.
     matches standalone at correlation 0.995 (RMS 4526.8 vs 4532.0).
   - The earlier big-bank PVL distortion report was not bank-specific; it
     reproduces with the normal bank and is resolved by the plugin-host fix.
+
+## 2026-12-27 follow-up: 32-bit Windows PVL and CI portability
+
+- `sxg_plugin_tests` failed on Windows x86 after the Linux port because:
+  - `low_function_thunk()` returned 0 on non-x64 x86 and
+    `invoke_on_low_stack()` passed six 64-bit values to 32-bit cdecl targets,
+    leaving PVL silent. On x86 the underlying pointer already fits the VxD
+    table and low-stack entry now calls the target with 32-bit arguments.
+  - MSVC x86 maps `__m64` to MMX registers; mixing those with x87 scalar
+    float arithmetic in the generated PVL kernels corrupted output
+    (C4730). The PVL SIMD layer now uses its scalar-equivalent fallback on
+    MSVC x86 while keeping hardware SIMD on x64/GCC; `pvl_apply_cw()` also
+    loads the VxD x87 control word on x86. Exact reference note hashes now
+    pass on both Windows x86 and x64.
+- Hardened 64-bit low mappings for CI: `mmap(MAP_32BIT)` fallback without
+  an address hint and `endbr64` on x64 low thunks/stubs; `-fno-strict-aliasing`
+  now also applies to native C++ for GCC.
+- Verified: Windows x64 Release tests 5/5, Windows x86 Release tests 5/5,
+  Linux x86 Release build, Linux x64 Release tests 5/5.

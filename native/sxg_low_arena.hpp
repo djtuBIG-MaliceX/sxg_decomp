@@ -70,6 +70,17 @@ inline void* allocate_low_arena(size_t size, uintptr_t first_hint) {
         }
         ::munmap(pointer, size);
     }
+#if defined(MAP_32BIT)
+    void* pointer = ::mmap(nullptr, size, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+    if (pointer != MAP_FAILED) {
+        const uintptr_t address = reinterpret_cast<uintptr_t>(pointer);
+        if (address < 0x100000000ull && address != 0) {
+            return pointer;
+        }
+        ::munmap(pointer, size);
+    }
+#endif
     return nullptr;
 #endif
 }
@@ -109,6 +120,15 @@ inline void* allocate_low_exec(size_t size, uintptr_t first_hint) {
         if (address < 0x100000000ull && address != 0) return pointer;
         ::munmap(pointer, size);
     }
+#if defined(MAP_32BIT)
+    void* pointer = ::mmap(nullptr, size, PROT_READ | PROT_WRITE | PROT_EXEC,
+                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
+    if (pointer != MAP_FAILED) {
+        const uintptr_t address = reinterpret_cast<uintptr_t>(pointer);
+        if (address < 0x100000000ull && address != 0) return pointer;
+        ::munmap(pointer, size);
+    }
+#endif
     return nullptr;
 #endif
 }
@@ -119,6 +139,11 @@ inline void* allocate_low_exec(size_t size, uintptr_t first_hint) {
 // truncating the real 64-bit function address.
 inline uint32_t low_function_thunk(void* target) {
     if (target == nullptr) return 0;
+#if defined(_M_IX86) || defined(__i386__)
+    // On a 32-bit x86 host the function address already fits the VxD's
+    // 32-bit pointer table; no low executable trampoline is needed.
+    return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(target));
+#endif
     static std::mutex mutex;
     static uint8_t* pool = nullptr;
     static size_t used = 0;
@@ -139,11 +164,12 @@ inline uint32_t low_function_thunk(void* target) {
     used += kSlotSize;
     std::memset(slot, 0xCC, kSlotSize);
 #if defined(_M_X64) || defined(__x86_64__)
-    // mov rax, imm64; jmp rax
-    const uint8_t code[12] = {0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0};
+    // endbr64; mov rax, imm64; jmp rax
+    const uint8_t code[16] = {0xF3, 0x0F, 0x1E, 0xFA,
+                              0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0};
     std::memcpy(slot, code, sizeof(code));
     const uintptr_t value = reinterpret_cast<uintptr_t>(target);
-    std::memcpy(slot + 2, &value, sizeof(value));
+    std::memcpy(slot + 6, &value, sizeof(value));
 #elif defined(_M_ARM64) || defined(__aarch64__)
     const uint32_t ldr_x16_pc8 = 0x58000050u;
     const uint32_t br_x16 = 0xD61F0200u;
@@ -217,6 +243,7 @@ inline uint64_t low_stack_stub() {
         std::memset(slot, 0xCC, 128u);
 #if defined(_WIN32)
         static const uint8_t code[] = {
+            0xF3,0x0F,0x1E,0xFA,             // endbr64
             0x48,0x89,0x61,0x40,             // mov [rcx+40h], rsp
             0x48,0x89,0x59,0x50,             // mov [rcx+50h], rbx
             0x65,0x4C,0x8B,0x14,0x25,0x08,0x00,0x00,0x00, // mov r10, gs:[08h]
@@ -268,6 +295,7 @@ inline uint64_t low_stack_stub() {
         };
 #else
         static const uint8_t code[] = {
+            0xF3,0x0F,0x1E,0xFA,             // endbr64
             0x48,0x89,0x67,0x40,             // mov [rdi+40h], rsp
             0x48,0x89,0x5F,0x50,             // mov [rdi+50h], rbx
             0x48,0x89,0xFB,                  // mov rbx, rdi
@@ -320,6 +348,16 @@ inline uint64_t invoke_on_low_stack(void* fn, uint64_t a1 = 0,
                                     uint64_t a4 = 0, uint64_t a5 = 0,
                                     uint64_t a6 = 0) {
     if (fn == nullptr) return 0;
+#if defined(_M_IX86) || defined(__i386__) || defined(_M_ARM) || defined(__arm__)
+    // 32-bit calling convention: pass low-32-bit arena/stack arguments as
+    // 32-bit values instead of widening them to 64-bit stack slots.
+    using Fallback32 = uint32_t (*)(uint32_t, uint32_t, uint32_t,
+                                    uint32_t, uint32_t, uint32_t);
+    return static_cast<uint64_t>(reinterpret_cast<Fallback32>(fn)(
+        static_cast<uint32_t>(a1), static_cast<uint32_t>(a2),
+        static_cast<uint32_t>(a3), static_cast<uint32_t>(a4),
+        static_cast<uint32_t>(a5), static_cast<uint32_t>(a6)));
+#endif
     const uint64_t top = low_stack_top();
     const uint64_t stub = low_stack_stub();
     if (top == 0 || stub == 0) {

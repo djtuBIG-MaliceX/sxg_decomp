@@ -90,6 +90,15 @@ static void pvl_apply_cw(uint16_t cw) {
     unsigned rc = (uint16_t)(cw >> 10) & 3u;
     int mode = rc == 0u ? FE_TONEAREST : (rc == 1u ? FE_DOWNWARD : (rc == 2u ? FE_UPWARD : FE_TOWARDZERO));
     fesetround(mode);
+#if defined(_M_IX86)
+    // 32-bit MSVC evaluates scalar float/double code on x87; mirror the
+    // VxD's precision/rounding control word as well as the C fenv rounding.
+    unsigned short cw_value = cw;
+    __asm { fldcw cw_value }
+#elif defined(__i386__)
+    uint16_t cw_value = cw;
+    __asm__ __volatile__("fldcw %0" : : "m"(cw_value));
+#endif
 }
 static unsigned short pvl_get_cw(void) { return (unsigned short)pvl_c_cw; }
 static void pvl_set_cw(unsigned short cw) { pvl_apply_cw((uint16_t)cw); }

@@ -211,3 +211,12 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
 - Linux portability: added `native/sxg_msvc_compat.h`, scalar SIMD MXCSR
   stubs, PVL prototype/cast fixes, and CMake non-MSVC C compatibility flags;
   Debian Linux x86 Release builds and Linux x64 tests (5/5) pass in WSL.
+
+### 2026-12-27 32-bit PVL ABI and MSVC x86 SIMD fallback
+
+- 32-bit x86 PVL now uses direct function pointers and 32-bit calling
+  arguments in the low-arena shim; `low_function_thunk` no longer returns 0
+  on x86. MSVC x86 uses the scalar-equivalent SIMD fallback to avoid
+  MMX/x87 register-state mixing in the generated kernels, and the x87
+  control word is mirrored by `pvl_apply_cw`. Reference note hashes pass on
+  Windows x86 and x64.

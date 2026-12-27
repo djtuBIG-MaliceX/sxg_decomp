@@ -59,6 +59,7 @@ target_compile_options(sxg_native_core PRIVATE
     $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wno-error=declaration-missing-parameter-type>>
     $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wno-error=return-mismatch>>
     $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-fno-strict-aliasing>>
+    $<$<CXX_COMPILER_ID:GNU>:-fno-strict-aliasing>
 )
 set_target_properties(sxg_native_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(sxg_native_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
