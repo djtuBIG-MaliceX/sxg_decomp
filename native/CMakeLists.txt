@@ -61,6 +61,11 @@ target_compile_options(sxg_native_core PRIVATE
     $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-fno-strict-aliasing>>
     $<$<CXX_COMPILER_ID:GNU>:-fno-strict-aliasing>
 )
+if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+    # Keep the PVL vector kernels on SSE2 while avoiding native MMX/x87
+    # register-state mixing via the custom m64 union in sxg_pvl_simd.h.
+    target_compile_options(sxg_native_core PRIVATE /arch:SSE2)
+endif()
 set_target_properties(sxg_native_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(sxg_native_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 

@@ -14,19 +14,13 @@
 #include <float.h>
 
 #if defined(__SSE__) || defined(_M_X64) || \
-    ((defined(_M_IX86_FP) && _M_IX86_FP >= 1) && !defined(_M_IX86))
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
 #define PVL_NATIVE_X86_SIMD 1
 #include <mmintrin.h>
 #include <xmmintrin.h>
 #include <emmintrin.h>
 #else
 #define PVL_NATIVE_X86_SIMD 0
-// 32-bit MSVC maps __m64 to MMX registers and x87 scalar floats in the same
-// generated kernels (warning C4730); use the scalar-equivalent fallback on
-// that ABI while keeping hardware SIMD on x64/GCC targets.
-#if defined(_MSC_VER) && defined(_M_IX86)
-#undef __m64
-#undef __m128
 typedef union {
     uint64_t m64_u64;
     int64_t m64_i64;
@@ -36,31 +30,7 @@ typedef union {
     int16_t m64_i16[4];
     uint8_t m64_u8[8];
     int8_t m64_i8[8];
-} __m64;
-typedef union {
-    float m128_f32[4];
-    int32_t m128_i32[4];
-    uint32_t m128_u32[4];
-    uint64_t m128_u64[2];
-    int64_t m128_i64[2];
-} __m128;
-typedef union {
-    int32_t m128i_i32[4];
-    uint32_t m128i_u32[4];
-    uint64_t m128i_u64[2];
-    __m128 m128_f32_as_i;
-} __m128i;
-#else
-typedef union {
-    uint64_t m64_u64;
-    int64_t m64_i64;
-    float m64_f32[2];
-    int32_t m64_i32[2];
-    uint16_t m64_u16[4];
-    int16_t m64_i16[4];
-    uint8_t m64_u8[8];
-    int8_t m64_i8[8];
-} __m64;
+} pvl_m64;
 
 typedef union {
     float m128_f32[4];
@@ -76,19 +46,35 @@ typedef union {
     uint64_t m128i_u64[2];
     __m128 m128_f32_as_i;
 } __m128i;
-#endif
 #endif
 
 #if PVL_NATIVE_X86_SIMD
 
-static inline __m64 pvl_m_from_int(int value) {
+#if defined(_MSC_VER) && defined(_M_IX86)
+// MSVC x86's native pvl_m64 maps to MMX registers; keep 64-bit SIMD values in a
+// GPR/memory union so SSE2 float kernels and scalar x87 code can coexist.
+typedef union {
+    uint64_t m64_u64;
+    int64_t m64_i64;
+    float m64_f32[2];
+    int32_t m64_i32[2];
+    uint16_t m64_u16[4];
+    int16_t m64_i16[4];
+    uint8_t m64_u8[8];
+    int8_t m64_i8[8];
+} pvl_m64;
+#else
+typedef __m64 pvl_m64;
+#endif
+
+static inline pvl_m64 pvl_m_from_int(int value) {
     uint32_t u = (uint32_t)value;
-    __m64 r;
+    pvl_m64 r;
     memset(&r, 0, sizeof(r));
     memcpy(&r, &u, sizeof(u));
     return r;
 }
-static inline int pvl_m_to_int(__m64 value) {
+static inline int pvl_m_to_int(pvl_m64 value) {
     uint32_t u = 0;
     memcpy(&u, &value, sizeof(u));
     return (int)u;
@@ -96,14 +82,14 @@ static inline int pvl_m_to_int(__m64 value) {
 #define pvl_mm_cvtsi32_si64(v) pvl_m_from_int((int)(v))
 #define pvl_mm_cvtsi64_si32(v) pvl_m_to_int((v))
 
-static inline __m128i pvl_m64_to_xmm(__m64 value) {
+static inline __m128i pvl_m64_to_xmm(pvl_m64 value) {
     __m128i r;
     memset(&r, 0, sizeof(r));
     memcpy(&r, &value, 8);
     return r;
 }
-static inline __m64 pvl_xmm_to_m64(__m128i value) {
-    __m64 r;
+static inline pvl_m64 pvl_xmm_to_m64(__m128i value) {
+    pvl_m64 r;
     memset(&r, 0, sizeof(r));
     memcpy(&r, &value, 8);
     return r;
@@ -111,19 +97,19 @@ static inline __m64 pvl_xmm_to_m64(__m128i value) {
 
 static inline void pvl_m_empty(void) {}
 #define pvl_mm_empty pvl_m_empty
-static inline __m64 pvl_m_paddd(__m64 a, __m64 b) {
+static inline pvl_m64 pvl_m_paddd(pvl_m64 a, pvl_m64 b) {
     return pvl_xmm_to_m64(_mm_add_epi32(pvl_m64_to_xmm(a), pvl_m64_to_xmm(b)));
 }
-static inline __m64 pvl_m_paddw(__m64 a, __m64 b) {
+static inline pvl_m64 pvl_m_paddw(pvl_m64 a, pvl_m64 b) {
     return pvl_xmm_to_m64(_mm_add_epi16(pvl_m64_to_xmm(a), pvl_m64_to_xmm(b)));
 }
-static inline __m64 pvl_m_psubw(__m64 a, __m64 b) {
+static inline pvl_m64 pvl_m_psubw(pvl_m64 a, pvl_m64 b) {
     return pvl_xmm_to_m64(_mm_sub_epi16(pvl_m64_to_xmm(a), pvl_m64_to_xmm(b)));
 }
-static inline __m64 pvl_m_paddsw(__m64 a, __m64 b) {
+static inline pvl_m64 pvl_m_paddsw(pvl_m64 a, pvl_m64 b) {
     return pvl_xmm_to_m64(_mm_adds_epi16(pvl_m64_to_xmm(a), pvl_m64_to_xmm(b)));
 }
-static inline __m64 pvl_m_pand(__m64 a, __m64 b) {
+static inline pvl_m64 pvl_m_pand(pvl_m64 a, pvl_m64 b) {
     return pvl_xmm_to_m64(_mm_and_si128(pvl_m64_to_xmm(a), pvl_m64_to_xmm(b)));
 }
 static inline int16_t pvl_sat16(int32_t v) {
@@ -131,7 +117,7 @@ static inline int16_t pvl_sat16(int32_t v) {
     if (v < -32768) return -32768;
     return (int16_t)v;
 }
-static inline __m64 pvl_m_packssdw(__m64 a, __m64 b) {
+static inline pvl_m64 pvl_m_packssdw(pvl_m64 a, pvl_m64 b) {
     __m128i xa = pvl_m64_to_xmm(a);
     __m128i xb = pvl_m64_to_xmm(b);
     int32_t av[4], bv[4];
@@ -141,22 +127,22 @@ static inline __m64 pvl_m_packssdw(__m64 a, __m64 b) {
                  ((uint64_t)(uint16_t)pvl_sat16(av[1]) << 16) |
                  ((uint64_t)(uint16_t)pvl_sat16(bv[0]) << 32) |
                  ((uint64_t)(uint16_t)pvl_sat16(bv[1]) << 48);
-    __m64 out;
+    pvl_m64 out;
     memcpy(&out, &r, sizeof(out));
     return out;
 }
-static inline __m64 pvl_m_pshufw(__m64 a, int imm) {
+static inline pvl_m64 pvl_m_pshufw(pvl_m64 a, int imm) {
     uint64_t packed = 0;
     memcpy(&packed, &a, sizeof(packed));
     uint16_t in[4], out[4];
     memcpy(in, &packed, sizeof(in));
     for (int i = 0; i < 4; ++i) out[i] = in[(imm >> (2 * i)) & 3];
     memcpy(&packed, out, sizeof(out));
-    __m64 r;
+    pvl_m64 r;
     memcpy(&r, &packed, sizeof(r));
     return r;
 }
-static inline __m64 pvl_m_psllwi(__m64 a, int count) {
+static inline pvl_m64 pvl_m_psllwi(pvl_m64 a, int count) {
     uint64_t packed = 0;
     memcpy(&packed, &a, sizeof(packed));
     if (count >= 16) {
@@ -167,24 +153,24 @@ static inline __m64 pvl_m_psllwi(__m64 a, int count) {
         for (int i = 0; i < 4; ++i) lanes[i] = (uint16_t)(lanes[i] << count);
         memcpy(&packed, lanes, sizeof(lanes));
     }
-    __m64 r;
+    pvl_m64 r;
     memcpy(&r, &packed, sizeof(r));
     return r;
 }
-static inline __m64 pvl_m_psrlqi(__m64 a, int count) {
+static inline pvl_m64 pvl_m_psrlqi(pvl_m64 a, int count) {
     uint64_t packed = 0;
     memcpy(&packed, &a, sizeof(packed));
     packed = count >= 64 ? 0 : (packed >> count);
-    __m64 r;
+    pvl_m64 r;
     memcpy(&r, &packed, sizeof(r));
     return r;
 }
 
-static inline __m64 pvl_mm_cvt_ps2pi(__m128 a) {
+static inline pvl_m64 pvl_mm_cvt_ps2pi(__m128 a) {
     __m128i iv = _mm_cvtps_epi32(a);
     return pvl_xmm_to_m64(iv);
 }
-static inline __m128 pvl_mm_cvt_pi2ps(__m128 a, __m64 b) {
+static inline __m128 pvl_mm_cvt_pi2ps(__m128 a, pvl_m64 b) {
     __m128 converted = _mm_cvtepi32_ps(pvl_m64_to_xmm(b));
     return _mm_shuffle_ps(converted, a, 0xE4);
 }
@@ -267,12 +253,12 @@ static inline void pvl_mm_setcsr(unsigned int value) { (void)value; }
 #define _mm_getcsr pvl_mm_getcsr
 #define _mm_setcsr pvl_mm_setcsr
 
-static inline __m64 pvl_m_from_int(int value) {
-    __m64 r;
+static inline pvl_m64 pvl_m_from_int(int value) {
+    pvl_m64 r;
     r.m64_u64 = (uint64_t)(uint32_t)value;
     return r;
 }
-static inline int pvl_m_to_int(__m64 value) {
+static inline int pvl_m_to_int(pvl_m64 value) {
     return (int)(uint32_t)value.m64_u64;
 }
 #define pvl_mm_cvtsi32_si64(v) pvl_m_from_int((int)(v))
@@ -281,26 +267,26 @@ static inline int pvl_m_to_int(__m64 value) {
 static inline void pvl_m_empty(void) {}
 #define pvl_mm_empty pvl_m_empty
 
-static inline __m64 pvl_m_paddd(__m64 a, __m64 b) {
-    __m64 r;
+static inline pvl_m64 pvl_m_paddd(pvl_m64 a, pvl_m64 b) {
+    pvl_m64 r;
     r.m64_i32[0] = (int32_t)((uint32_t)a.m64_i32[0] + (uint32_t)b.m64_i32[0]);
     r.m64_i32[1] = (int32_t)((uint32_t)a.m64_i32[1] + (uint32_t)b.m64_i32[1]);
     return r;
 }
-static inline __m64 pvl_m_paddw(__m64 a, __m64 b) {
-    __m64 r;
+static inline pvl_m64 pvl_m_paddw(pvl_m64 a, pvl_m64 b) {
+    pvl_m64 r;
     for (int i = 0; i < 4; ++i)
         r.m64_u16[i] = (uint16_t)((uint32_t)a.m64_u16[i] + (uint32_t)b.m64_u16[i]);
     return r;
 }
-static inline __m64 pvl_m_psubw(__m64 a, __m64 b) {
-    __m64 r;
+static inline pvl_m64 pvl_m_psubw(pvl_m64 a, pvl_m64 b) {
+    pvl_m64 r;
     for (int i = 0; i < 4; ++i)
         r.m64_u16[i] = (uint16_t)((uint32_t)a.m64_u16[i] - (uint32_t)b.m64_u16[i]);
     return r;
 }
-static inline __m64 pvl_m_paddsw(__m64 a, __m64 b) {
-    __m64 r;
+static inline pvl_m64 pvl_m_paddsw(pvl_m64 a, pvl_m64 b) {
+    pvl_m64 r;
     for (int i = 0; i < 4; ++i) {
         int v = (int)a.m64_i16[i] + (int)b.m64_i16[i];
         if (v > 32767) v = 32767;
@@ -309,8 +295,8 @@ static inline __m64 pvl_m_paddsw(__m64 a, __m64 b) {
     }
     return r;
 }
-static inline __m64 pvl_m_pand(__m64 a, __m64 b) {
-    __m64 r;
+static inline pvl_m64 pvl_m_pand(pvl_m64 a, pvl_m64 b) {
+    pvl_m64 r;
     r.m64_u64 = a.m64_u64 & b.m64_u64;
     return r;
 }
@@ -319,24 +305,24 @@ static inline int16_t pvl_sat16(int32_t v) {
     if (v < -32768) return -32768;
     return (int16_t)v;
 }
-static inline __m64 pvl_m_packssdw(__m64 a, __m64 b) {
-    __m64 r;
+static inline pvl_m64 pvl_m_packssdw(pvl_m64 a, pvl_m64 b) {
+    pvl_m64 r;
     r.m64_i16[0] = pvl_sat16(a.m64_i32[0]);
     r.m64_i16[1] = pvl_sat16(a.m64_i32[1]);
     r.m64_i16[2] = pvl_sat16(b.m64_i32[0]);
     r.m64_i16[3] = pvl_sat16(b.m64_i32[1]);
     return r;
 }
-static inline __m64 pvl_m_pshufw(__m64 a, int imm) {
-    __m64 r;
+static inline pvl_m64 pvl_m_pshufw(pvl_m64 a, int imm) {
+    pvl_m64 r;
     for (int i = 0; i < 4; ++i) {
         const int sel = (imm >> (2 * i)) & 3;
         r.m64_u16[i] = a.m64_u16[sel];
     }
     return r;
 }
-static inline __m64 pvl_m_psllwi(__m64 a, int count) {
-    __m64 r;
+static inline pvl_m64 pvl_m_psllwi(pvl_m64 a, int count) {
+    pvl_m64 r;
     if (count >= 16) {
         r.m64_u64 = 0;
     } else {
@@ -345,8 +331,8 @@ static inline __m64 pvl_m_psllwi(__m64 a, int count) {
     }
     return r;
 }
-static inline __m64 pvl_m_psrlqi(__m64 a, int count) {
-    __m64 r;
+static inline pvl_m64 pvl_m_psrlqi(pvl_m64 a, int count) {
+    pvl_m64 r;
     r.m64_u64 = count >= 64 ? 0 : (a.m64_u64 >> count);
     return r;
 }
@@ -357,13 +343,13 @@ static inline int pvl_cvt_round(float value) {
     }
     return (int)nearbyintf(value);
 }
-static inline __m64 pvl_mm_cvt_ps2pi(__m128 a) {
-    __m64 r;
+static inline pvl_m64 pvl_mm_cvt_ps2pi(__m128 a) {
+    pvl_m64 r;
     r.m64_i32[0] = pvl_cvt_round(a.m128_f32[0]);
     r.m64_i32[1] = pvl_cvt_round(a.m128_f32[1]);
     return r;
 }
-static inline __m128 pvl_mm_cvt_pi2ps(__m128 a, __m64 b) {
+static inline __m128 pvl_mm_cvt_pi2ps(__m128 a, pvl_m64 b) {
     __m128 r = a;
     r.m128_f32[0] = (float)b.m64_i32[0];
     r.m128_f32[1] = (float)b.m64_i32[1];
@@ -485,3 +471,4 @@ static inline __m128 pvl_mm_loadu_i32x4(const int32_t* lanes) {
     return r;
 }
 #endif
+#define __m64 pvl_m64

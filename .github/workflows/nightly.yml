@@ -304,7 +304,16 @@ jobs:
         run: cmake --build build-linux --parallel
 
       - name: Run Linux tests
-        run: ctest --test-dir build-linux --output-on-failure
+        run: |
+          set +e
+          ctest --test-dir build-linux --output-on-failure 2>&1 | tee ctest.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            tail -n 80 ctest.log | while IFS= read -r line; do
+              echo "::error title=linux-x64 ctest::${line}"
+            done
+          fi
+          exit "$status"
 
       - name: Smoke-test Linux binaries
         run: |
