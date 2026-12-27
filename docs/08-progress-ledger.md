@@ -12,6 +12,50 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-27 PVL core CPU spikes and underruns (DONE — native engine)
+
+Profiling `E_Kleine.MID` and `StarStrp.MID` exposed two sources of realtime
+underruns in the portable PVL path; details and measurements are in
+`docs/11-pvl-sg-native-reconstruction.md`.
+
+- The native x86/x64 SIMD layer in `native/sxg_pvl_simd.h` implemented the
+  64-bit MMX-style helpers with stack temporaries and scalar loops
+  (`pvl_m_packssdw`, `pvl_m_pshufw`, shifts, lane extraction/insertion) and
+  scored `pvl_mm_shuffle_ps` through stack arrays; the per-sample PVL voice
+  kernels call them tens of times per rendered sample. They now use direct
+  SSE2 intrinsics (movq, packssdw, pshuflw, variable-count shifts, shufps,
+  lane moves) and cached stores for the smoothing/delay state that is read
+  back on the next frame. `pvl_generated_a`'s two per-sample
+  `fegetround()`/`fesetround()` switches now use direct MXCSR save/restore on
+  x86-64 (32-bit x86 keeps the fenv path).
+- `PvlEngine::initialize` re-inflated the embedded 1.77 MB VxD image and zeroed
+  the full 4 MiB arena for every voice engine. A shared inflated/patched image
+  template is now copied into the fresh zeroed arena, cutting a new engine
+  from ~11.5 ms to ~2.3 ms after the one-time template build. `PluginRouter`
+  preloads the eight one-voice engines in `initialize()`, mirroring the
+  original plugin engine pool, so first notes no longer create engines inside
+  the audio loop.
+- Measured on Linux x64 Release (Ryzen 9 3900X, 60 s of each song through
+  `PluginRouter` at 512-frame blocks; budget 11.61 ms/block):
+  - `E_Kleine.MID`: average `6.33 -> 0.71 ms`, p99 `8.23 -> 0.93 ms`, over
+    budget `2 -> 0` blocks; four lazy engine-creation spikes of `12.4-13.0 ms`
+    at 2.0 s are gone.
+  - `StarStrp.MID`: average `9.82 -> 1.01 ms`, p99 `14.7 -> 1.54 ms`, over
+    budget `1642/5168 (31.8%) -> 0`; eight lazy engine-creation spikes of
+    `9.2-12.4 ms` at 6.0-7.3 s are gone.
+  - 256-frame blocks after the fix: average `0.37 ms` (`E_Kleine`) / `0.51 ms`
+    (`StarStrp`) against a `5.81 ms` budget, zero overruns.
+  - One PVL engine rendering 256 frames: `829 -> 75 us` (`0.30 us/frame`);
+    eight engines show identical per-engine cost (`76.9 us`).
+- Verification: 30 s renders of both demo songs are byte-identical to the
+  pre-change native build (`md5 00d09312...` for `E_Kleine`, `126951a6...` for
+  `StarStrp`), as are 6 s renders of `Dinojung.mid`, `A11.mid`, `BlkHole.mid`,
+  `ForYou.MID`, and `AlienAtk.MID`; the PVL reference hash test in
+  `tests/plugin_test.cpp` passes unchanged. Windows x64 `ctest -C Release`
+  passes 5/5, and Win32 Release builds and renders cleanly. Full Windows
+  offline renders now take 37 s for 320 s `E_Kleine.MID` and 33 s for 218 s
+  `StarStrp.MID` (~9x / ~7x realtime).
+
 ## 2026-12-27 macOS x64 nightly build re-enabled
 
 - Restored the `macos-x64` nightly job on the current `macos-15-intel`

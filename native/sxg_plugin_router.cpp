@@ -321,6 +321,9 @@ void PluginRouter::initialize() {
         return;
     }
     clear_pvl_pending();
+    for (auto& engine : preloaded_) {
+        engine.reset();
+    }
     if (options_.pvl_enabled && !pvl_disabled_) {
         pvl_active_ = true;
         explicit_assignments_ = false;
@@ -333,6 +336,25 @@ void PluginRouter::initialize() {
             voice.channel = kUnassignedChannel;
             voice.started = false;
             voice.prepared = false;
+        }
+        // Preload the voice-engine pool off the audio path so the first note
+        // on a voice slot does not pay arena/image initialization latency.
+        for (auto& engine : preloaded_) {
+            try {
+                auto pvl = std::make_unique<PvlEngine>();
+                pvl->load(std::string());
+                pvl->initialize(1, options_.rate_hz);
+                engine = std::move(pvl);
+            } catch (const std::exception& error) {
+                if (options_.verbose) {
+                    std::fprintf(
+                        stderr,
+                        "PVL disabled after initialization failure: %s\n",
+                        error.what());
+                }
+                disable_pvl();
+                break;
+            }
         }
     }
     if (options_.sg_enabled && !sg_disabled_) {
@@ -361,6 +383,12 @@ void PluginRouter::disable_pvl() {
     pvl_disabled_ = true;
     pvl_active_ = false;
     clear_pvl_pending();
+    for (auto& engine : preloaded_) {
+        if (engine) {
+            engine->dispose();
+            engine.reset();
+        }
+    }
     for (auto& voice : voices_) {
         if (voice.engine) {
             voice.engine->dispose();
@@ -653,9 +681,14 @@ bool PluginRouter::ensure_voice_engine(uint8_t voice_index,
     auto& voice = voices_[voice_index];
     if (!voice.engine) {
         try {
-            auto engine = std::make_unique<PvlEngine>();
-            engine->load(std::string());
-            engine->initialize(1, options_.rate_hz);
+            std::unique_ptr<PvlEngine> engine;
+            if (voice_index < preloaded_.size() && preloaded_[voice_index]) {
+                engine = std::move(preloaded_[voice_index]);
+            } else {
+                engine = std::make_unique<PvlEngine>();
+                engine->load(std::string());
+                engine->initialize(1, options_.rate_hz);
+            }
             voice.engine = std::move(engine);
             voice.channel = source_channel;
             voice.started = false;

@@ -178,6 +178,9 @@ private:
     std::array<bool, 16> held_xg_sustain_{};
 
     bool explicit_assignments_ = false;
+    // Eight one-voice PVL engines initialized during initialize() and moved
+    // into voices_ on first use, mirroring the original plugin engine pool.
+    std::array<std::unique_ptr<PvlEngine>, 8> preloaded_{};
     std::array<VlVoiceRuntime, 8> voices_{};
     VlVoiceAllocator allocator_;
     std::vector<SetupEvent> vl_setup_;

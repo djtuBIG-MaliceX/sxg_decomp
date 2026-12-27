@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <vector>
 
 #if defined(__aarch64__) && defined(__ELF__)
 // Switch to the low 32-bit address-space stack before calling reconstructed
@@ -165,6 +166,38 @@ constexpr int kMaxRenderFrames = 2048;
 std::mutex g_pvl_engine_mutex;
 const std::string kVersion = "SVL Ver.0.20d";
 
+// The embedded VxD image is shared by every PVL voice engine; inflating and
+// patching it once avoids a ~7 ms decompression burst for each newly created
+// engine (the router preloads eight of them).
+struct PvlImageTemplate {
+    std::vector<uint8_t> bytes;
+    bool ready = false;
+};
+
+const PvlImageTemplate& pvl_image_template() {
+    static const PvlImageTemplate image = []() {
+        PvlImageTemplate result;
+        result.bytes.resize(embedded::pvl_image_size);
+        if (!embedded_blob::inflate_zlib(
+                embedded::pvl_compressed, sizeof(embedded::pvl_compressed),
+                result.bytes.data(), result.bytes.size())) {
+            result.bytes.clear();
+            return result;
+        }
+        for (const auto& patch : embedded::pvl_data_patches) {
+            if (patch.size <= sizeof(patch.bytes) &&
+                static_cast<size_t>(patch.offset) + patch.size <=
+                    result.bytes.size()) {
+                std::memcpy(result.bytes.data() + patch.offset, patch.bytes,
+                            patch.size);
+            }
+        }
+        result.ready = true;
+        return result;
+    }();
+    return image;
+}
+
 uint64_t invoke_pvl(uint8_t* arena, void* fn, uint64_t a1 = 0,
                     uint64_t a2 = 0, uint64_t a3 = 0, uint64_t a4 = 0,
                     uint64_t a5 = 0, uint64_t a6 = 0) {
@@ -225,26 +258,19 @@ struct PvlEngine::Impl {
             throw std::runtime_error("PVL polyphony must be 1..8");
         }
         std::lock_guard<std::mutex> lock(g_pvl_engine_mutex);
+        const PvlImageTemplate& image = pvl_image_template();
+        if (!image.ready) {
+            throw std::runtime_error("cannot unpack PVL embedded data");
+        }
         arena = static_cast<uint8_t*>(
             allocate_low_arena(kArenaSize, kArenaHint));
         if (arena == nullptr) {
             throw std::runtime_error(
                 "cannot allocate PVL low-address arena");
         }
-        std::memset(arena, 0, kArenaSize);
-        if (!embedded_blob::inflate_zlib(
-                embedded::pvl_compressed, sizeof(embedded::pvl_compressed),
-                arena, embedded::pvl_image_size)) {
-            cleanup();
-            throw std::runtime_error("cannot unpack PVL embedded data");
-        }
-        for (const auto& patch : embedded::pvl_data_patches) {
-            if (patch.size <= sizeof(patch.bytes) &&
-                static_cast<size_t>(patch.offset) + patch.size <=
-                    embedded::pvl_image_size) {
-                std::memcpy(arena + patch.offset, patch.bytes, patch.size);
-            }
-        }
+        // Fresh low-arena mappings are zero-filled; copy the shared
+        // inflated/patched image and leave the unused tail zeroed.
+        std::memcpy(arena, image.bytes.data(), image.bytes.size());
         (void)invoke_on_low_stack(
             (void*)pvl_api().attach_arena,
             static_cast<uint64_t>(reinterpret_cast<uintptr_t>(arena)));

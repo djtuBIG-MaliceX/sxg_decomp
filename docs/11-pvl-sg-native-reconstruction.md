@@ -343,3 +343,58 @@ Two defects made PVL/SG unusable in the plugin builds; both are fixed.
   Apple Silicon macOS cannot shrink `__PAGEZERO` (XNU rejects such binaries
   at exec), so native arm64 macOS cannot run the low-address PVL/SG arenas
   without a guest-base rewrite and is not part of the nightly matrix.
+
+### 2026-12-27 PVL core CPU spikes and underruns (DONE)
+
+`E_Kleine.MID` and `StarStrp.MID` (the designated PVL stress demos) spent most
+of their realtime budget in the portable core's per-sample voice kernels and
+in lazy per-voice engine initialization. gprof on the 60 s renders put ~95% of
+render time in `sub_C01A769E` (`pvl_generated_a`, `sub_C01AADB8`,
+`sub_C01AA874`, `sub_C01ACA88`), with each active engine costing ~3.3 us per
+frame; the router rendered all started one-voice engines serially.
+
+Root causes and fixes:
+
+- `native/sxg_pvl_simd.h` (native x86/x64 SSE2 path) implemented the MMX-style
+  64-bit helpers through zero-fill + memcpy stack temporaries, scalar
+  saturation loops for `pvl_m_packssdw`, scalar lane loops for
+  `pvl_m_pshufw`/`pvl_m_psllwi`/`pvl_m_psrlqi`, and stack-array gathers for
+  `pvl_mm_shuffle_ps`; these run dozens of times per sample. They are now
+  direct SSE2 operations (`_mm_loadl_epi64`/`_mm_storel_epi64`, `packssdw` +
+  shuffle, `pshuflw`, variable-count shifts, `shufps`), lane
+  extraction/insertion uses register moves, and `pvl_mm_stream_ps` uses a
+  normal cached store because the smoothing/delay state it writes is read
+  again on the next frame. The scalar/SIMDe branch is unchanged.
+- The two per-sample `fegetround()`/`fesetround(FE_TONEAREST)` guards inside
+  `pvl_generated_a` (and `pvl_scalar_sum4_mul_nearest`) now save/restore MXCSR
+  directly on x86-64 (`pvl_fenv_begin_nearest`/`pvl_fenv_end`), since x64
+  scalar double math is SSE and follows MXCSR; 32-bit x86 keeps the fenv path
+  because its scalar code still evaluates on x87.
+- `PvlEngine::initialize` inflated the embedded 1.77 MB VxD image (~6.7 ms)
+  and memset the 4 MiB arena (~1.5 ms) for every engine; creation cost ~11.5 ms
+  and happened on first note-on per voice slot. The inflated/patched image is
+  now cached once (`pvl_image_template()`) and copied into each fresh zeroed
+  arena (~2.3 ms including device init). `PluginRouter::initialize()` now
+  preloads the eight one-voice engines (the original plugin engine's pooled
+  design) and moves them into `voices_` on first use; setup replay and the
+  256-frame warm-up are unchanged, so first-note spikes are gone.
+
+Measurements (`PluginRouter` 60 s, 512-frame blocks, 11.61 ms realtime
+budget, Linux x64 Release on Ryzen 9 3900X):
+
+| Song | Before avg / p99 / over budget | After avg / p99 / over budget | Lazy creation spikes |
+|---|---|---|---|
+| `E_Kleine.MID` | 6.33 / 8.23 ms / 2 | 0.71 / 0.93 ms / 0 | 4 x 12.4-13.0 ms -> 0 |
+| `StarStrp.MID` | 9.82 / 14.7 ms / 1642 (31.8%) | 1.01 / 1.54 ms / 0 | 8 x 9.2-12.4 ms -> 0 |
+
+At 256-frame blocks (5.81 ms budget) the fixed build averages 0.37 ms
+(`E_Kleine`) / 0.51 ms (`StarStrp`) with zero overruns. A direct engine
+microbenchmark drops from 829 us to 75 us per 256-frame render (eight engines:
+860 us to 76.9 us per engine, 0.30 us/frame). Windows x64 full offline renders
+take 37 s for 320 s `E_Kleine.MID` and 33 s for 218 s `StarStrp.MID`.
+
+Parity: the `tests/plugin_test.cpp` reference note hashes still pass; 30 s
+renders of `E_Kleine.MID`/`StarStrp.MID` and 6 s renders of `Dinojung.mid`,
+`A11.mid`, `BlkHole.mid`, `ForYou.MID`, and `AlienAtk.MID` are byte-identical
+to the pre-change native build. `ctest -C Release` passes 5/5 on Windows x64;
+the Win32 Release build compiles and renders cleanly.

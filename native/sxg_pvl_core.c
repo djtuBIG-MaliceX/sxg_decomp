@@ -104,11 +104,34 @@ static unsigned short pvl_get_cw(void) { return (unsigned short)pvl_c_cw; }
 static void pvl_set_cw(unsigned short cw) { pvl_apply_cw((uint16_t)cw); }
 static void pvl_fpu_reset(void) { pvl_apply_cw(0x037Fu); }
 
-static float pvl_scalar_sum4_mul_nearest(__m128 v, float scale) {
+/* Scalar double math on x86-64 uses SSE and therefore follows MXCSR, not the
+ * x87 control word.  The translated voice model temporarily switches to
+ * round-to-nearest for x87-equivalent partial computations; do that with a
+ * direct MXCSR swap instead of fegetround()/fesetround() PLT calls (the
+ * model runs this twice per rendered sample).  32-bit x86 keeps the fenv
+ * path because its scalar code still evaluates on x87. */
+static inline unsigned int pvl_fenv_begin_nearest(void) {
+#if PVL_NATIVE_X86_SIMD && (defined(_M_X64) || defined(__x86_64__))
+    unsigned int old = _mm_getcsr();
+    _mm_setcsr(old & ~0x6000u);
+    return old;
+#else
     int old = fegetround();
     fesetround(FE_TONEAREST);
+    return (unsigned int)old;
+#endif
+}
+static inline void pvl_fenv_end(unsigned int saved) {
+#if PVL_NATIVE_X86_SIMD && (defined(_M_X64) || defined(__x86_64__))
+    _mm_setcsr(saved);
+#else
+    fesetround((int)saved);
+#endif
+}
+static float pvl_scalar_sum4_mul_nearest(__m128 v, float scale) {
+    unsigned int old = pvl_fenv_begin_nearest();
     float r = (pvl_mm_lane_f32(v,3) + pvl_mm_lane_f32(v,0) + pvl_mm_lane_f32(v,1) + pvl_mm_lane_f32(v,2)) * scale;
-    fesetround(old);
+    pvl_fenv_end(old);
     return r;
 }
 
@@ -28707,7 +28730,7 @@ unsigned int pvl_generated_a(void)
   _m_empty();
   xmmword_C00959C0 = *((_OWORD *)v159 + 8807);
   *((_OWORD *)v159 + 8806) = *((_OWORD *)v159 + 8822);
-  { int pvl_r = fegetround(); fesetround(FE_TONEAREST);
+  { unsigned int pvl_r = pvl_fenv_begin_nearest();
   v192 = *((double *)v159 + 17621);
   v193 = *((double *)v159 + 17622);
   v194 = *((double *)v159 + 17623);
@@ -28715,7 +28738,7 @@ unsigned int pvl_generated_a(void)
   *((float *)&xmmword_C00958D0 + 2) = v193;
   *((float *)&xmmword_C00958D0 + 1) = v192;
   *((float *)&xmmword_C00958D0 + 3) = v194;
-  fesetround(pvl_r); }
+  pvl_fenv_end(pvl_r); }
   v195 = _mm_add_ps(
            _mm_mul_ps(
              _mm_sub_ps(_mm_mul_ps(*((__m128 *)v159 + 294), xmmword_C00958D0), *((__m128 *)v159 + 8808)),
@@ -28725,7 +28748,7 @@ unsigned int pvl_generated_a(void)
   *((__m128 *)v159 + 8809) = _mm_add_ps(
                                _mm_mul_ps(_mm_sub_ps(v195, *((__m128 *)v159 + 8809)), *((__m128 *)v159 + 263)),
                                *((__m128 *)v159 + 8809));
-  { int pvl_r = fegetround(); fesetround(FE_TONEAREST);
+  { unsigned int pvl_r = pvl_fenv_begin_nearest();
   v196 = (*((double *)v159 + 17620) * *((float *)v159 + 740) + *((float *)v159 + 744)) * dbl_13BD000;
   v197 = (*((double *)v159 + 17621) * *((float *)v159 + 741) + *((float *)v159 + 745)) * dbl_13BD000;
   v198 = (*((double *)v159 + 17622) * *((float *)v159 + 742) + *((float *)v159 + 746)) * dbl_13BD000;
@@ -28744,7 +28767,7 @@ unsigned int pvl_generated_a(void)
   *((double *)&xmmword_C00958F0 + 1) = v205;
   *((double *)&xmmword_C0095900 + 1) = v203;
   *(double *)&xmmword_C0095900 = v202;
-  fesetround(pvl_r); }
+  pvl_fenv_end(pvl_r); }
   v206 = _mm_andnot_ps(*((__m128 *)v159 + 19116), xmmword_C0095900);
   *((__m128 *)v159 + 8810) = _mm_andnot_ps(*((__m128 *)v159 + 19115), xmmword_C00958F0);
   *((__m128 *)v159 + 8811) = v206;

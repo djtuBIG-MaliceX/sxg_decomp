@@ -50,10 +50,9 @@ typedef __m64 pvl_m64;
 #endif
 
 static inline pvl_m64 pvl_m_from_int(int value) {
-    uint32_t u = (uint32_t)value;
     pvl_m64 r;
-    memset(&r, 0, sizeof(r));
-    memcpy(&r, &u, sizeof(u));
+    uint64_t v = (uint32_t)value;
+    memcpy(&r, &v, sizeof(r));
     return r;
 }
 static inline int pvl_m_to_int(pvl_m64 value) {
@@ -64,16 +63,20 @@ static inline int pvl_m_to_int(pvl_m64 value) {
 #define pvl_mm_cvtsi32_si64(v) pvl_m_from_int((int)(v))
 #define pvl_mm_cvtsi64_si32(v) pvl_m_to_int((v))
 
+// On x86/x64 keep 64-bit MMX-style values in SSE2 registers with movq
+// load/store helpers instead of zeroing/memcpy'ing through 128-bit stack
+// temporaries; the translated kernels call these helpers tens of times per
+// rendered sample.
 static inline __m128i pvl_m64_to_xmm(pvl_m64 value) {
-    __m128i r;
-    memset(&r, 0, sizeof(r));
-    memcpy(&r, &value, 8);
-    return r;
+    uint64_t u = 0;
+    memcpy(&u, &value, 8);
+    return _mm_loadl_epi64((const __m128i*)&u);
 }
 static inline pvl_m64 pvl_xmm_to_m64(__m128i value) {
+    uint64_t u = 0;
+    _mm_storel_epi64((__m128i*)&u, value);
     pvl_m64 r;
-    memset(&r, 0, sizeof(r));
-    memcpy(&r, &value, 8);
+    memcpy(&r, &u, 8);
     return r;
 }
 
@@ -94,26 +97,18 @@ static inline pvl_m64 pvl_m_paddsw(pvl_m64 a, pvl_m64 b) {
 static inline pvl_m64 pvl_m_pand(pvl_m64 a, pvl_m64 b) {
     return pvl_xmm_to_m64(_mm_and_si128(pvl_m64_to_xmm(a), pvl_m64_to_xmm(b)));
 }
-static inline int16_t pvl_sat16(int32_t v) {
-    if (v > 32767) return 32767;
-    if (v < -32768) return -32768;
-    return (int16_t)v;
-}
+// MMX packssdw packs two dwords from each 64-bit operand into four words:
+// [a0, a1, b0, b1].  _mm_packs_epi32 packs all four dwords of each 128-bit
+// operand, so gather the two low words of each half afterwards.
 static inline pvl_m64 pvl_m_packssdw(pvl_m64 a, pvl_m64 b) {
-    __m128i xa = pvl_m64_to_xmm(a);
-    __m128i xb = pvl_m64_to_xmm(b);
-    int32_t av[4], bv[4];
-    _mm_storeu_si128((__m128i*)av, xa);
-    _mm_storeu_si128((__m128i*)bv, xb);
-    uint64_t r = (uint64_t)(uint16_t)pvl_sat16(av[0]) |
-                 ((uint64_t)(uint16_t)pvl_sat16(av[1]) << 16) |
-                 ((uint64_t)(uint16_t)pvl_sat16(bv[0]) << 32) |
-                 ((uint64_t)(uint16_t)pvl_sat16(bv[1]) << 48);
-    pvl_m64 out;
-    memcpy(&out, &r, sizeof(out));
-    return out;
+    __m128i packed = _mm_packs_epi32(pvl_m64_to_xmm(a), pvl_m64_to_xmm(b));
+    return pvl_xmm_to_m64(_mm_shuffle_epi32(packed, _MM_SHUFFLE(3, 2, 2, 0)));
 }
 static inline pvl_m64 pvl_m_pshufw(pvl_m64 a, int imm) {
+    if (imm == 0) {
+        return pvl_xmm_to_m64(
+            _mm_shufflelo_epi16(pvl_m64_to_xmm(a), 0));
+    }
     uint64_t packed = 0;
     memcpy(&packed, &a, sizeof(packed));
     uint16_t in[4], out[4];
@@ -125,27 +120,14 @@ static inline pvl_m64 pvl_m_pshufw(pvl_m64 a, int imm) {
     return r;
 }
 static inline pvl_m64 pvl_m_psllwi(pvl_m64 a, int count) {
-    uint64_t packed = 0;
-    memcpy(&packed, &a, sizeof(packed));
-    if (count >= 16) {
-        packed = 0;
-    } else {
-        uint16_t lanes[4];
-        memcpy(lanes, &packed, sizeof(lanes));
-        for (int i = 0; i < 4; ++i) lanes[i] = (uint16_t)(lanes[i] << count);
-        memcpy(&packed, lanes, sizeof(lanes));
-    }
-    pvl_m64 r;
-    memcpy(&r, &packed, sizeof(r));
-    return r;
+    // Variable-count SSE2 shift: matches the scalar helper for count >= 16
+    // and avoids requiring a compile-time immediate in the inline wrapper.
+    return pvl_xmm_to_m64(
+        _mm_sll_epi16(pvl_m64_to_xmm(a), _mm_cvtsi32_si128(count)));
 }
 static inline pvl_m64 pvl_m_psrlqi(pvl_m64 a, int count) {
-    uint64_t packed = 0;
-    memcpy(&packed, &a, sizeof(packed));
-    packed = count >= 64 ? 0 : (packed >> count);
-    pvl_m64 r;
-    memcpy(&r, &packed, sizeof(r));
-    return r;
+    return pvl_xmm_to_m64(
+        _mm_srl_epi64(pvl_m64_to_xmm(a), _mm_cvtsi32_si128(count)));
 }
 
 static inline pvl_m64 pvl_mm_cvt_ps2pi(__m128 a) {
@@ -183,42 +165,91 @@ static inline __m128 pvl_mm_cmpnlt_ps(__m128 a, __m128 b) {
 static inline __m128 pvl_mm_min_ps(__m128 a, __m128 b) { return _mm_min_ps(a, b); }
 static inline __m128 pvl_mm_max_ps(__m128 a, __m128 b) { return _mm_max_ps(a, b); }
 static inline __m128 pvl_mm_shuffle_ps(__m128 a, __m128 b, int imm) {
-    float av[4], bv[4], out[4];
-    _mm_storeu_ps(av, a);
-    _mm_storeu_ps(bv, b);
-    out[0] = av[(imm >> 0) & 3];
-    out[1] = av[(imm >> 2) & 3];
-    out[2] = bv[(imm >> 4) & 3];
-    out[3] = bv[(imm >> 6) & 3];
-    return _mm_loadu_ps(out);
+    // All call sites use constant immediates; handle the lane patterns the
+    // translated kernels emit with the hardware shufps and keep the scalar
+    // fallback for any other pattern.
+    switch (imm) {
+        case 0: return _mm_shuffle_ps(a, b, 0);
+        case 14: return _mm_shuffle_ps(a, b, 14);
+        case 16: return _mm_shuffle_ps(a, b, 16);
+        case 48: return _mm_shuffle_ps(a, b, 48);
+        case 68: return _mm_shuffle_ps(a, b, 68);
+        case 136: return _mm_shuffle_ps(a, b, 136);
+        default: {
+            float av[4], bv[4], out[4];
+            _mm_storeu_ps(av, a);
+            _mm_storeu_ps(bv, b);
+            out[0] = av[(imm >> 0) & 3];
+            out[1] = av[(imm >> 2) & 3];
+            out[2] = bv[(imm >> 4) & 3];
+            out[3] = bv[(imm >> 6) & 3];
+            return _mm_loadu_ps(out);
+        }
+    }
 }
 static inline void pvl_mm_stream_ps(float* destination, __m128 value) {
-    _mm_stream_ps(destination, value);
+    // The smoothing/delay state written here is read again on the next
+    // rendered frame; non-temporal stores evict it from cache every time.
+    _mm_storeu_ps(destination, value);
 }
 static inline void pvl_mm_prefetch(const char* address, int locality) {
     (void)address;
     (void)locality;
 }
 
-static inline float pvl_mm_lane_f32(__m128 v, int i) {
-    float lanes[4];
-    _mm_storeu_ps(lanes, v);
-    return lanes[i];
-}
 static inline uint32_t pvl_mm_lane_u32(__m128 v, int i) {
-    uint32_t lanes[4];
-    _mm_storeu_si128((__m128i*)lanes, _mm_castps_si128(v));
-    return lanes[i];
+    const __m128i x = _mm_castps_si128(v);
+    switch (i) {
+        case 0: return (uint32_t)_mm_cvtsi128_si32(x);
+        case 1: return (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(x, 4));
+        case 2: return (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(x, 8));
+        case 3: return (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(x, 12));
+        default: {
+            uint32_t lanes[4];
+            _mm_storeu_si128((__m128i*)lanes, x);
+            return lanes[i & 3];
+        }
+    }
+}
+static inline float pvl_mm_lane_f32(__m128 v, int i) {
+    const uint32_t bits = pvl_mm_lane_u32(v, i);
+    float value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
 }
 static inline int32_t pvl_mm_lane_i32(__m128 v, int i) {
     return (int32_t)pvl_mm_lane_u32(v, i);
 }
 static inline void pvl_mm_set_i32(__m128* v, int i, int32_t value) {
-    uint32_t lanes[4];
-    _mm_storeu_si128((__m128i*)lanes, _mm_castps_si128(*v));
-    lanes[i] = (uint32_t)value;
+    __m128i x = _mm_castps_si128(*v);
+    __m128i val = _mm_cvtsi32_si128(value);
+    __m128i mask = _mm_cvtsi32_si128(-1);
+    switch (i) {
+        case 0:
+            break;
+        case 1:
+            val = _mm_slli_si128(val, 4);
+            mask = _mm_slli_si128(mask, 4);
+            break;
+        case 2:
+            val = _mm_slli_si128(val, 8);
+            mask = _mm_slli_si128(mask, 8);
+            break;
+        case 3:
+            val = _mm_slli_si128(val, 12);
+            mask = _mm_slli_si128(mask, 12);
+            break;
+        default: {
+            uint32_t lanes[4];
+            _mm_storeu_si128((__m128i*)lanes, x);
+            lanes[i & 3] = (uint32_t)value;
+            x = _mm_loadu_si128((const __m128i*)lanes);
+            *v = _mm_castsi128_ps(x);
+            return;
+        }
+    }
     *v = _mm_castsi128_ps(
-        _mm_loadu_si128((const __m128i*)lanes));
+        _mm_or_si128(_mm_andnot_si128(mask, x), val));
 }
 static inline __m128 pvl_mm_loadu_ps(const float* lanes) {
     return _mm_loadu_ps(lanes);
