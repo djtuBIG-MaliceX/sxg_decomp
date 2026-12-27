@@ -6187,10 +6187,16 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         int sound117 = legacy_drum_voice
             ? 128 : melodic_sound117(pre_info, elem, pitch_note);
         int sound118 = legacy_drum_voice ? 0 : melodic_sound118(elem, spawn_velocity);
-        if (legacy_drum_voice && drum_descriptor != nullptr) {
-            sound118 = kVelocityAtten[kDrumVelocityCurve[velocity & 0x7F]];
+        if (is_drum && drum_descriptor != nullptr) {
+            // sub_377B6: in XG drum mode the per-key drum descriptor level
+            // byte scales the voice volume for internal and ext drum voices
+            // alike. Ext voices carry their base level in the pre-voice
+            // element (element[55]*prevoice id/99), not in the element alone.
+            if (legacy_drum_voice) {
+                sound118 = kVelocityAtten[kDrumVelocityCurve[velocity & 0x7F]];
+            }
             const int v3 = drum_descriptor[2];
-            sound117 = v3 == 0 ? 0 : ((128 * (v3 + 1)) >> 7);
+            sound117 = v3 == 0 ? 0 : ((sound117 * (v3 + 1)) >> 7);
             if (sound117 == 0 && v3 != 0) sound117 = 1;
         }
         const int at_amp = part_aftertouch_amp_atten(part, note);

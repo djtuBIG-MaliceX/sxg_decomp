@@ -367,7 +367,12 @@ static inline void pvl_mm_stream_ps(float* destination, __m128 value) {
     simde_mm_stream_ps(destination, value);
 }
 static inline void pvl_mm_prefetch(const char* address, int locality) {
-    simde_mm_prefetch(address, locality);
+    (void)locality;
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_prefetch(address);
+#else
+    (void)address;
+#endif
 }
 static inline float pvl_mm_lane_f32(__m128 v, int i) {
     float lanes[4];

@@ -379,6 +379,12 @@ Compared with the classic S-YXG50 layout:
   their sampled record using element byte `+0x0D` as the wave slot, not the
   fixed reference key `0x40`; selecting by `0x40` picks the wrong sample and
   shifts ext drum keys such as 81/83 far off pitch.
+- Drum descriptor byte `+0x02` is the per-key level byte. `sub_377B6` scales
+  the pre-voice/element base volume by `(descriptor[2] + 1) >> 7` for both
+  internal and external drum voices in XG drum mode. MU1000 standard-kit
+  cymbal keys (for example Ride 1, converted with a low trimmed level byte)
+  therefore become unusually loud if an external voice ignores the descriptor
+  level and uses only its element volume.
 
 `Metadata::parse` detects the big layout from the model magic or the
 wavedata-offset table size and keeps the MAP2 appendix's MSB 48/LSB row

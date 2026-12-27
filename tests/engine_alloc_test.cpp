@@ -60,6 +60,105 @@ std::vector<uint8_t> make_native_drum_metadata() {
     return data;
 }
 
+std::vector<uint8_t> make_native_big_ext_drum_metadata(uint8_t level) {
+    std::array<uint32_t, 17> sizes{};
+    sizes[1] = 128;      // XG drum program map (bank 127)
+    sizes[4] = 256;      // kit block 0 (note -> descriptor offset)
+    sizes[5] = 30;       // big-layout drum descriptor
+    sizes[6] = 4;        // 32-bit ext-voice offset table
+    sizes[13] = 2 + 78;  // pre-voice header + one element
+    sizes[15] = 4;       // 32-bit wavedata selector 0
+    sizes[16] = 16;      // sample record 0
+    std::vector<uint8_t> data(0x64, 0);
+    std::memcpy(data.data(), "SXG MU1000", 10);
+    size_t offset = 0x64;
+    std::array<size_t, 17> offsets{};
+    for (size_t i = 0; i < 17; ++i) {
+        offsets[i] = offset;
+        put_le32(data, 0x20 + i * 4, sizes[i]);
+        offset += sizes[i];
+    }
+    data.resize(offset, 0);
+    data[offsets[1]] = 0;  // program 0 -> kit block 0
+    std::fill(data.begin() + offsets[4], data.begin() + offsets[4] + 256,
+              0xFF);
+    data[offsets[4] + 60 * 2] = 0;  // note 60 -> descriptor 0
+    data[offsets[4] + 60 * 2 + 1] = 0;
+    uint8_t* desc = data.data() + offsets[5];
+    desc[0] = 60;
+    desc[1] = 60;
+    desc[2] = level;  // per-key drum descriptor volume byte
+    desc[10] = 60;    // big-layout root key
+    desc[13] = 60;    // attack (not used by ext voices)
+    desc[14] = 80;
+    desc[15] = 40;
+    desc[16] = 0;     // ext-voice index 0, low byte
+    desc[17] = 0;     // high byte != 0xFF -> external voice
+    put_le32(data, offsets[6], 0);
+    uint8_t* pre = data.data() + offsets[13];
+    pre[0] = 99;  // pre-voice id scales element volume
+    pre[1] = 1;   // one element
+    uint8_t* elem = pre + 2;
+    elem[0] = 0;    // wave slot
+    elem[1] = 0;    // key low
+    elem[2] = 127;  // key high
+    elem[3] = 0;    // velocity low
+    elem[4] = 127;  // velocity high
+    elem[7] = 0x20;
+    elem[13] = 64;
+    elem[14] = 0x40;
+    elem[15] = 0;
+    elem[16] = 0x40;
+    elem[18] = 0x40;
+    elem[19] = 0x40;
+    elem[20] = 0x40;
+    elem[21] = 0x3C;
+    elem[22] = elem[23] = elem[24] = elem[25] = 0x3F;
+    elem[26] = elem[27] = elem[28] = elem[29] = elem[30] = 0x40;
+    elem[31] = 0;
+    elem[32] = 0;
+    elem[33] = 127;  // bright filter cutoff
+    elem[34] = 0x18;
+    elem[35] = 0x30;
+    elem[36] = 0x48;
+    elem[37] = 0x60;
+    elem[38] = elem[39] = elem[40] = elem[41] = 0x40;
+    elem[42] = 0x40;
+    elem[43] = 0x40;
+    elem[44] = 0x40;
+    elem[45] = 0x3C;
+    elem[46] = elem[47] = elem[48] = elem[49] = 0x3F;
+    elem[50] = elem[51] = elem[52] = elem[53] = elem[54] = 0x40;
+    elem[55] = 127;  // element volume
+    elem[56] = 0x18;
+    elem[57] = 0x30;
+    elem[58] = 0x48;
+    elem[59] = 0x60;
+    elem[60] = elem[61] = elem[62] = elem[63] = 0x40;
+    elem[64] = 1;    // drum velocity curve
+    elem[65] = 7;
+    elem[66] = 0x40;
+    elem[67] = 0x3C;
+    elem[68] = 0;
+    elem[69] = 0;   // fast attack
+    elem[70] = 40;  // decay 1
+    elem[71] = 20;  // decay 2
+    elem[72] = 0x28;
+    elem[73] = 0x7D;
+    elem[74] = 0;
+    elem[77] = 0x40;
+    put_le32(data, offsets[15], 0);
+    uint8_t* rec = data.data() + offsets[16];
+    rec[1] = 60;
+    rec[5] = 2;     // a_before = 2 frames
+    rec[7] = 2;     // b_after = 0x200 = 512 frames
+    rec[11] = 4;    // big-layout anchor = 1024 bytes (BE32)
+    rec[13] = 0;   // 16-bit sample
+    rec[14] = 0;
+    rec[15] = 127;
+    return data;
+}
+
 std::vector<uint8_t> make_native_melodic_metadata(uint8_t release_byte = 0,
                                                   int pitch_center = 0) {
     std::array<uint32_t, 17> sizes{};
@@ -350,6 +449,43 @@ TEST_CASE("NativeEngine one-shot drum voices retire and free active slots") {
         engine.render_block(512, pcm.data());
     }
     CHECK(engine.active_voice_count() == 0);
+}
+
+TEST_CASE("Big-layout ext drum voices honor descriptor volume byte") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto render_peak = [&](uint8_t level) {
+        auto meta = sxg::Metadata::parse(
+            make_native_big_ext_drum_metadata(level));
+        REQUIRE(meta.big_layout);
+        std::vector<uint8_t> wave(4096, 0);
+        for (size_t i = 0; i < wave.size(); i += 2) {
+            wave[i] = 0xDC;
+            wave[i + 1] = ((i / 2) & 1) ? 0x2C : 0xCC;  // +/- 0x1000
+        }
+        sxg::NativeEngine engine;
+        engine.configure(params, render, wave, &meta);
+        engine.set_sample_rate(44100);
+        REQUIRE(engine.note_on(9, 60, 100, 0x7F, 0, 0));
+        CHECK(engine.active_voice_count() == 1);
+        CHECK(engine.part(9).bank_msb == 0x7F);
+        std::vector<int16_t> pcm(512 * 2, 0);
+        int peak = 0;
+        for (int block = 0; block < 8; ++block) {
+            engine.render_block(512, pcm.data());
+            for (int16_t v : pcm) {
+                peak = std::max(peak, std::abs(static_cast<int>(v)));
+            }
+        }
+        CHECK(engine.active_voice_count() == 1);
+        return peak;
+    };
+    const int full = render_peak(127);
+    const int half = render_peak(64);
+    REQUIRE(full > 0);
+    CHECK(half < full);
 }
 
 TEST_CASE("Released or one-shot-off voices are stolen before reserved active voices") {

@@ -2365,3 +2365,16 @@ prove native-engine parity. The repository README now states this explicitly.
   Linux x64 Release PVL reference passes, Linux x64 forced-scalar PVL passes
   both with native SIMDe and `SIMDE_NO_NATIVE`, and Linux x64 with
   `-march=x86-64-v3 -mfma` passes with the baseline flags enforced.
+
+## 2026-12-27 big-layout external drum descriptor level
+
+- Fixed loud big-layout (SXGMU1KX.TBL/UPCM) shared-kit cymbals such as Ride 1:
+  `NativeEngine` applied `drum_descriptor[2]` only to internal `legacy_drum_voice`
+  keys. MU1000/MU128 drum keys converted to external pre-voices carry their
+  base level in `element[55] * prevoice_id / 99`; `sub_377B6` then still
+  multiplies by the per-key descriptor level `(descriptor[2] + 1) >> 7` in XG
+  drum mode. External drum keys now apply the same descriptor factor instead
+  of staying at full element volume. Added a synthetic big-layout ext-drum
+  regression (`sxg_engine_alloc_tests`) comparing levels 127 and 64.
+- Verification after this fix: Windows x64 and x86 Release ctest 5/5, Linux
+  x64 PVL reference hash and synthetic ext-drum level test pass.
