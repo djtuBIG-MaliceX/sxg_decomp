@@ -650,7 +650,15 @@ jobs:
         run: cmake --build build-macos-arm64 --parallel
 
       - name: Run macOS ARM64 tests
-        run: ctest --test-dir build-macos-arm64 --output-on-failure
+        run: |
+          set +e
+          ctest --test-dir build-macos-arm64 --output-on-failure 2>&1 | tee ctest.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            msg=$(tail -n 80 ctest.log | tr '\r\n' '|' | sed 's/%/%25/g')
+            echo "::error title=macos-arm64 ctest::${msg}"
+          fi
+          exit "$status"
 
       - name: Smoke-test macOS ARM64 binaries
         run: |
