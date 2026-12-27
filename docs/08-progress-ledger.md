@@ -2238,3 +2238,20 @@ prove native-engine parity. The repository README now states this explicitly.
     RMS 19.8/20.0, peak 96/108; both engines verified active separately.
   - `cmake --build .work/build-tests --config Release` then
     `ctest -C Release --output-on-failure`: 5/5 passed after the final edits.
+
+## 2026-12-27 correction: disabled PVL falls back to standard XG AWM2
+
+- A synthetic probe using bank 81/LSB 112/program 21 was not representative of
+  `E_Kleine.MID`; that song uses bank MSB 97, LSB 115/112, programs
+  40/42/40/41 on channels 0..3 and falls back to standard XG AWM2 presets when
+  PVL is disabled.
+- Verified `E_Kleine.MID` (8 s) through the shared `PluginInstance` used by
+  CLAP and VST2:
+  - original `--no-pvl --no-sg`: RMS 3526.9, peak 24120.
+  - native `sxg_native_play --no-pvl --no-sg`: RMS 3235.1, peak 22852.
+  - plugin core with `[native] pvl=false, sg=false`: RMS 3415.5, peak 23090
+    (non-silent AWM2 fallback).
+  - plugin core with default enabled config (`pvl=true, sg=true`): RMS 2051.0,
+    peak 17363 (PVL path active).
+- CLAP/VST2 share this `PluginInstance` path; disabling `[native] pvl`/`sg` or
+  running outside 44.1 kHz leaves base AWM playback intact.

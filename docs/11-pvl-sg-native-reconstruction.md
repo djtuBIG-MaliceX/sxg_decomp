@@ -185,3 +185,10 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
   enabled when no config key is present, routes MIDI/SysEx through
   `PluginRouter`, and mixes `PluginBus` into `NativeEngine` or `Sgp2Engine`.
   Host sample rates other than 44.1 kHz fall back to the base engine path.
+
+- Disabled-plugin fallback check (`E_Kleine.MID`, 8 s): with
+  `[native] pvl=false, sg=false` the shared plugin core produced standard XG
+  AWM2 output (RMS 3415.5, peak 23090), matching the non-silent fallback from
+  `sxg_native_play --no-pvl --no-sg` (RMS 3235.1, peak 22852) and
+  `sxg_original_play --no-pvl --no-sg` (RMS 3526.9, peak 24120). Default
+  enabled plugin output used the PVL path (RMS 2051.0, peak 17363).
