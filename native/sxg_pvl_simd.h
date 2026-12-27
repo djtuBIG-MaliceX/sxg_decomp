@@ -13,8 +13,9 @@
 #include <limits.h>
 #include <float.h>
 
-#if defined(__SSE__) || defined(_M_X64) || \
-    (defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+#if !defined(PVL_FORCE_SCALAR) && \
+    (defined(__SSE__) || defined(_M_X64) || \
+     (defined(_M_IX86_FP) && _M_IX86_FP >= 1))
 #define PVL_NATIVE_X86_SIMD 1
 #include <mmintrin.h>
 #include <xmmintrin.h>

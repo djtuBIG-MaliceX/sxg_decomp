@@ -311,6 +311,8 @@ jobs:
           if [ "$status" -ne 0 ]; then
             msg=$(tail -n 60 ctest.log | tr '\r\n' '|' | sed 's/%/%25/g')
             echo "::error title=linux-x64 ctest::${msg}"
+            envmsg=$( (uname -a; ${CXX:-g++} --version | head -1; ldd --version | head -1; grep -m1 'model name' /proc/cpuinfo; grep -m1 '^flags' /proc/cpuinfo) | tr '\r\n' '|' | sed 's/%/%25/g')
+            echo "::error title=linux-x64 env::${envmsg}"
           fi
           exit "$status"
 

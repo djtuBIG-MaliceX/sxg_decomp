@@ -52,15 +52,27 @@ add_library(sxg_native_core STATIC ${SXG_CORE_SOURCES})
 target_compile_options(sxg_native_core PRIVATE
     $<$<COMPILE_LANGUAGE:C>:$<$<C_COMPILER_ID:MSVC>:/W0>>
     $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-w>>
-    $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wno-error=int-conversion>>
-    $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wno-error=incompatible-pointer-types>>
-    $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wno-error=implicit-function-declaration>>
-    $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wno-error=implicit-int>>
-    $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wno-error=declaration-missing-parameter-type>>
-    $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wno-error=return-mismatch>>
     $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-fno-strict-aliasing>>
     $<$<CXX_COMPILER_ID:GNU>:-fno-strict-aliasing>
 )
+if(NOT MSVC)
+    include(CheckCCompilerFlag)
+    foreach(_sxg_flag IN ITEMS
+            -Wno-error=int-conversion
+            -Wno-error=incompatible-pointer-types
+            -Wno-error=implicit-function-declaration
+            -Wno-error=implicit-int
+            -Wno-error=declaration-missing-parameter-type
+            -Wno-error=return-mismatch)
+        string(MAKE_C_IDENTIFIER "${_sxg_flag}" _sxg_flag_id)
+        check_c_compiler_flag("${_sxg_flag}" SXG_C_${_sxg_flag_id})
+        if(SXG_C_${_sxg_flag_id})
+            target_compile_options(sxg_native_core PRIVATE
+                $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:${_sxg_flag}>>
+            )
+        endif()
+    endforeach()
+endif()
 if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     # Keep the PVL vector kernels on SSE2 while avoiding native MMX/x87
     # register-state mixing via the custom m64 union in sxg_pvl_simd.h.
