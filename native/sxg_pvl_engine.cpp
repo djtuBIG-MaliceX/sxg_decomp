@@ -10,6 +10,10 @@
 #include <mutex>
 #include <stdexcept>
 
+#if defined(_MSC_VER) && defined(_M_IX86)
+#include <intrin.h>
+#endif
+
 extern "C" {
 void pvl_attach_arena(uint8_t* base);
 void pvl_arena_enter(uint8_t* base);
@@ -23,7 +27,93 @@ int pvl_render_state_init(void);
 int pvl_send_short(uint32_t packed);
 int pvl_send_long(const uint8_t* data, uint32_t size);
 int pvl_render_frames(uint32_t frames, int16_t* out_planes);
+
+void pvl_scalar_pvl_attach_arena(uint8_t* base);
+void pvl_scalar_pvl_arena_enter(uint8_t* base);
+void pvl_scalar_pvl_arena_leave(void);
+void pvl_scalar_pvl_apply_relocs(void);
+void pvl_scalar_pvl_patch_function_tables(void);
+int pvl_scalar_pvl_init_critical(void);
+int pvl_scalar_pvl_init_device(void);
+int pvl_scalar_pvl_dispatch(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3);
+int pvl_scalar_pvl_render_state_init(void);
+int pvl_scalar_pvl_send_short(uint32_t packed);
+int pvl_scalar_pvl_send_long(const uint8_t* data, uint32_t size);
+int pvl_scalar_pvl_render_frames(uint32_t frames, int16_t* out_planes);
 }
+
+namespace sxg {
+namespace {
+
+bool pvl_cpu_has_sse2() {
+#if defined(_M_X64) || defined(__x86_64__)
+    return true;
+#elif defined(_MSC_VER) && defined(_M_IX86)
+    int registers[4] = {0, 0, 0, 0};
+    __cpuid(registers, 1);
+    return (registers[3] & (1 << 26)) != 0;
+#elif defined(__i386__)
+    unsigned int eax = 1, ebx = 0, ecx = 0, edx = 0;
+    __asm__ __volatile__("cpuid"
+                         : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+    return (edx & (1u << 26)) != 0;
+#else
+    return false;
+#endif
+}
+
+struct PvlApi {
+    void (*attach_arena)(uint8_t*) = nullptr;
+    void (*arena_enter)(uint8_t*) = nullptr;
+    void (*arena_leave)() = nullptr;
+    void (*apply_relocs)() = nullptr;
+    void (*patch_function_tables)() = nullptr;
+    int (*init_critical)() = nullptr;
+    int (*init_device)() = nullptr;
+    int (*dispatch)(uint32_t, uint32_t, uint32_t, uint32_t) = nullptr;
+    int (*render_state_init)() = nullptr;
+    int (*send_short)(uint32_t) = nullptr;
+    int (*send_long)(const uint8_t*, uint32_t) = nullptr;
+    int (*render_frames)(uint32_t, int16_t*) = nullptr;
+};
+
+const PvlApi& pvl_api() {
+    static const PvlApi api = []() {
+        PvlApi selected;
+        if (pvl_cpu_has_sse2()) {
+            selected.attach_arena = &pvl_attach_arena;
+            selected.arena_enter = &pvl_arena_enter;
+            selected.arena_leave = &pvl_arena_leave;
+            selected.apply_relocs = &pvl_apply_relocs;
+            selected.patch_function_tables = &pvl_patch_function_tables;
+            selected.init_critical = &pvl_init_critical;
+            selected.init_device = &pvl_init_device;
+            selected.dispatch = &pvl_dispatch;
+            selected.render_state_init = &pvl_render_state_init;
+            selected.send_short = &pvl_send_short;
+            selected.send_long = &pvl_send_long;
+            selected.render_frames = &pvl_render_frames;
+        } else {
+            selected.attach_arena = &pvl_scalar_pvl_attach_arena;
+            selected.arena_enter = &pvl_scalar_pvl_arena_enter;
+            selected.arena_leave = &pvl_scalar_pvl_arena_leave;
+            selected.apply_relocs = &pvl_scalar_pvl_apply_relocs;
+            selected.patch_function_tables = &pvl_scalar_pvl_patch_function_tables;
+            selected.init_critical = &pvl_scalar_pvl_init_critical;
+            selected.init_device = &pvl_scalar_pvl_init_device;
+            selected.dispatch = &pvl_scalar_pvl_dispatch;
+            selected.render_state_init = &pvl_scalar_pvl_render_state_init;
+            selected.send_short = &pvl_scalar_pvl_send_short;
+            selected.send_long = &pvl_scalar_pvl_send_long;
+            selected.render_frames = &pvl_scalar_pvl_render_frames;
+        }
+        return selected;
+    }();
+    return api;
+}
+
+}  // namespace
+}  // namespace sxg
 
 extern "C" uint32_t pvl_low_function_thunk(void* fn) {
     if (fn == nullptr) {
@@ -49,12 +139,13 @@ uint64_t invoke_pvl(uint8_t* arena, void* fn, uint64_t a1 = 0,
                     uint64_t a2 = 0, uint64_t a3 = 0, uint64_t a4 = 0,
                     uint64_t a5 = 0, uint64_t a6 = 0) {
     if (arena != nullptr) {
-        (void)invoke_on_low_stack((void*)&pvl_arena_enter,
-                                  static_cast<uint64_t>(reinterpret_cast<uintptr_t>(arena)));
+        (void)invoke_on_low_stack(
+            (void*)pvl_api().arena_enter,
+            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(arena)));
     }
     const uint64_t result = invoke_on_low_stack(fn, a1, a2, a3, a4, a5, a6);
     if (arena != nullptr) {
-        (void)invoke_on_low_stack((void*)&pvl_arena_leave);
+        (void)invoke_on_low_stack((void*)pvl_api().arena_leave);
     }
     return result;
 }
@@ -72,7 +163,7 @@ struct PvlEngine::Impl {
     void cleanup() noexcept {
         if (initialized && arena != nullptr) {
             try {
-                (void)invoke_pvl(arena, (void*)&pvl_dispatch, 3, 0, 0, 0);
+                (void)invoke_pvl(arena, (void*)pvl_api().dispatch, 3, 0, 0, 0);
             } catch (...) {
             }
         }
@@ -124,22 +215,23 @@ struct PvlEngine::Impl {
                 std::memcpy(arena + patch.offset, patch.bytes, patch.size);
             }
         }
-        (void)invoke_on_low_stack((void*)&pvl_attach_arena,
-                                  static_cast<uint64_t>(reinterpret_cast<uintptr_t>(arena)));
-        (void)invoke_on_low_stack((void*)&pvl_apply_relocs);
-        (void)invoke_pvl(arena, (void*)&pvl_patch_function_tables);
-        if (!invoke_pvl(arena, (void*)&pvl_init_critical)) {
+        (void)invoke_on_low_stack(
+            (void*)pvl_api().attach_arena,
+            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(arena)));
+        (void)invoke_on_low_stack((void*)pvl_api().apply_relocs);
+        (void)invoke_pvl(arena, (void*)pvl_api().patch_function_tables);
+        if (!invoke_pvl(arena, (void*)pvl_api().init_critical)) {
             cleanup();
             throw std::runtime_error("PVL critical initialization failed");
         }
-        if (!invoke_pvl(arena, (void*)&pvl_init_device)) {
+        if (!invoke_pvl(arena, (void*)pvl_api().init_device)) {
             cleanup();
             throw std::runtime_error("PVL device initialization failed");
         }
-        (void)invoke_pvl(arena, (void*)&pvl_dispatch, 13,
+        (void)invoke_pvl(arena, (void*)pvl_api().dispatch, 13,
                          static_cast<uint64_t>(polyphony), 0, 0);
-        (void)invoke_pvl(arena, (void*)&pvl_render_state_init);
-        (void)invoke_pvl(arena, (void*)&pvl_dispatch, 4, 44100, 44100, 0);
+        (void)invoke_pvl(arena, (void*)pvl_api().render_state_init);
+        (void)invoke_pvl(arena, (void*)pvl_api().dispatch, 4, 44100, 44100, 0);
         initialized = true;
     }
 
@@ -151,7 +243,7 @@ struct PvlEngine::Impl {
         const uint32_t packed = static_cast<uint32_t>(status) |
                                 (static_cast<uint32_t>(d1) << 8) |
                                 (static_cast<uint32_t>(d2) << 16);
-        (void)invoke_pvl(arena, (void*)&pvl_send_short, packed);
+        (void)invoke_pvl(arena, (void*)pvl_api().send_short, packed);
     }
 
     void send_long(const std::vector<uint8_t>& data) {
@@ -165,7 +257,7 @@ struct PvlEngine::Impl {
             throw std::runtime_error("PVL SysEx message too large");
         }
         std::lock_guard<std::mutex> lock(g_pvl_engine_mutex);
-        (void)invoke_pvl(arena, (void*)&pvl_send_long,
+        (void)invoke_pvl(arena, (void*)pvl_api().send_long,
                          static_cast<uint64_t>(reinterpret_cast<uintptr_t>(data.data())),
                          static_cast<uint32_t>(data.size()));
     }
@@ -184,7 +276,7 @@ struct PvlEngine::Impl {
         std::lock_guard<std::mutex> lock(g_pvl_engine_mutex);
         static thread_local int16_t planes[4 * 4096];
         std::memset(planes, 0, sizeof(planes));
-        (void)invoke_pvl(arena, (void*)&pvl_render_frames,
+        (void)invoke_pvl(arena, (void*)pvl_api().render_frames,
                          static_cast<uint32_t>(frames),
                          static_cast<uint64_t>(reinterpret_cast<uintptr_t>(planes)));
         const size_t samples = static_cast<size_t>(frames) * 2u;

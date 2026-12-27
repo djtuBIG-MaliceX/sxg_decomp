@@ -220,3 +220,24 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
   MMX/x87 register-state mixing in the generated kernels, and the x87
   control word is mirrored by `pvl_apply_cw`. Reference note hashes pass on
   Windows x86 and x64.
+
+### 2026-12-27 runtime ISA fallback, SIMDe, and baseline FP flags
+
+- `sxg_pvl_engine.cpp` selects a `PvlApi` table at runtime from CPUID
+  (SSE2 present -> `pvl_*` hardware core; absent -> `pvl_scalar_pvl_*` core).
+  `native/sxg_pvl_core_scalar.c` compiles the generated core a second time
+  with `PVL_FORCE_SCALAR` and a generated prefix header; build output keeps
+  both copies in `sxg_native_core`.
+- The scalar/portable SIMD path uses SIMDe (`extern/simde`) for vector
+  arithmetic and lane helpers, with explicit FTZ and `nearbyintf`
+  round-down conversion to preserve the PVL reference hashes without native
+  SSE. MSVC x86 scalar fallback also builds with `SIMDE_NO_NATIVE` to prevent
+  native MMX/x87 register mixing; the hardware path retains the custom
+  `pvl_m64` SSE2 hybrid.
+- Non-MSVC x86_64 builds use `-march=x86-64 -ffp-contract=off`, preventing
+  newer Ubuntu/GCC default tuning or FMA contraction from changing PVL
+  sample hashes while keeping the runtime SSE2 check for 32-bit x86.
+- SGP2 plugin send calibration: plane1/plane2 sends are folded into the dry
+  bus with `kPluginSendToDryGain = 3.5` (plane0/plane3 unity), bringing
+  `E_Kleine.MID` SGP2 PVL RMS to 1862.3 vs NativeEngine 1865.6 while keeping
+  Dinojung/VL patches non-silent.

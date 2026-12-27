@@ -41,8 +41,28 @@ set(SXG_CORE_SOURCES
     sxg_sg_core.c
     sxg_pvl_engine.cpp
     sxg_pvl_core.c
+    sxg_pvl_core_scalar.c
     sxg_plugin_router.cpp
 )
+
+# Generate the symbol prefix map for the scalar PVL core fallback.
+set(SXG_PVL_SCALAR_PREFIX "${CMAKE_CURRENT_BINARY_DIR}/sxg_pvl_scalar_prefix.h")
+file(WRITE "${SXG_PVL_SCALAR_PREFIX}" "/* Generated scalar PVL symbol prefixes. */\n")
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/sxg_pvl_core.c" _sxg_pvl_decl_lines
+     REGEX "^[A-Za-z_].*\\(")
+foreach(_sxg_line IN LISTS _sxg_pvl_decl_lines)
+    if(NOT _sxg_line MATCHES "^typedef" AND
+       _sxg_line MATCHES "^[A-Za-z_][A-Za-z0-9_ *]*[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*\\(")
+        set(_sxg_name "${CMAKE_MATCH_1}")
+        if(NOT _sxg_name STREQUAL "pvl_low_function_thunk" AND
+           NOT _sxg_name MATCHES "^(int|char|void|unsigned|signed|short|long|float|double|struct|const|static)$")
+            file(APPEND "${SXG_PVL_SCALAR_PREFIX}"
+                 "#define ${_sxg_name} pvl_scalar_${_sxg_name}\n")
+        endif()
+    endif()
+endforeach()
+set_source_files_properties(sxg_pvl_core_scalar.c PROPERTIES
+    INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
 
 set_source_files_properties(sxg_sg_core.c PROPERTIES LANGUAGE C)
 add_library(sxg_native_core STATIC ${SXG_CORE_SOURCES})
@@ -72,14 +92,32 @@ if(NOT MSVC)
             )
         endif()
     endforeach()
+    check_c_compiler_flag("-ffp-contract=off" SXG_C_FP_CONTRACT_OFF)
+    if(SXG_C_FP_CONTRACT_OFF)
+        target_compile_options(sxg_native_core PRIVATE
+            $<$<COMPILE_LANGUAGE:C>:-ffp-contract=off>
+            $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>
+        )
+    endif()
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        target_compile_options(sxg_native_core PRIVATE -march=x86-64)
+    endif()
 endif()
 if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
-    # Keep the PVL vector kernels on SSE2 while avoiding native MMX/x87
-    # register-state mixing via the custom m64 union in sxg_pvl_simd.h.
-    target_compile_options(sxg_native_core PRIVATE /arch:SSE2)
+    # Keep the PVL vector kernel on SSE2 while avoiding native MMX/x87
+    # register-state mixing via the custom m64 union in sxg_pvl_simd.h; the
+    # scalar fallback is compiled for baseline IA32.
+    set_source_files_properties(sxg_pvl_core.c PROPERTIES COMPILE_OPTIONS "/arch:SSE2")
+    set_source_files_properties(sxg_pvl_core_scalar.c PROPERTIES COMPILE_OPTIONS "/arch:IA32")
 endif()
 set_target_properties(sxg_native_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(sxg_native_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../extern/simde/simde/x86/sse2.h")
+    message(FATAL_ERROR "SIMDe submodule missing; run: git submodule update --init --recursive")
+endif()
+target_include_directories(sxg_native_core PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../extern/simde"
+)
 
 add_library(sxg_plugin_core STATIC sxg_plugin_core.cpp)
 set_target_properties(sxg_plugin_core PROPERTIES POSITION_INDEPENDENT_CODE ON)

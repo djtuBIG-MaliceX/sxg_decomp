@@ -2341,3 +2341,27 @@ prove native-engine parity. The repository README now states this explicitly.
   now also applies to native C++ for GCC.
 - Verified: Windows x64 Release tests 5/5, Windows x86 Release tests 5/5,
   Linux x86 Release build, Linux x64 Release tests 5/5.
+
+## 2026-12-27 runtime PVL fallback, SIMDe, and FP baseline
+
+- Added a runtime-selected PVL API: SSE2-capable x86/x64 uses the hardware
+  vector core; CPUs without SSE2 select a second core compiled with
+  `PVL_FORCE_SCALAR`. The scalar translation unit (`sxg_pvl_core_scalar.c`)
+  includes a build-generated symbol-prefix map (`sxg_pvl_scalar_prefix.h`)
+  so both cores coexist in `sxg_native_core`; on MSVC x86 the hardware core
+  keeps the non-MMX hybrid `pvl_m64` union and `/arch:SSE2`, while the scalar
+  core is baseline `/arch:IA32` and avoids native MMX on old CPUs.
+- Non-x86/scalar PVL SIMD ops now use the `extern/simde` submodule with
+  explicit FTZ and rounding-mode conversion matching the VxD MXCSR model
+  (round-down + FTZ during render). Floor/round conversion and shuffle helpers
+  are implemented portably so SIMDe builds without native SSE.
+- Linux x64 CI showed GCC 15 / Ubuntu runner output differing from local
+  GCC 12-14 despite identical code; the remaining difference was compiler
+  ISA/FP contraction (Ubuntu's newer default tuning). `sxg_native_core` now
+  compiles non-MSVC x86_64 with `-march=x86-64` and `-ffp-contract=off`
+  (probed in CMake) so the generated PVL kernel stays on its reference SSE2
+  path and rejects FMA contraction.
+- Verification: Windows x64 Release tests 5/5, Windows x86 Release tests 5/5,
+  Linux x64 Release PVL reference passes, Linux x64 forced-scalar PVL passes
+  both with native SIMDe and `SIMDE_NO_NATIVE`, and Linux x64 with
+  `-march=x86-64-v3 -mfma` passes with the baseline flags enforced.
