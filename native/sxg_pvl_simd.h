@@ -379,10 +379,16 @@ static inline __m128 pvl_mm_cmplt_ps(__m128 a, __m128 b) {
     return simde_mm_cmplt_ps(a, b);
 }
 static inline __m128 pvl_mm_cmpnle_ps(__m128 a, __m128 b) {
-    return simde_mm_cmpnle_ps(a, b);
+    // SSE CMPNLEPS is !(a <= b), so it is true for unordered (NaN) inputs.
+    // SIMDe implements simde_mm_cmpnle_ps as cmpgt, which returns false for
+    // NaN; derive it from the ordered compare instead.
+    const __m128 mask = simde_mm_castsi128_ps(simde_mm_set1_epi32(-1));
+    return simde_mm_xor_ps(simde_mm_cmple_ps(a, b), mask);
 }
 static inline __m128 pvl_mm_cmpnlt_ps(__m128 a, __m128 b) {
-    return simde_mm_cmpnlt_ps(a, b);
+    // SSE CMPNLTPS is !(a < b), also true for unordered (NaN) inputs.
+    const __m128 mask = simde_mm_castsi128_ps(simde_mm_set1_epi32(-1));
+    return simde_mm_xor_ps(simde_mm_cmplt_ps(a, b), mask);
 }
 static inline __m128 pvl_mm_min_ps(__m128 a, __m128 b) {
     return pvl_ftz_m128(simde_mm_min_ps(a, b));

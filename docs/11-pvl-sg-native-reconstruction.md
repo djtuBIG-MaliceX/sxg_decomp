@@ -448,6 +448,14 @@ the Win32 Release build compiles and renders cleanly.
   cut out). Now AArch64 `pvl_generated_b` sets FPCR round-down + FZ for the
   render and restores it afterwards, rounding-mode toggles use direct FPCR
   access, and `pvl_mm_shuffle_ps` delegates to SIMDe.
+- Scalar NaN comparison fix (2026-12-28): SIMDe implements
+  `simde_mm_cmpnle_ps`/`simde_mm_cmpnlt_ps` as `cmpgt`/`cmpge`, which return
+  false for unordered (NaN) lanes, whereas SSE `CMPNLEPS`/`CMPNLTPS` return
+  true. PVL's range/idle checks use those comparisons; on the non-x86 scalar
+  fallback a NaN lane was misclassified as idle and sustained notes were cut
+  (`ForYou.MID` channels 1–4 VL patches decayed after ~44 ms while the x86
+  SSE path matched the Windows reference). `native/sxg_pvl_simd.h` now derives
+  both masks by inverting the ordered `cmple`/`cmplt` result.
 - `native/sxg_sg_core.c` now sets its guest base from `sg_set_arena`, translates
   guest pointers through `sg_host_ptr` (including explicit pointer arguments
   and pointer-field conversions across the mechanical translation), and keeps
@@ -481,7 +489,11 @@ the Win32 Release build compiles and renders cleanly.
   wall (was 44.9 s) and 10 s AudioQueue playback in 10.4 s wall (was 12.4 s).
   Optimized PCM is bit-identical to pre-optimization output for `E_Kleine.MID`
   10 s, `BlkHole.mid` 45 s, and full `StarStrp.MID` (SHA-256
-  `0a828fbd...`).
+  `0a828fbd...`). With the scalar comparison fix, the full fixed ARM64
+  `ForYou.MID` render (274.927 s) has 0 differing samples from the supplied
+  `demos/ForYou_Windowns.wav` reference across its entire 265.404 s span
+  (30 s SHA-256 `4d3a02ed...`); the fixed x86_64 low-arena and forced-scalar
+  builds produce the same 30 s hash and all 48 PVL/VL demos pass.
 - Limit: initial macOS ARM64 execution was verified by the GitHub Actions job
   rather than locally; the same high-arena code path was exercised natively on
   Linux x64 with `SXG_FORCE_HIGH_ARENA` before the local macOS 26.6.2 sweep.

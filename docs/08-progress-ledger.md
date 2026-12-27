@@ -66,13 +66,22 @@ guest-base mode selected automatically on Apple arm64 (and by
   completes in 30.0 s wall (was 44.9 s); 10 s AudioQueue playback takes 10.4 s
   wall (was 12.4 s). PCM is bit-identical to pre-optimization for `E_Kleine`
   10 s, `BlkHole` 45 s, and full `StarStrp` (SHA-256 `0a828fbd...`).
+- Scalar NaN comparison fix: SIMDe maps `simde_mm_cmpnle_ps`/`cmpnlt_ps` to
+  `cmpgt`/`cmpge`, losing SSE's unordered (NaN) true result. PVL idle/range
+  checks then treated NaN lanes as silent and truncated sustained notes on
+  the non-x86 scalar fallback (`ForYou.MID` channels 1–4 VL patches decayed
+  after ~44 ms while the x86 SSE path matched Windows). `native/sxg_pvl_simd.h`
+  now derives both masks from inverted `cmple`/`cmplt`.
 - Verification on macOS 26.6.2 (Apple Silicon): all 32 `demos/pvl_songs` and
   16 `demos/vl_songs` full offline renders exit 0 at their expected
   `smf-info` duration + tail with no `PVL disabled`/failure messages
   (`Ricrcare.mid` 487.5 s audio also completes); all 4 `demos/sg_songs`
   renders exit 0; `ctest` passes 5/5. SG uses the same high-address arena
   mechanism as PVL, but its translation keeps pointer arguments typed and the
-  SG demos pass.
+  SG demos pass. Fixed ARM64 `ForYou.MID` full render matches the supplied
+  Windows reference sample-for-sample across its 265.404 s span; x86_64
+  low-arena and forced-scalar builds share the same 30 s hash; 48/48 PVL/VL
+  demos pass.
 - Verification on Linux x64:
   - `-DSXG_FORCE_HIGH_ARENA=1` and normal low-arena builds both pass
     `sxg_plugin_tests` (6 test cases, 7005 assertions), including PVL reference
