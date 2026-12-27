@@ -127,7 +127,10 @@ static inline uintptr_t pvl_fn_ptr(uint32_t token) {
 #define _mm_or_ps            pvl_mm_or_ps
 #define _mm_prefetch         pvl_mm_prefetch
 #define _mm_setzero_ps       pvl_mm_setzero_ps
-#define _mm_shuffle_ps       pvl_mm_shuffle_ps
+/* _mm_shuffle_ps is not remapped here: on native-SSE hosts SIMDe aliases
+ * simde_mm_shuffle_ps to _mm_shuffle_ps, so mapping that name back to
+ * pvl_mm_shuffle_ps creates a recursive macro expansion in the scalar build.
+ * Call pvl_mm_shuffle_ps directly instead. */
 #define _mm_stream_ps        pvl_mm_stream_ps
 #define _mm_sub_ps           pvl_mm_sub_ps
 
@@ -266,7 +269,7 @@ static inline __m128 pvl_xmm_movss(unsigned int v) { return pvl_cvtsi32_si128_ps
 static inline __m128 pvl_xmm_u32(uint32_t v) {
     __m128i q = _mm_cvtsi32_si128((int)v);
     __m128 f = _mm_castsi128_ps(q);
-    return _mm_shuffle_ps(f, f, 0);
+    return pvl_mm_shuffle_ps(f, f, 0);
 }
 #define MK_FP(seg,off) ((void*)0)
 #define __CFADD__(a,b) 0
@@ -23441,17 +23444,17 @@ int64_t sub_C01A6BA0(int16_t a1)
 }
 int sub_C01A6BD0()
 {
-  xmmword_C0095B30 = _mm_shuffle_ps(pvl_xmm_u32(0x2F800000u), pvl_xmm_u32(0x2F800000u), 0);
-  xmmword_C0095B20 = _mm_shuffle_ps(pvl_xmm_u32(0xAF800000u), pvl_xmm_u32(0xAF800000u), 0);
-  xmmword_C0095B10 = _mm_shuffle_ps(
+  xmmword_C0095B30 = pvl_mm_shuffle_ps(pvl_xmm_u32(0x2F800000u), pvl_xmm_u32(0x2F800000u), 0);
+  xmmword_C0095B20 = pvl_mm_shuffle_ps(pvl_xmm_u32(0xAF800000u), pvl_xmm_u32(0xAF800000u), 0);
+  xmmword_C0095B10 = pvl_mm_shuffle_ps(
                                  pvl_xmm_u32(dword_C01595A0),
                                  pvl_xmm_u32(dword_C01595A0),
                                  0);
-  xmmword_C0095B00 = _mm_shuffle_ps(
+  xmmword_C0095B00 = pvl_mm_shuffle_ps(
                                  pvl_xmm_u32(dword_C01595A4),
                                  pvl_xmm_u32(dword_C01595A4),
                                  0);
-  xmmword_C0095AF0 = _mm_shuffle_ps(
+  xmmword_C0095AF0 = pvl_mm_shuffle_ps(
                                  pvl_xmm_u32(dword_C01595A8),
                                  pvl_xmm_u32(dword_C01595A8),
                                  0);
@@ -23459,17 +23462,17 @@ int sub_C01A6BD0()
 }
 int sub_C01A6C70()
 {
-  xmmword_C0095AA0 = _mm_shuffle_ps(pvl_xmm_u32(0x40800000u), pvl_xmm_u32(0x40800000u), 0);
-  xmmword_C0095AB0 = _mm_shuffle_ps(pvl_xmm_u32(0x41800000u), pvl_xmm_u32(0x41800000u), 0);
-  xmmword_C0095AC0 = _mm_shuffle_ps(pvl_xmm_u32(0x3F000000u), pvl_xmm_u32(0x3F000000u), 0);
-  xmmword_C0095AD0 = _mm_shuffle_ps(pvl_xmm_u32(0x3C800000u), pvl_xmm_u32(0x3C800000u), 0);
-  xmmword_C0095AE0 = _mm_shuffle_ps(pvl_xmm_u32(0x38000000u), pvl_xmm_u32(0x38000000u), 0);
-  xmmword_C0095A90 = _mm_shuffle_ps(pvl_xmm_u32(0x40000000u), pvl_xmm_u32(0x40000000u), 0);
+  xmmword_C0095AA0 = pvl_mm_shuffle_ps(pvl_xmm_u32(0x40800000u), pvl_xmm_u32(0x40800000u), 0);
+  xmmword_C0095AB0 = pvl_mm_shuffle_ps(pvl_xmm_u32(0x41800000u), pvl_xmm_u32(0x41800000u), 0);
+  xmmword_C0095AC0 = pvl_mm_shuffle_ps(pvl_xmm_u32(0x3F000000u), pvl_xmm_u32(0x3F000000u), 0);
+  xmmword_C0095AD0 = pvl_mm_shuffle_ps(pvl_xmm_u32(0x3C800000u), pvl_xmm_u32(0x3C800000u), 0);
+  xmmword_C0095AE0 = pvl_mm_shuffle_ps(pvl_xmm_u32(0x38000000u), pvl_xmm_u32(0x38000000u), 0);
+  xmmword_C0095A90 = pvl_mm_shuffle_ps(pvl_xmm_u32(0x40000000u), pvl_xmm_u32(0x40000000u), 0);
   xmmword_C0095A80 = xmmword_C0095A90;
-  xmmword_C0095A70 = _mm_shuffle_ps(pvl_xmm_u32(0x3F800000u), pvl_xmm_u32(0x3F800000u), 0);
+  xmmword_C0095A70 = pvl_mm_shuffle_ps(pvl_xmm_u32(0x3F800000u), pvl_xmm_u32(0x3F800000u), 0);
   xmmword_C0095A60 = xmmword_C0095AC0;
-  xmmword_C0095A50 = _mm_shuffle_ps(pvl_xmm_u32(0x3F7FFE00u), pvl_xmm_u32(0x3F7FFE00u), 0);
-  xmmword_C0095A40 = _mm_shuffle_ps(pvl_xmm_u32(0xBF800000u), pvl_xmm_u32(0xBF800000u), 0);
+  xmmword_C0095A50 = pvl_mm_shuffle_ps(pvl_xmm_u32(0x3F7FFE00u), pvl_xmm_u32(0x3F7FFE00u), 0);
+  xmmword_C0095A40 = pvl_mm_shuffle_ps(pvl_xmm_u32(0xBF800000u), pvl_xmm_u32(0xBF800000u), 0);
   xmmword_C0095A30 = _mm_setzero_ps();
   return 1056964608;
 }
@@ -23937,8 +23940,8 @@ int sub_C01A769E(uintptr_t *a1, int a2, __m128 *a3, int a4)
       v16 = _mm_mul_ps(*a3, v12);
       v17 = _mm_mul_ps(a3[1], v12);
       v18 = (uint16_t *)(*a1 + 4 * v48);
-      v19 = _m_paddd(_mm_cvt_ps2pi(v16), _mm_cvt_ps2pi(_mm_shuffle_ps(v16, v16, 14)));
-      v20 = _m_paddd(_mm_cvt_ps2pi(v17), _mm_cvt_ps2pi(_mm_shuffle_ps(v17, v17, 14)));
+      v19 = _m_paddd(_mm_cvt_ps2pi(v16), _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v16, v16, 14)));
+      v20 = _m_paddd(_mm_cvt_ps2pi(v17), _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v17, v17, 14)));
       v21 = _m_paddd(v19, _m_psrlqi(v19, 0x20u));
       v22 = _m_paddd(v20, _m_psrlqi(v20, 0x20u));
       v23 = _m_paddsw(_mm_cvtsi32_si64(v18[1]), _m_packssdw(v22, v22));
@@ -23950,8 +23953,8 @@ int sub_C01A769E(uintptr_t *a1, int a2, __m128 *a3, int a4)
       v27 = (uint16_t *)(a1[2] + 4 * v48);
       v28 = _mm_cvtsi32_si64(*v27);
       v29 = _mm_cvtsi32_si64(v27[1]);
-      v30 = _m_paddd(_mm_cvt_ps2pi(v24), _mm_cvt_ps2pi(_mm_shuffle_ps(v24, v24, 14)));
-      v31 = _m_paddd(_mm_cvt_ps2pi(v25), _mm_cvt_ps2pi(_mm_shuffle_ps(v25, v25, 14)));
+      v30 = _m_paddd(_mm_cvt_ps2pi(v24), _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v24, v24, 14)));
+      v31 = _m_paddd(_mm_cvt_ps2pi(v25), _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v25, v25, 14)));
       v32 = _m_paddd(v30, _m_psrlqi(v30, 0x20u));
       v33 = _m_paddd(v31, _m_psrlqi(v31, 0x20u));
       v34 = _m_packssdw(v32, v32);
@@ -23963,7 +23966,7 @@ int sub_C01A769E(uintptr_t *a1, int a2, __m128 *a3, int a4)
       v27[1] = _mm_cvtsi64_si32(_m_paddsw(v29, v35));
       v37 = _mm_mul_ps(v15, v12);
       i = (int *)(a1[3] + 4 * v48);
-      v38 = _m_paddd(_mm_cvt_ps2pi(v37), _mm_cvt_ps2pi(_mm_shuffle_ps(v37, v37, 14)));
+      v38 = _m_paddd(_mm_cvt_ps2pi(v37), _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v37, v37, 14)));
       v39 = _m_paddd(v38, _m_psrlqi(v38, 0x20u));
       v40 = _m_packssdw(v39, v39);
       v41 = _mm_cvtsi64_si32(_m_paddsw(_mm_cvtsi32_si64(*((uint16_t *)i + 1)), v40));
@@ -24196,8 +24199,8 @@ int sub_C01A7D3A(uintptr_t *a1, int a2, __m128 *a3, int a4)
       v15 = _mm_mul_ps(*a3, v11);
       v16 = _mm_mul_ps(a3[1], v11);
       v17 = (uint16_t *)(*a1 + 4 * v47);
-      v18 = _m_paddd(_mm_cvt_ps2pi(v15), _mm_cvt_ps2pi(_mm_shuffle_ps(v15, v15, 14)));
-      v19 = _m_paddd(_mm_cvt_ps2pi(v16), _mm_cvt_ps2pi(_mm_shuffle_ps(v16, v16, 14)));
+      v18 = _m_paddd(_mm_cvt_ps2pi(v15), _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v15, v15, 14)));
+      v19 = _m_paddd(_mm_cvt_ps2pi(v16), _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v16, v16, 14)));
       v20 = _m_paddd(v18, _m_psrlqi(v18, 0x20u));
       v21 = _m_paddd(v19, _m_psrlqi(v19, 0x20u));
       v22 = _m_paddsw(_mm_cvtsi32_si64(v17[1]), _m_packssdw(v21, v21));
@@ -24209,8 +24212,8 @@ int sub_C01A7D3A(uintptr_t *a1, int a2, __m128 *a3, int a4)
       v26 = (uint16_t *)(a1[2] + 4 * v47);
       v27 = _mm_cvtsi32_si64(*v26);
       v28 = _mm_cvtsi32_si64(v26[1]);
-      v29 = _m_paddd(_mm_cvt_ps2pi(v23), _mm_cvt_ps2pi(_mm_shuffle_ps(v23, v23, 14)));
-      v30 = _m_paddd(_mm_cvt_ps2pi(v24), _mm_cvt_ps2pi(_mm_shuffle_ps(v24, v24, 14)));
+      v29 = _m_paddd(_mm_cvt_ps2pi(v23), _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v23, v23, 14)));
+      v30 = _m_paddd(_mm_cvt_ps2pi(v24), _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v24, v24, 14)));
       v31 = _m_paddd(v29, _m_psrlqi(v29, 0x20u));
       v32 = _m_paddd(v30, _m_psrlqi(v30, 0x20u));
       v33 = _m_packssdw(v31, v31);
@@ -24222,7 +24225,7 @@ int sub_C01A7D3A(uintptr_t *a1, int a2, __m128 *a3, int a4)
       v26[1] = _mm_cvtsi64_si32(_m_paddsw(v28, v34));
       v36 = _mm_mul_ps(v14, v11);
       i = (int *)(a1[3] + 4 * v47);
-      v37 = _m_paddd(_mm_cvt_ps2pi(v36), _mm_cvt_ps2pi(_mm_shuffle_ps(v36, v36, 14)));
+      v37 = _m_paddd(_mm_cvt_ps2pi(v36), _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v36, v36, 14)));
       v38 = _m_paddd(v37, _m_psrlqi(v37, 0x20u));
       v39 = _m_packssdw(v38, v38);
       v40 = _mm_cvtsi64_si32(_m_paddsw(_mm_cvtsi32_si64(*((uint16_t *)i + 1)), v39));
@@ -24420,8 +24423,8 @@ int sub_C01A8260()
     pvl_writeeflags(v0);
     for ( j = 0; j < 2; ++j )
     {
-      xmmword_C0000060 = _mm_shuffle_ps(pvl_xmm_u32(0x38000000u), pvl_xmm_u32(0x38000000u), 0);
-      xmmword_C0000050 = _mm_shuffle_ps(pvl_xmm_u32(0xB8000000u), pvl_xmm_u32(0xB8000000u), 0);
+      xmmword_C0000060 = pvl_mm_shuffle_ps(pvl_xmm_u32(0x38000000u), pvl_xmm_u32(0x38000000u), 0);
+      xmmword_C0000050 = pvl_mm_shuffle_ps(pvl_xmm_u32(0xB8000000u), pvl_xmm_u32(0xB8000000u), 0);
       PVL_SET_CTX(&dword_C0000070[76472 * j]);
       memset(&dword_C0000070[76472 * j], 0, 0x4AAE0u);
       *(uint64_t *)(dword_C016CF18 + 305728) = sub_C01A6BA0(1);
@@ -25109,7 +25112,7 @@ __m128 *sub_C01AA874(__m128 *a1)
   v5 = _mm_cvt_ps2pi(v4);
   v6 = pvl_cvt_pi32ps(v5);
   v7 = dword_C016CF18 + 141264;
-  v8 = _mm_cvt_ps2pi(_mm_shuffle_ps(v4, v4, 14));
+  v8 = _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v4, v4, 14));
   v9 = _m_pand(
          _m_psllwi(_m_paddw(_m_packssdw(v5, v8), pvl_m64_from_u64(qword_C016CF24)), 4u),
          *(__m64 *)&((uint32_t*)&dword_C016CF30)[4]);
@@ -25117,17 +25120,17 @@ __m128 *sub_C01AA874(__m128 *a1)
   v11 = _m_psrlqi(v9, 0x20u);
   v12 = v10;
   v13 = v10 & 0x7FF0;
-  v14 = _mm_sub_ps(v4, _mm_shuffle_ps(v6, pvl_cvt_pi32ps(v8), 68));
+  v14 = _mm_sub_ps(v4, pvl_mm_shuffle_ps(v6, pvl_cvt_pi32ps(v8), 68));
   v12 >>= 16;
   v15 = pvl_cvtsi32_si128_ps((int)*(unsigned int *)(dword_C016CF18 + 141264 + v13 + 16));
-  v16 = _mm_shuffle_ps(
+  v16 = pvl_mm_shuffle_ps(
           pvl_xmm_u32(*(unsigned int *)(dword_C016CF18 + 141264 + v13)),
           *(__m128 *)(dword_C016CF18 + 141264 + v12),
           16);
   v17 = _mm_cvtsi64_si32(v11) & 0x7FF0;
-  v18 = _mm_shuffle_ps(v15, *(__m128 *)(dword_C016CF18 + 141264 + v12 + 16), 16);
+  v18 = pvl_mm_shuffle_ps(v15, *(__m128 *)(dword_C016CF18 + 141264 + v12 + 16), 16);
   v19 = (unsigned int)_mm_cvtsi64_si32(v11) >> 16;
-  v20 = _mm_shuffle_ps(v16, _mm_shuffle_ps(pvl_xmm_u32(*(unsigned int *)(v7 + v17 + 8)), *(__m128 *)(v7 + v19), 48), 136);
+  v20 = pvl_mm_shuffle_ps(v16, pvl_mm_shuffle_ps(pvl_xmm_u32(*(unsigned int *)(v7 + v17 + 8)), *(__m128 *)(v7 + v19), 48), 136);
   v21 = v3;
   v22 = _mm_mul_ps(v1[10878], v1[256]);
   v23 = _mm_sub_ps(
@@ -25135,9 +25138,9 @@ __m128 *sub_C01AA874(__m128 *a1)
             _mm_mul_ps(
               v14,
               _mm_sub_ps(
-                _mm_shuffle_ps(
+                pvl_mm_shuffle_ps(
                   v18,
-                  _mm_shuffle_ps(pvl_xmm_u32(*(unsigned int *)(v7 + v17 + 24)), *(__m128 *)(v7 + v19 + 16), 48),
+                  pvl_mm_shuffle_ps(pvl_xmm_u32(*(unsigned int *)(v7 + v17 + 24)), *(__m128 *)(v7 + v19 + 16), 48),
                   136),
                 v20)),
             v20),
@@ -25275,7 +25278,7 @@ int sub_C01AAC30()
   xmmword_C0095650 = _mm_setzero_ps();
   xmmword_C0095660 = _mm_setzero_ps();
   *(float *)&v4 = v2 * flt_C016CF70;
-  xmmword_C0095680 = _mm_shuffle_ps(pvl_xmm_u32((uint32_t)(v4)), pvl_xmm_u32((uint32_t)(v4)), 0);
+  xmmword_C0095680 = pvl_mm_shuffle_ps(pvl_xmm_u32((uint32_t)(v4)), pvl_xmm_u32((uint32_t)(v4)), 0);
   xmmword_C0095670 = _mm_setzero_ps();
   return result;
 }
@@ -25738,7 +25741,7 @@ int sub_C01AB81C(int a1)
   unsigned int v2; 
 
   *(float *)&v2 = (double)(1058400 / a1) * flt_C016CF70;
-  xmmword_C0095680 = _mm_shuffle_ps(pvl_xmm_u32((uint32_t)(v2)), pvl_xmm_u32((uint32_t)(v2)), 0);
+  xmmword_C0095680 = pvl_mm_shuffle_ps(pvl_xmm_u32((uint32_t)(v2)), pvl_xmm_u32((uint32_t)(v2)), 0);
   return a1;
 }
 int sub_C01AB868()
@@ -26043,8 +26046,8 @@ int sub_C01AC7D4()
   for ( result = -144; result != 0; result += 16 )
   {
     v1 = dword_C016CF18;
-    *(__m128 *)(result + dword_C016CF18 + 9232) = _mm_shuffle_ps(pvl_xmm_u32(0x3F7FFE00u), pvl_xmm_u32(0x3F7FFE00u), 0);
-    *(__m128 *)(result + v1 + 9648) = _mm_shuffle_ps(pvl_xmm_u32(0x3F7FFE00u), pvl_xmm_u32(0x3F7FFE00u), 0);
+    *(__m128 *)(result + dword_C016CF18 + 9232) = pvl_mm_shuffle_ps(pvl_xmm_u32(0x3F7FFE00u), pvl_xmm_u32(0x3F7FFE00u), 0);
+    *(__m128 *)(result + v1 + 9648) = pvl_mm_shuffle_ps(pvl_xmm_u32(0x3F7FFE00u), pvl_xmm_u32(0x3F7FFE00u), 0);
   }
   return result;
 }
@@ -26087,7 +26090,7 @@ int sub_C01AC8D0(int a1, int a2)
   sub_C01AC760((int)(((uintptr_t)pvl_ctx_field_host(dword_C016CF18, 8804) -
                       (dword_C016CF18 + 7476)) >> 3));
   for ( i = -144; i != 0; i += 16 )
-    *(__m128 *)(i + dword_C016CF18 + 9648) = _mm_shuffle_ps(pvl_xmm_u32(0x3F7FFE00u), pvl_xmm_u32(0x3F7FFE00u), 0);
+    *(__m128 *)(i + dword_C016CF18 + 9648) = pvl_mm_shuffle_ps(pvl_xmm_u32(0x3F7FFE00u), pvl_xmm_u32(0x3F7FFE00u), 0);
   *(uint8_t *)(a2 + dword_C016CF18 + 5968) = a1;
   return 0;
 }
@@ -26215,7 +26218,7 @@ int sub_C01ACC52()
   int result; 
 
   for ( result = -144; result != 0; result += 16 )
-    *(__m128 *)(result + dword_C016CF18 + 9648) = _mm_shuffle_ps(pvl_xmm_u32(0x3F7FFE00u), pvl_xmm_u32(0x3F7FFE00u), 0);
+    *(__m128 *)(result + dword_C016CF18 + 9648) = pvl_mm_shuffle_ps(pvl_xmm_u32(0x3F7FFE00u), pvl_xmm_u32(0x3F7FFE00u), 0);
   return result;
 }
 __m128 *sub_C01ACC90()
@@ -26307,10 +26310,10 @@ __m128 *sub_C01ACC90()
   *(float *)&v12 = v4 * flt_C016CFD0;
   v9 = pvl_xmm_u32(v12);
   *(float *)&v13 = v5 * flt_C016CFD0;
-  xmmword_C0095820 = _mm_shuffle_ps(pvl_xmm_u32((uint32_t)(v13)), pvl_xmm_u32((uint32_t)(v13)), 0);
-  xmmword_C0095810 = _mm_shuffle_ps(pvl_xmm_u32(0x3F7FFE00u), pvl_xmm_u32(0x3F7FFE00u), 0);
-  xmmword_C0095800 = _mm_shuffle_ps(v9, v9, 0);
-  xmmword_C00957F0 = _mm_shuffle_ps(v8, v8, 0);
+  xmmword_C0095820 = pvl_mm_shuffle_ps(pvl_xmm_u32((uint32_t)(v13)), pvl_xmm_u32((uint32_t)(v13)), 0);
+  xmmword_C0095810 = pvl_mm_shuffle_ps(pvl_xmm_u32(0x3F7FFE00u), pvl_xmm_u32(0x3F7FFE00u), 0);
+  xmmword_C0095800 = pvl_mm_shuffle_ps(v9, v9, 0);
+  xmmword_C00957F0 = pvl_mm_shuffle_ps(v8, v8, 0);
   *(__m128 *)(dword_C016CF18 + 4640) = xmmword_C0095A60;
   result[293] = v6;
   v10 = xmmword_C0095A50;
@@ -28409,7 +28412,7 @@ unsigned int pvl_generated_a(void)
   v8 = _mm_cvt_ps2pi(v7);
   v9 = pvl_cvt_pi32ps(v8);
   v10 = ((uint32_t *)(uintptr_t)dword_C016CF18) + 2420;
-  v11 = _mm_cvt_ps2pi(_mm_shuffle_ps(v7, v7, 14));
+  v11 = _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v7, v7, 14));
   v12 = _m_pand(
           _m_psllwi(_m_paddw(_m_paddw(_m_packssdw(v8, v11), pvl_m64_from_u64(qword_C016CF24)), pvl_m64_from_u64(qword_13BD048)), 4u),
           pvl_m64_from_u64(qword_13BD040));
@@ -28417,28 +28420,28 @@ unsigned int pvl_generated_a(void)
   v14 = _m_psrlqi(v12, 0x20u);
   v15 = v13;
   v16 = v13 & 0x7FF0;
-  v17 = _mm_sub_ps(v7, _mm_shuffle_ps(v9, pvl_cvt_pi32ps(v11), 68));
+  v17 = _mm_sub_ps(v7, pvl_mm_shuffle_ps(v9, pvl_cvt_pi32ps(v11), 68));
   v15 >>= 16;
   v18 = pvl_cvtsi32_si128_ps((int)*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v16 + 9696));
-  v19 = _mm_shuffle_ps(
+  v19 = pvl_mm_shuffle_ps(
           pvl_xmm_movss(*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v16 + 9680)),
           *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v15 + 9680),
           16);
   v20 = _mm_cvtsi64_si32(v14) & 0x7FF0;
-  v21 = _mm_shuffle_ps(v18, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v15 + 9696), 16);
+  v21 = pvl_mm_shuffle_ps(v18, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v15 + 9696), 16);
   v22 = (unsigned int)_mm_cvtsi64_si32(v14) >> 16;
-  v23 = _mm_shuffle_ps(
+  v23 = pvl_mm_shuffle_ps(
           v19,
-          _mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v10 + v20 + 8)), *(__m128 *)((char *)v10 + v22), 48),
+          pvl_mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v10 + v20 + 8)), *(__m128 *)((char *)v10 + v22), 48),
           136);
   v24 = _mm_mul_ps(
           _mm_add_ps(
             _mm_mul_ps(
               v17,
               _mm_sub_ps(
-                _mm_shuffle_ps(
+                pvl_mm_shuffle_ps(
                   v21,
-                  _mm_shuffle_ps(
+                  pvl_mm_shuffle_ps(
                     pvl_xmm_movss(*(unsigned int *)((char *)v10 + v20 + 24)),
                     *(__m128 *)((char *)v10 + v22 + 16),
                     48),
@@ -28450,7 +28453,7 @@ unsigned int pvl_generated_a(void)
   v26 = _mm_cvt_ps2pi(v25);
   v27 = pvl_cvt_pi32ps(v26);
   v28 = ((uint32_t *)(uintptr_t)dword_C016CF18) + 2420;
-  v29 = _mm_cvt_ps2pi(_mm_shuffle_ps(v25, v25, 14));
+  v29 = _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v25, v25, 14));
   v30 = _m_pand(
           _m_psllwi(_m_paddw(_m_paddw(_m_packssdw(v26, v29), pvl_m64_from_u64(qword_C016CF24)), pvl_m64_from_u64(qword_13BD048)), 4u),
           pvl_m64_from_u64(qword_13BD040));
@@ -28458,19 +28461,19 @@ unsigned int pvl_generated_a(void)
   v32 = _m_psrlqi(v30, 0x20u);
   v33 = v31;
   v34 = v31 & 0x7FF0;
-  v35 = _mm_sub_ps(v25, _mm_shuffle_ps(v27, pvl_cvt_pi32ps(v29), 68));
+  v35 = _mm_sub_ps(v25, pvl_mm_shuffle_ps(v27, pvl_cvt_pi32ps(v29), 68));
   v33 >>= 16;
   v36 = pvl_cvtsi32_si128_ps((int)*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v34 + 9696));
-  v37 = _mm_shuffle_ps(
+  v37 = pvl_mm_shuffle_ps(
           pvl_xmm_movss(*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v34 + 9680)),
           *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v33 + 9680),
           16);
   v38 = _mm_cvtsi64_si32(v32) & 0x7FF0;
-  v39 = _mm_shuffle_ps(v36, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v33 + 9696), 16);
+  v39 = pvl_mm_shuffle_ps(v36, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v33 + 9696), 16);
   v40 = (unsigned int)_mm_cvtsi64_si32(v32) >> 16;
-  v41 = _mm_shuffle_ps(
+  v41 = pvl_mm_shuffle_ps(
           v37,
-          _mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v28 + v38 + 8)), *(__m128 *)((char *)v28 + v40), 48),
+          pvl_mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v28 + v38 + 8)), *(__m128 *)((char *)v28 + v40), 48),
           136);
   xmmword_C0095860 = _mm_add_ps(
                                 _mm_mul_ps(
@@ -28478,9 +28481,9 @@ unsigned int pvl_generated_a(void)
                                     _mm_mul_ps(
                                       v35,
                                       _mm_sub_ps(
-                                        _mm_shuffle_ps(
+                                        pvl_mm_shuffle_ps(
                                           v39,
-                                          _mm_shuffle_ps(
+                                          pvl_mm_shuffle_ps(
                                             pvl_xmm_movss(*(unsigned int *)((char *)v28 + v38 + 24)),
                                             *(__m128 *)((char *)v28 + v40 + 16),
                                             48),
@@ -28494,7 +28497,7 @@ unsigned int pvl_generated_a(void)
   v43 = _mm_cvt_ps2pi(v42);
   v44 = pvl_cvt_pi32ps(v43);
   v45 = ((uint32_t *)(uintptr_t)dword_C016CF18) + 18812;
-  v46 = _mm_cvt_ps2pi(_mm_shuffle_ps(v42, v42, 14));
+  v46 = _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v42, v42, 14));
   v47 = _m_pand(
           _m_psllwi(_m_paddw(_m_paddw(_m_packssdw(v43, v46), pvl_m64_from_u64(qword_C016CF24)), pvl_m64_from_u64(qword_13BD038)), 4u),
           pvl_m64_from_u64(qword_13BD040));
@@ -28502,28 +28505,28 @@ unsigned int pvl_generated_a(void)
   v49 = _m_psrlqi(v47, 0x20u);
   v50 = v48;
   v51 = v48 & 0x7FF0;
-  v52 = _mm_sub_ps(v42, _mm_shuffle_ps(v44, pvl_cvt_pi32ps(v46), 68));
+  v52 = _mm_sub_ps(v42, pvl_mm_shuffle_ps(v44, pvl_cvt_pi32ps(v46), 68));
   v50 >>= 16;
   v53 = pvl_cvtsi32_si128_ps((int)*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v51 + 75264));
-  v54 = _mm_shuffle_ps(
+  v54 = pvl_mm_shuffle_ps(
           pvl_xmm_movss(*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v51 + 75248)),
           *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v50 + 75248),
           16);
   v55 = _mm_cvtsi64_si32(v49) & 0x7FF0;
-  v56 = _mm_shuffle_ps(v53, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v50 + 75264), 16);
+  v56 = pvl_mm_shuffle_ps(v53, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v50 + 75264), 16);
   v57 = (unsigned int)_mm_cvtsi64_si32(v49) >> 16;
-  v58 = _mm_shuffle_ps(
+  v58 = pvl_mm_shuffle_ps(
           v54,
-          _mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v45 + v55 + 8)), *(__m128 *)((char *)v45 + v57), 48),
+          pvl_mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v45 + v55 + 8)), *(__m128 *)((char *)v45 + v57), 48),
           136);
   v59 = _mm_mul_ps(
           _mm_add_ps(
             _mm_mul_ps(
               v52,
               _mm_sub_ps(
-                _mm_shuffle_ps(
+                pvl_mm_shuffle_ps(
                   v56,
-                  _mm_shuffle_ps(
+                  pvl_mm_shuffle_ps(
                     pvl_xmm_movss(*(unsigned int *)((char *)v45 + v55 + 24)),
                     *(__m128 *)((char *)v45 + v57 + 16),
                     48),
@@ -28535,7 +28538,7 @@ unsigned int pvl_generated_a(void)
   v61 = _mm_cvt_ps2pi(v60);
   v62 = pvl_cvt_pi32ps(v61);
   v63 = ((uint32_t *)(uintptr_t)dword_C016CF18) + 18812;
-  v64 = _mm_cvt_ps2pi(_mm_shuffle_ps(v60, v60, 14));
+  v64 = _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v60, v60, 14));
   v65 = _m_pand(
           _m_psllwi(_m_paddw(_m_paddw(_m_packssdw(v61, v64), pvl_m64_from_u64(qword_C016CF24)), pvl_m64_from_u64(qword_13BD038)), 4u),
           pvl_m64_from_u64(qword_13BD040));
@@ -28543,19 +28546,19 @@ unsigned int pvl_generated_a(void)
   v67 = _m_psrlqi(v65, 0x20u);
   v68 = v66;
   v69 = v66 & 0x7FF0;
-  v70 = _mm_sub_ps(v60, _mm_shuffle_ps(v62, pvl_cvt_pi32ps(v64), 68));
+  v70 = _mm_sub_ps(v60, pvl_mm_shuffle_ps(v62, pvl_cvt_pi32ps(v64), 68));
   v68 >>= 16;
   v71 = pvl_cvtsi32_si128_ps((int)*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v69 + 75264));
-  v72 = _mm_shuffle_ps(
+  v72 = pvl_mm_shuffle_ps(
           pvl_xmm_movss(*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v69 + 75248)),
           *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v68 + 75248),
           16);
   v73 = _mm_cvtsi64_si32(v67) & 0x7FF0;
-  v74 = _mm_shuffle_ps(v71, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v68 + 75264), 16);
+  v74 = pvl_mm_shuffle_ps(v71, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v68 + 75264), 16);
   v75 = (unsigned int)_mm_cvtsi64_si32(v67) >> 16;
-  v76 = _mm_shuffle_ps(
+  v76 = pvl_mm_shuffle_ps(
           v72,
-          _mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v63 + v73 + 8)), *(__m128 *)((char *)v63 + v75), 48),
+          pvl_mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v63 + v73 + 8)), *(__m128 *)((char *)v63 + v75), 48),
           136);
   xmmword_C0095870 = _mm_add_ps(
                                 _mm_mul_ps(
@@ -28563,9 +28566,9 @@ unsigned int pvl_generated_a(void)
                                     _mm_mul_ps(
                                       v70,
                                       _mm_sub_ps(
-                                        _mm_shuffle_ps(
+                                        pvl_mm_shuffle_ps(
                                           v74,
-                                          _mm_shuffle_ps(
+                                          pvl_mm_shuffle_ps(
                                             pvl_xmm_movss(*(unsigned int *)((char *)v63 + v73 + 24)),
                                             *(__m128 *)((char *)v63 + v75 + 16),
                                             48),
@@ -28579,7 +28582,7 @@ unsigned int pvl_generated_a(void)
   v78 = _mm_cvt_ps2pi(v77);
   v79 = pvl_cvt_pi32ps(v78);
   v80 = ((uint32_t *)(uintptr_t)dword_C016CF18) + 10616;
-  v81 = _mm_cvt_ps2pi(_mm_shuffle_ps(v77, v77, 14));
+  v81 = _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v77, v77, 14));
   v82 = _m_pand(
           _m_psllwi(_m_paddw(_m_paddw(_m_packssdw(v78, v81), pvl_m64_from_u64(qword_C016CF24)), pvl_m64_from_u64(qword_13BD030)), 4u),
           pvl_m64_from_u64(qword_13BD040));
@@ -28587,28 +28590,28 @@ unsigned int pvl_generated_a(void)
   v84 = _m_psrlqi(v82, 0x20u);
   v85 = v83;
   v86 = v83 & 0x7FF0;
-  v87 = _mm_sub_ps(v77, _mm_shuffle_ps(v79, pvl_cvt_pi32ps(v81), 68));
+  v87 = _mm_sub_ps(v77, pvl_mm_shuffle_ps(v79, pvl_cvt_pi32ps(v81), 68));
   v85 >>= 16;
   v88 = pvl_cvtsi32_si128_ps((int)*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v86 + 42480));
-  v89 = _mm_shuffle_ps(
+  v89 = pvl_mm_shuffle_ps(
           pvl_xmm_movss(*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v86 + 42464)),
           *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v85 + 42464),
           16);
   v90 = _mm_cvtsi64_si32(v84) & 0x7FF0;
-  v91 = _mm_shuffle_ps(v88, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v85 + 42480), 16);
+  v91 = pvl_mm_shuffle_ps(v88, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v85 + 42480), 16);
   v92 = (unsigned int)_mm_cvtsi64_si32(v84) >> 16;
-  v93 = _mm_shuffle_ps(
+  v93 = pvl_mm_shuffle_ps(
           v89,
-          _mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v80 + v90 + 8)), *(__m128 *)((char *)v80 + v92), 48),
+          pvl_mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v80 + v90 + 8)), *(__m128 *)((char *)v80 + v92), 48),
           136);
   v94 = _mm_mul_ps(
           _mm_add_ps(
             _mm_mul_ps(
               v87,
               _mm_sub_ps(
-                _mm_shuffle_ps(
+                pvl_mm_shuffle_ps(
                   v91,
-                  _mm_shuffle_ps(
+                  pvl_mm_shuffle_ps(
                     pvl_xmm_movss(*(unsigned int *)((char *)v80 + v90 + 24)),
                     *(__m128 *)((char *)v80 + v92 + 16),
                     48),
@@ -28620,7 +28623,7 @@ unsigned int pvl_generated_a(void)
   v96 = _mm_cvt_ps2pi(v95);
   v97 = pvl_cvt_pi32ps(v96);
   v98 = ((uint32_t *)(uintptr_t)dword_C016CF18) + 10616;
-  v99 = _mm_cvt_ps2pi(_mm_shuffle_ps(v95, v95, 14));
+  v99 = _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v95, v95, 14));
   v100 = _m_pand(
            _m_psllwi(_m_paddw(_m_paddw(_m_packssdw(v96, v99), pvl_m64_from_u64(qword_C016CF24)), pvl_m64_from_u64(qword_13BD030)), 4u),
            pvl_m64_from_u64(qword_13BD040));
@@ -28628,19 +28631,19 @@ unsigned int pvl_generated_a(void)
   v102 = _m_psrlqi(v100, 0x20u);
   v103 = v101;
   v104 = v101 & 0x7FF0;
-  v105 = _mm_sub_ps(v95, _mm_shuffle_ps(v97, pvl_cvt_pi32ps(v99), 68));
+  v105 = _mm_sub_ps(v95, pvl_mm_shuffle_ps(v97, pvl_cvt_pi32ps(v99), 68));
   v103 >>= 16;
   v106 = pvl_cvtsi32_si128_ps((int)*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v104 + 42480));
-  v107 = _mm_shuffle_ps(
+  v107 = pvl_mm_shuffle_ps(
            pvl_xmm_movss(*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v104 + 42464)),
            *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v103 + 42464),
            16);
   v108 = _mm_cvtsi64_si32(v102) & 0x7FF0;
-  v109 = _mm_shuffle_ps(v106, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v103 + 42480), 16);
+  v109 = pvl_mm_shuffle_ps(v106, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v103 + 42480), 16);
   v110 = (unsigned int)_mm_cvtsi64_si32(v102) >> 16;
-  v111 = _mm_shuffle_ps(
+  v111 = pvl_mm_shuffle_ps(
            v107,
-           _mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v98 + v108 + 8)), *(__m128 *)((char *)v98 + v110), 48),
+           pvl_mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v98 + v108 + 8)), *(__m128 *)((char *)v98 + v110), 48),
            136);
   xmmword_C00957C0 = _mm_add_ps(
                                 _mm_mul_ps(
@@ -28648,9 +28651,9 @@ unsigned int pvl_generated_a(void)
                                     _mm_mul_ps(
                                       v105,
                                       _mm_sub_ps(
-                                        _mm_shuffle_ps(
+                                        pvl_mm_shuffle_ps(
                                           v109,
-                                          _mm_shuffle_ps(
+                                          pvl_mm_shuffle_ps(
                                             pvl_xmm_movss(*(unsigned int *)((char *)v98 + v108 + 24)),
                                             *(__m128 *)((char *)v98 + v110 + 16),
                                             48),
@@ -28664,7 +28667,7 @@ unsigned int pvl_generated_a(void)
   v113 = _mm_cvt_ps2pi(v112);
   v114 = pvl_cvt_pi32ps(v113);
   v115 = ((uint32_t *)(uintptr_t)dword_C016CF18) + 10616;
-  v116 = _mm_cvt_ps2pi(_mm_shuffle_ps(v112, v112, 14));
+  v116 = _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v112, v112, 14));
   v117 = _m_pand(
            _m_psllwi(_m_paddw(_m_paddw(_m_packssdw(v113, v116), pvl_m64_from_u64(qword_C016CF24)), pvl_m64_from_u64(qword_13BD030)), 4u),
            pvl_m64_from_u64(qword_13BD040));
@@ -28672,28 +28675,28 @@ unsigned int pvl_generated_a(void)
   v119 = _m_psrlqi(v117, 0x20u);
   v120 = v118;
   v121 = v118 & 0x7FF0;
-  v122 = _mm_sub_ps(v112, _mm_shuffle_ps(v114, pvl_cvt_pi32ps(v116), 68));
+  v122 = _mm_sub_ps(v112, pvl_mm_shuffle_ps(v114, pvl_cvt_pi32ps(v116), 68));
   v120 >>= 16;
   v123 = pvl_cvtsi32_si128_ps((int)*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v121 + 42480));
-  v124 = _mm_shuffle_ps(
+  v124 = pvl_mm_shuffle_ps(
            pvl_xmm_movss(*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v121 + 42464)),
            *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v120 + 42464),
            16);
   v125 = _mm_cvtsi64_si32(v119) & 0x7FF0;
-  v126 = _mm_shuffle_ps(v123, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v120 + 42480), 16);
+  v126 = pvl_mm_shuffle_ps(v123, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v120 + 42480), 16);
   v127 = (unsigned int)_mm_cvtsi64_si32(v119) >> 16;
-  v128 = _mm_shuffle_ps(
+  v128 = pvl_mm_shuffle_ps(
            v124,
-           _mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v115 + v125 + 8)), *(__m128 *)((char *)v115 + v127), 48),
+           pvl_mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v115 + v125 + 8)), *(__m128 *)((char *)v115 + v127), 48),
            136);
   v129 = _mm_mul_ps(
            _mm_add_ps(
              _mm_mul_ps(
                v122,
                _mm_sub_ps(
-                 _mm_shuffle_ps(
+                 pvl_mm_shuffle_ps(
                    v126,
-                   _mm_shuffle_ps(
+                   pvl_mm_shuffle_ps(
                      pvl_xmm_movss(*(unsigned int *)((char *)v115 + v125 + 24)),
                      *(__m128 *)((char *)v115 + v127 + 16),
                      48),
@@ -28705,7 +28708,7 @@ unsigned int pvl_generated_a(void)
   v131 = _mm_cvt_ps2pi(v130);
   v132 = pvl_cvt_pi32ps(v131);
   v133 = ((uint32_t *)(uintptr_t)dword_C016CF18) + 10616;
-  v134 = _mm_cvt_ps2pi(_mm_shuffle_ps(v130, v130, 14));
+  v134 = _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v130, v130, 14));
   v135 = _m_pand(
            _m_psllwi(_m_paddw(_m_paddw(_m_packssdw(v131, v134), pvl_m64_from_u64(qword_C016CF24)), pvl_m64_from_u64(qword_13BD030)), 4u),
            pvl_m64_from_u64(qword_13BD040));
@@ -28713,19 +28716,19 @@ unsigned int pvl_generated_a(void)
   v137 = _m_psrlqi(v135, 0x20u);
   v138 = v136;
   v139 = v136 & 0x7FF0;
-  v140 = _mm_sub_ps(v130, _mm_shuffle_ps(v132, pvl_cvt_pi32ps(v134), 68));
+  v140 = _mm_sub_ps(v130, pvl_mm_shuffle_ps(v132, pvl_cvt_pi32ps(v134), 68));
   v138 >>= 16;
   v141 = pvl_cvtsi32_si128_ps((int)*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v139 + 42480));
-  v142 = _mm_shuffle_ps(
+  v142 = pvl_mm_shuffle_ps(
            pvl_xmm_movss(*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v139 + 42464)),
            *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v138 + 42464),
            16);
   v143 = _mm_cvtsi64_si32(v137) & 0x7FF0;
-  v144 = _mm_shuffle_ps(v141, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v138 + 42480), 16);
+  v144 = pvl_mm_shuffle_ps(v141, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v138 + 42480), 16);
   v145 = (unsigned int)_mm_cvtsi64_si32(v137) >> 16;
-  v146 = _mm_shuffle_ps(
+  v146 = pvl_mm_shuffle_ps(
            v142,
-           _mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v133 + v143 + 8)), *(__m128 *)((char *)v133 + v145), 48),
+           pvl_mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v133 + v143 + 8)), *(__m128 *)((char *)v133 + v145), 48),
            136);
   xmmword_C0095770 = _mm_add_ps(
                                 _mm_mul_ps(
@@ -28733,9 +28736,9 @@ unsigned int pvl_generated_a(void)
                                     _mm_mul_ps(
                                       v140,
                                       _mm_sub_ps(
-                                        _mm_shuffle_ps(
+                                        pvl_mm_shuffle_ps(
                                           v144,
-                                          _mm_shuffle_ps(
+                                          pvl_mm_shuffle_ps(
                                             pvl_xmm_movss(*(unsigned int *)((char *)v133 + v143 + 24)),
                                             *(__m128 *)((char *)v133 + v145 + 16),
                                             48),
@@ -28781,9 +28784,9 @@ unsigned int pvl_generated_a(void)
                                       _mm_sub_ps(
                                         v160,
                                         _mm_mul_ps(
-                                          _mm_shuffle_ps(
+                                          pvl_mm_shuffle_ps(
                                             pvl_cvt_pi32ps(_mm_cvt_ps2pi(v161)),
-                                            pvl_cvt_pi32ps(_mm_cvt_ps2pi(_mm_shuffle_ps(v161, v161, 14))),
+                                            pvl_cvt_pi32ps(_mm_cvt_ps2pi(pvl_mm_shuffle_ps(v161, v161, 14))),
                                             68),
                                           xmmword_C0095A80)));
   *((_OWORD *)v159 + 19111) = _mm_setzero_ps();
@@ -28792,10 +28795,10 @@ unsigned int pvl_generated_a(void)
            xmmword_C016CFE0);
   v163 = _mm_cvt_ps2pi(v162);
   v164 = pvl_cvt_pi32ps(v163);
-  v165 = _mm_cvt_ps2pi(_mm_shuffle_ps(v162, v162, 14));
+  v165 = _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v162, v162, 14));
   v166 = _m_paddd(v163, *(__m64 *)dword_13BD028);
   v167 = _mm_cvtsi64_si32(v166);
-  v168 = _mm_shuffle_ps(v164, pvl_cvt_pi32ps(v165), 68);
+  v168 = pvl_mm_shuffle_ps(v164, pvl_cvt_pi32ps(v165), 68);
   v169 = _m_paddd(v165, *(__m64 *)dword_13BD028);
   v170 = _mm_cvtsi64_si32(_m_psrlqi(v166, 0x20u));
   v171 = dword_13ACADC[(uint8_t)v167] ^ dword_13ACEFC[v167];
@@ -28869,7 +28872,7 @@ unsigned int pvl_generated_a(void)
              _mm_setzero_ps()),
            xmmword_C0095AF0);
   v187 = _m_paddd(_mm_cvt_ps2pi(v186), pvl_m64_from_u64(qword_13BD020));
-  v188 = _m_paddd(_mm_cvt_ps2pi(_mm_shuffle_ps(v186, v186, 14)), pvl_m64_from_u64(qword_13BD020));
+  v188 = _m_paddd(_mm_cvt_ps2pi(pvl_mm_shuffle_ps(v186, v186, 14)), pvl_m64_from_u64(qword_13BD020));
   v189 = _mm_cvtsi64_si32(_m_psrlqi(v187, 0x20u));
   v159[35228] = dword_13ACAD8[(uint8_t)_mm_cvtsi64_si32(v187)] ^ dword_13ACEF8[_mm_cvtsi64_si32(v187)];
   v190 = _mm_cvtsi64_si32(v188);
@@ -28944,7 +28947,7 @@ unsigned int pvl_generated_a(void)
     v208 = _mm_cvt_ps2pi(v207);
     v209 = pvl_cvt_pi32ps(v208);
     v210 = ((uint32_t *)(uintptr_t)dword_C016CF18) + 27008;
-    v211 = _mm_cvt_ps2pi(_mm_shuffle_ps(v207, v207, 14));
+    v211 = _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v207, v207, 14));
     v212 = _m_pand(
              _m_psllwi(_m_paddw(_m_paddw(_m_packssdw(v208, v211), pvl_m64_from_u64(qword_C016CF24)), pvl_m64_from_u64(0)), 4u),
              pvl_m64_from_u64(qword_13BD040));
@@ -28952,19 +28955,19 @@ unsigned int pvl_generated_a(void)
     v214 = _m_psrlqi(v212, 0x20u);
     v215 = v213;
     v216 = v213 & 0x7FF0;
-    v217 = _mm_sub_ps(v207, _mm_shuffle_ps(v209, pvl_cvt_pi32ps(v211), 68));
+    v217 = _mm_sub_ps(v207, pvl_mm_shuffle_ps(v209, pvl_cvt_pi32ps(v211), 68));
     v215 >>= 16;
     v218 = pvl_cvtsi32_si128_ps((int)*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v216 + 108048));
-    v219 = _mm_shuffle_ps(
+    v219 = pvl_mm_shuffle_ps(
              pvl_xmm_movss(*(unsigned int *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v216 + 108032)),
              *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v215 + 108032),
              16);
     v220 = _mm_cvtsi64_si32(v214) & 0x7FF0;
-    v221 = _mm_shuffle_ps(v218, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v215 + 108048), 16);
+    v221 = pvl_mm_shuffle_ps(v218, *(__m128 *)((char *)((uint32_t *)(uintptr_t)dword_C016CF18) + v215 + 108048), 16);
     v222 = (unsigned int)_mm_cvtsi64_si32(v214) >> 16;
-    v223 = _mm_shuffle_ps(
+    v223 = pvl_mm_shuffle_ps(
              v219,
-             _mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v210 + v220 + 8)), *(__m128 *)((char *)v210 + v222), 48),
+             pvl_mm_shuffle_ps(pvl_xmm_movss(*(unsigned int *)((char *)v210 + v220 + 8)), *(__m128 *)((char *)v210 + v222), 48),
              136);
     v224 = *((__m128 *)((uint32_t *)(uintptr_t)dword_C016CF18) + 310);
     v225 = _mm_add_ps(
@@ -28975,9 +28978,9 @@ unsigned int pvl_generated_a(void)
                    _mm_mul_ps(
                      v217,
                      _mm_sub_ps(
-                       _mm_shuffle_ps(
+                       pvl_mm_shuffle_ps(
                          v221,
-                         _mm_shuffle_ps(
+                         pvl_mm_shuffle_ps(
                            pvl_xmm_movss(*(unsigned int *)((char *)v210 + v220 + 24)),
                            *(__m128 *)((char *)v210 + v222 + 16),
                            48),
@@ -29005,7 +29008,7 @@ unsigned int pvl_generated_a(void)
     v230 = _mm_mul_ps(xmmword_C0095930, *((__m128 *)((uint32_t *)(uintptr_t)dword_C016CF18) + 303));
     v231 = _mm_mul_ps(v229, xmmword_C016CFE0);
     v232 = _m_paddd(_mm_cvt_ps2pi(v231), pvl_m64_from_u64(qword_13BD018));
-    v233 = _m_paddd(_mm_cvt_ps2pi(_mm_shuffle_ps(v231, v231, 14)), pvl_m64_from_u64(qword_13BD018));
+    v233 = _m_paddd(_mm_cvt_ps2pi(pvl_mm_shuffle_ps(v231, v231, 14)), pvl_m64_from_u64(qword_13BD018));
     v234 = _mm_cvtsi64_si32(_m_psrlqi(v232, 0x20u));
     LODWORD(xmmword_C0095950) = dword_13ACAD8[(uint8_t)_mm_cvtsi64_si32(v232)]
                              ^ dword_13ACEF8[_mm_cvtsi64_si32(v232)];
@@ -29090,7 +29093,7 @@ unsigned int pvl_generated_a(void)
                xmmword_C0095A40),
              xmmword_C016CFE0);
     v256 = _m_paddd(_mm_cvt_ps2pi(v255), pvl_m64_from_u64(qword_13BD010));
-    v257 = _m_paddd(_mm_cvt_ps2pi(_mm_shuffle_ps(v255, v255, 14)), pvl_m64_from_u64(qword_13BD010));
+    v257 = _m_paddd(_mm_cvt_ps2pi(pvl_mm_shuffle_ps(v255, v255, 14)), pvl_m64_from_u64(qword_13BD010));
     v258 = _mm_cvtsi64_si32(_m_psrlqi(v256, 0x20u));
     pvl_mm_set_i32(&v226[8822], 0, dword_13ACAD8[(uint8_t)_mm_cvtsi64_si32(v256)]
                            ^ dword_13ACEF8[_mm_cvtsi64_si32(v256)]);
@@ -29102,10 +29105,10 @@ unsigned int pvl_generated_a(void)
     v261 = _mm_mul_ps(v252, xmmword_C016CFE0);
     v262 = _mm_cvt_ps2pi(v261);
     v263 = pvl_cvt_pi32ps(v262);
-    v264 = _mm_cvt_ps2pi(_mm_shuffle_ps(v261, v261, 14));
+    v264 = _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v261, v261, 14));
     v265 = _m_paddd(v262, *(__m64 *)dword_13BD008);
     v266 = _mm_cvtsi64_si32(v265);
-    v267 = _mm_shuffle_ps(v263, pvl_cvt_pi32ps(v264), 68);
+    v267 = pvl_mm_shuffle_ps(v263, pvl_cvt_pi32ps(v264), 68);
     v268 = _m_paddd(v264, *(__m64 *)dword_13BD008);
     v269 = _mm_cvtsi64_si32(_m_psrlqi(v265, 0x20u));
     v270 = dword_13ACADC[(uint8_t)v266] ^ dword_13ACEFC[v266];
@@ -29173,7 +29176,7 @@ unsigned int pvl_generated_a(void)
     v292 = _mm_mul_ps(xmmword_C0095930, *((__m128 *)((uint32_t *)(uintptr_t)dword_C016CF18) + 303));
     v293 = _mm_mul_ps(v291, xmmword_C016CFE0);
     v294 = _m_paddd(_mm_cvt_ps2pi(v293), pvl_m64_from_u64(qword_13BD018));
-    v295 = _m_paddd(_mm_cvt_ps2pi(_mm_shuffle_ps(v293, v293, 14)), pvl_m64_from_u64(qword_13BD018));
+    v295 = _m_paddd(_mm_cvt_ps2pi(pvl_mm_shuffle_ps(v293, v293, 14)), pvl_m64_from_u64(qword_13BD018));
     v296 = _mm_cvtsi64_si32(_m_psrlqi(v294, 0x20u));
     LODWORD(xmmword_C0095950) = dword_13ACAD8[(uint8_t)_mm_cvtsi64_si32(v294)]
                              ^ dword_13ACEF8[_mm_cvtsi64_si32(v294)];
@@ -29258,7 +29261,7 @@ unsigned int pvl_generated_a(void)
                xmmword_C0095A40),
              xmmword_C016CFE0);
     v318 = _m_paddd(_mm_cvt_ps2pi(v317), pvl_m64_from_u64(qword_13BD010));
-    v319 = _m_paddd(_mm_cvt_ps2pi(_mm_shuffle_ps(v317, v317, 14)), pvl_m64_from_u64(qword_13BD010));
+    v319 = _m_paddd(_mm_cvt_ps2pi(pvl_mm_shuffle_ps(v317, v317, 14)), pvl_m64_from_u64(qword_13BD010));
     v320 = _mm_cvtsi64_si32(_m_psrlqi(v318, 0x20u));
     pvl_mm_set_i32(&v288[8822], 0, dword_13ACAD8[(uint8_t)_mm_cvtsi64_si32(v318)]
                            ^ dword_13ACEF8[_mm_cvtsi64_si32(v318)]);
@@ -29270,10 +29273,10 @@ unsigned int pvl_generated_a(void)
     v323 = _mm_mul_ps(v314, xmmword_C016CFE0);
     v324 = _mm_cvt_ps2pi(v323);
     v325 = pvl_cvt_pi32ps(v324);
-    v326 = _mm_cvt_ps2pi(_mm_shuffle_ps(v323, v323, 14));
+    v326 = _mm_cvt_ps2pi(pvl_mm_shuffle_ps(v323, v323, 14));
     v327 = _m_paddd(v324, *(__m64 *)dword_13BD008);
     v328 = _mm_cvtsi64_si32(v327);
-    v329 = _mm_shuffle_ps(v325, pvl_cvt_pi32ps(v326), 68);
+    v329 = pvl_mm_shuffle_ps(v325, pvl_cvt_pi32ps(v326), 68);
     v330 = _m_paddd(v326, *(__m64 *)dword_13BD008);
     v331 = _mm_cvtsi64_si32(_m_psrlqi(v327, 0x20u));
     v332 = dword_13ACADC[(uint8_t)v328] ^ dword_13ACEFC[v328];
@@ -29316,7 +29319,7 @@ unsigned int pvl_generated_a(void)
              xmmword_C0095A40),
            xmmword_C016CFE0);
   v347 = _m_paddd(_mm_cvt_ps2pi(v346), pvl_m64_from_u64(qword_13BD018));
-  v348 = _m_paddd(_mm_cvt_ps2pi(_mm_shuffle_ps(v346, v346, 14)), pvl_m64_from_u64(qword_13BD018));
+  v348 = _m_paddd(_mm_cvt_ps2pi(pvl_mm_shuffle_ps(v346, v346, 14)), pvl_m64_from_u64(qword_13BD018));
   v349 = _mm_cvtsi64_si32(_m_psrlqi(v347, 0x20u));
   LODWORD(xmmword_C0095980) = dword_13ACAD8[(uint8_t)_mm_cvtsi64_si32(v347)]
                            ^ dword_13ACEF8[_mm_cvtsi64_si32(v347)];
