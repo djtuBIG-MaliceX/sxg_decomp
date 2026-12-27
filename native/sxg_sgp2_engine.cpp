@@ -4503,6 +4503,12 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
         if (plugin_bus != nullptr && sample_rate_ == 44100 &&
             rendered + chunk_len <= plugin_bus->frames) {
             constexpr double kPluginToNormalized = 1.0 / 32768.0;
+            // SGP2's Effect1 sends/returns are much weaker than the XG
+            // NativeEngine effect chain. Fold the PVL/SG send planes into
+            // dry with the measured compensation (~3.5x) so external plugin
+            // playback has the same level as NativeEngine. Plane 3 is folded
+            // at unity (Dinojung and other VL patches render entirely there).
+            constexpr double kPluginSendToDryGain = 3.5;
             for (int f = 0; f < chunk_len; ++f) {
                 const size_t idx = static_cast<size_t>(rendered + f) * 2;
                 const double p0l =
@@ -4511,28 +4517,31 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
                 const double p0r =
                     static_cast<double>(plugin_bus->plane[0][idx + 1]) *
                     kPluginToNormalized;
-                // Plane 3 is the PVL/SG variation-plane output. SGP2 has no
-                // variation effect, so fold it into the dry path instead of
-                // dropping the plugin signal (Dinojung and other VL patches
-                // render entirely on plane 3).
+                const double p1l =
+                    static_cast<double>(plugin_bus->plane[1][idx]) *
+                    kPluginToNormalized;
+                const double p1r =
+                    static_cast<double>(plugin_bus->plane[1][idx + 1]) *
+                    kPluginToNormalized;
+                const double p2l =
+                    static_cast<double>(plugin_bus->plane[2][idx]) *
+                    kPluginToNormalized;
+                const double p2r =
+                    static_cast<double>(plugin_bus->plane[2][idx + 1]) *
+                    kPluginToNormalized;
                 const double p3l =
                     static_cast<double>(plugin_bus->plane[3][idx]) *
                     kPluginToNormalized;
                 const double p3r =
                     static_cast<double>(plugin_bus->plane[3][idx + 1]) *
                     kPluginToNormalized;
-                chunk_dry_l[f] += p0l + p3l;
-                chunk_dry_r[f] += p0r + p3r;
-                reverb_in[f] +=
-                    0.5 * (static_cast<double>(plugin_bus->plane[1][idx]) +
-                           static_cast<double>(plugin_bus->plane[1][idx + 1])) *
-                    kPluginToNormalized;
-                chorus_in_l[f] +=
-                    static_cast<double>(plugin_bus->plane[2][idx]) *
-                    kPluginToNormalized;
-                chorus_in_r[f] +=
-                    static_cast<double>(plugin_bus->plane[2][idx + 1]) *
-                    kPluginToNormalized;
+                chunk_dry_l[f] +=
+                    p0l + p3l + (p1l + p2l) * kPluginSendToDryGain;
+                chunk_dry_r[f] +=
+                    p0r + p3r + (p1r + p2r) * kPluginSendToDryGain;
+                reverb_in[f] += 0.5 * (p1l + p1r);
+                chorus_in_l[f] += p2l;
+                chorus_in_r[f] += p2r;
             }
         }
         effect_.process_chunk(chunk_dry_l, chunk_dry_r, reverb_in,

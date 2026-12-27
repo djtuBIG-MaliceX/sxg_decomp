@@ -309,9 +309,8 @@ jobs:
           ctest --test-dir build-linux --output-on-failure 2>&1 | tee ctest.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
-            tail -n 80 ctest.log | while IFS= read -r line; do
-              echo "::error title=linux-x64 ctest::${line}"
-            done
+            msg=$(tail -n 60 ctest.log | tr '\r\n' '|' | sed 's/%/%25/g')
+            echo "::error title=linux-x64 ctest::${msg}"
           fi
           exit "$status"
 
