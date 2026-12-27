@@ -37,6 +37,15 @@ guest-base mode selected automatically on Apple arm64 (and by
   build native CLI tools/CLAP/tests, run `ctest`, verify arm64 Mach-O outputs,
   and publish `sxg_decomp-macos-arm64.tar.gz`; `release` now waits for it and
   lists the archive. CI path filters now include `**/*.c`.
+- macOS ARM64 allocation fix: `allocate_low_arena` now uses
+  `mach_vm_allocate(VM_FLAGS_FIXED)` over 4 GiB address bands and valid
+  low-32 offsets on Apple platforms instead of relying on non-fixed `mmap`
+  hints. The initial `macos-arm64` CI run failed to allocate both PVL/SG
+  arenas because XNU ignored the hints and returned addresses whose low 32
+  bits were outside the guest-base range. Verified locally on macOS 26.6.2
+  (Apple Silicon): `ctest` passes 5/5, including all 6 `sxg_plugin_tests`
+  cases (PVL reference hashes, SG note render, router cases), plus the
+  workflow's arm64 Mach-O/`--help` smoke checks.
 - Verification on Linux x64:
   - `-DSXG_FORCE_HIGH_ARENA=1` and normal low-arena builds both pass
     `sxg_plugin_tests` (6 test cases, 7005 assertions), including PVL reference
@@ -52,9 +61,11 @@ guest-base mode selected automatically on Apple arm64 (and by
     `mura` `2d1cc127...`, `umi` `5512e2e0...`, `yuki` `fe19d8f2...`).
   - 60 s PVL wall times on Linux x64: high-arena `E_Kleine` 4.42 s /
     `StarStrp` 6.04 s vs low-arena 3.99 s / 5.50 s.
-- Limit: macOS ARM64 execution is verified by the GitHub Actions job, not on
-  this Windows host; the same high-arena code path was exercised natively on
-  Linux x64 with `SXG_FORCE_HIGH_ARENA`. PVL/SG remain fixed to 44.1 kHz.
+- Limit: macOS ARM64 execution was initially verified only on the GitHub
+  Actions job; the same high-arena code path was also exercised natively on
+  Linux x64 with `SXG_FORCE_HIGH_ARENA`. After the fixed-address allocation
+  fix, macOS ARM64 `ctest` and smoke checks pass locally on macOS 26.6.2.
+  PVL/SG remain fixed to 44.1 kHz.
 
 ## 2026-12-27 CI portability fixes (Linux x86/ARM and macOS x64)
 

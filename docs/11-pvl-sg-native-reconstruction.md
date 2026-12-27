@@ -123,14 +123,17 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
     low-address mappings are impossible. `SXG_HIGH_ARENA` (selected
     automatically for Apple arm64, or by `-DSXG_FORCE_HIGH_ARENA` for local
     testing) maps each PVL/SG arena above 4 GiB and uses the mapping's low 32
-    bits as the guest base. `allocate_low_arena` validates the base to stay in
+    bits as the guest base. On Apple platforms `allocate_low_arena` reserves
+    the range with `mach_vm_allocate(VM_FLAGS_FIXED)` while scanning 4 GiB
+    address bands and low-32 offsets, because XNU does not reliably honor
+    non-fixed `mmap` hints and macOS 26 leaves much of the 64 GiB..448 GiB
+    range unmappable. It validates the base to stay in
     `[0x10000000, 0x80000000 - size)`, so all guest addresses are positive
     32-bit values and never collide with the pointer-token range at
-    `0x80000000..0xC0000000`; unsafe kernel fallback mappings are rejected.
-    Guest pointers are translated through `pvl_host_ptr`/`pvl_guest_ptr` and
-    `sg_host_ptr`; PVL function tables use the shared `sxg_guest_ptr.*` token
-    registry. This runs PVL and SG natively on Apple Silicon without Rosetta
-    or emulation.
+    `0x80000000..0xC0000000`. Guest pointers are translated through
+    `pvl_host_ptr`/`pvl_guest_ptr` and `sg_host_ptr`; PVL function tables use
+    the shared `sxg_guest_ptr.*` token registry. This runs PVL and SG natively
+    on Apple Silicon without Rosetta or emulation.
   - SSE/MMX subset in `native/sxg_pvl_simd.h` uses hardware SSE/MMX/SSE2 on
     x86/x64 and keeps the scalar fallback for other architectures. The
     generated-B wrapper sets MXCSR `0xbfa0` (round-down + FTZ) around the

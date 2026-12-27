@@ -25,6 +25,10 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 
 namespace sxg {
 
@@ -47,6 +51,29 @@ inline void* allocate_low_arena(size_t size, uintptr_t first_hint) {
         ::munmap(pointer, size);
         return false;
     };
+#if defined(__APPLE__)
+    // XNU arm64 does not reliably honor non-fixed mmap hints, and the usable
+    // user VA layout differs between macOS releases (macOS 26 leaves much of
+    // 64 GiB..448 GiB unmappable). Reserve an exact address with
+    // mach_vm_allocate(VM_FLAGS_FIXED); it fails harmlessly on collision and
+    // guarantees the low-32 guest base required by the translated cores.
+    for (uint64_t band = 1; band <= 4096; ++band) {
+        const uintptr_t high = static_cast<uintptr_t>(band) << 32;
+        for (uintptr_t low = 0x10000000u; low + size <= 0x80000000u;
+             low += 0x04000000u) {
+            mach_vm_address_t address = high + low;
+            const kern_return_t result = ::mach_vm_allocate(
+                ::mach_task_self(), &address, size, VM_FLAGS_FIXED);
+            if (result != KERN_SUCCESS) {
+                continue;
+            }
+            void* pointer = reinterpret_cast<void*>(address);
+            if (valid_high_mapping(pointer)) {
+                return pointer;
+            }
+        }
+    }
+#else
     for (uintptr_t i = 0; i < 64; ++i) {
         const uintptr_t hint =
             0x0000001014000000ull + i * 0x0000000100000000ull;
@@ -64,6 +91,7 @@ inline void* allocate_low_arena(size_t size, uintptr_t first_hint) {
             return pointer;
         }
     }
+#endif
     return nullptr;
 #elif defined(_WIN32)
     const uintptr_t hints[] = {first_hint, 0x10000000u, 0x14000000u,
