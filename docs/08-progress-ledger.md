@@ -53,6 +53,19 @@ guest-base mode selected automatically on Apple arm64 (and by
   low guest addresses on Apple Silicon, so `demos/pvl_songs/BlkHole.mid`
   SIGSEGV'd at ~38 s (exit 139, incomplete WAV) while `--no-pvl` rendered
   fine. Changed those parameters and call sites to typed `uint8_t *` pointers.
+- AArch64 PVL performance fix: the non-x86 SIMDe path was being slowed by
+  scalar compatibility wrappers: per-float-op `pvl_ftz_m128` store/loop/load,
+  manual `shuffle_ps` stack extraction instead of `simde_mm_shuffle_ps`, and
+  `fegetround`/`fesetround` calls per sample. Dense PVL songs rendered slower
+  than realtime, so AudioQueue underran and `StarStrp.MID` cut out in realtime
+  playback. AArch64 rendering now enables FPCR round-down + FZ in
+  `pvl_generated_b` (restored on exit), toggles nearest rounding via direct
+  FPCR access, and uses SIMDe's `simde_mm_shuffle_ps`; non-AArch64 keeps the
+  existing fallback. Full `StarStrp.MID` (219.8 s audio) now renders offline in
+  17.7 s solo (19 s in the 16-way batch) and realtime 30 s null playback
+  completes in 30.0 s wall (was 44.9 s); 10 s AudioQueue playback takes 10.4 s
+  wall (was 12.4 s). PCM is bit-identical to pre-optimization for `E_Kleine`
+  10 s, `BlkHole` 45 s, and full `StarStrp` (SHA-256 `0a828fbd...`).
 - Verification on macOS 26.6.2 (Apple Silicon): all 32 `demos/pvl_songs` and
   16 `demos/vl_songs` full offline renders exit 0 at their expected
   `smf-info` duration + tail with no `PVL disabled`/failure messages

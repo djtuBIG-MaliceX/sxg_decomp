@@ -182,11 +182,27 @@ static void pvl_fpu_reset(void) { pvl_apply_cw(0x037Fu); }
  * direct MXCSR swap instead of fegetround()/fesetround() PLT calls (the
  * model runs this twice per rendered sample).  32-bit x86 keeps the fenv
  * path because its scalar code still evaluates on x87. */
+#if defined(__aarch64__)
+static inline uint64_t pvl_get_fpcr(void) {
+    uint64_t value;
+    __asm__ __volatile__("mrs %0, fpcr" : "=r"(value));
+    return value;
+}
+static inline void pvl_set_fpcr(uint64_t value) {
+    __asm__ __volatile__("msr fpcr, %0" : : "r"(value));
+}
+#define PVL_FPCR_RMODE_MASK ((uint64_t)3 << 22)
+#define PVL_FPCR_FZ_BIT ((uint64_t)1 << 24)
+#endif
 static inline unsigned int pvl_fenv_begin_nearest(void) {
 #if PVL_NATIVE_X86_SIMD && (defined(_M_X64) || defined(__x86_64__))
     unsigned int old = _mm_getcsr();
     _mm_setcsr(old & ~0x6000u);
     return old;
+#elif defined(__aarch64__)
+    const uint64_t old = pvl_get_fpcr();
+    pvl_set_fpcr(old & ~PVL_FPCR_RMODE_MASK);
+    return (unsigned int)old;
 #else
     int old = fegetround();
     fesetround(FE_TONEAREST);
@@ -196,6 +212,8 @@ static inline unsigned int pvl_fenv_begin_nearest(void) {
 static inline void pvl_fenv_end(unsigned int saved) {
 #if PVL_NATIVE_X86_SIMD && (defined(_M_X64) || defined(__x86_64__))
     _mm_setcsr(saved);
+#elif defined(__aarch64__)
+    pvl_set_fpcr((uint64_t)saved);
 #else
     fesetround((int)saved);
 #endif
@@ -27855,6 +27873,10 @@ int pvl_generated_b(uintptr_t *planes, int a2_unused, int frames, int a4_timing)
     unsigned pvl_saved_mxcsr = _mm_getcsr();
     _mm_setcsr(0xbfa0u);
     int pvl_saved_round = fegetround();
+#elif defined(__aarch64__)
+    const uint64_t pvl_saved_fpcr = pvl_get_fpcr();
+    pvl_set_fpcr((pvl_saved_fpcr & ~(PVL_FPCR_RMODE_MASK | PVL_FPCR_FZ_BIT)) |
+                 ((uint64_t)2 << 22) | PVL_FPCR_FZ_BIT);
 #else
     int pvl_saved_round = fegetround();
     fesetround(FE_DOWNWARD);
@@ -27969,6 +27991,8 @@ int pvl_generated_b(uintptr_t *planes, int a2_unused, int frames, int a4_timing)
 #if PVL_NATIVE_X86_SIMD
     (void)pvl_saved_round;
     _mm_setcsr(pvl_saved_mxcsr);
+#elif defined(__aarch64__)
+    pvl_set_fpcr(pvl_saved_fpcr);
 #else
     fesetround(pvl_saved_round);
 #endif

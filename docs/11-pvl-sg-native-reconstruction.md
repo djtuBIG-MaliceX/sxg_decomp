@@ -439,6 +439,15 @@ the Win32 Release build compiles and renders cleanly.
   produced unmapped low guest addresses, causing `BlkHole.mid` to SIGSEGV at
   ~38 s; they now take typed `uint8_t *` pointers (and callers pass pointers
   directly).
+- AArch64 PVL performance fix (2026-12-28): non-x86 already uses SIMDe for
+  SSE/MMX intrinsics, but the scalar compatibility layer wrapped every float
+  op in a store/loop/load FTZ fixup, reimplemented `shuffle_ps` through stack
+  arrays instead of `simde_mm_shuffle_ps`, and used `fegetround`/`fesetround`
+  per rendered sample. Dense PVL songs could not keep up with realtime playback
+  (`StarStrp.MID` 30 s realtime took ~45 s wall, so AudioQueue underran and
+  cut out). Now AArch64 `pvl_generated_b` sets FPCR round-down + FZ for the
+  render and restores it afterwards, rounding-mode toggles use direct FPCR
+  access, and `pvl_mm_shuffle_ps` delegates to SIMDe.
 - `native/sxg_sg_core.c` now sets its guest base from `sg_set_arena`, translates
   guest pointers through `sg_host_ptr` (including explicit pointer arguments
   and pointer-field conversions across the mechanical translation), and keeps
@@ -467,6 +476,12 @@ the Win32 Release build compiles and renders cleanly.
   `demos/pvl_songs` and 16 `demos/vl_songs` offline renders complete to their
   full song duration + tail with exit 0 and no PVL disable/failure messages,
   and all 4 `demos/sg_songs` renders also exit 0. `ctest` passes 5/5.
+  `StarStrp.MID` renders full 219.8 s offline in 17.7 s solo (batch max 19 s
+  with 16 parallel songs); 30 s realtime null playback now completes in 30.0 s
+  wall (was 44.9 s) and 10 s AudioQueue playback in 10.4 s wall (was 12.4 s).
+  Optimized PCM is bit-identical to pre-optimization output for `E_Kleine.MID`
+  10 s, `BlkHole.mid` 45 s, and full `StarStrp.MID` (SHA-256
+  `0a828fbd...`).
 - Limit: initial macOS ARM64 execution was verified by the GitHub Actions job
   rather than locally; the same high-arena code path was exercised natively on
   Linux x64 with `SXG_FORCE_HIGH_ARENA` before the local macOS 26.6.2 sweep.

@@ -342,6 +342,11 @@ static inline __m128 pvl_mm_setzero_ps(void) {
     return simde_mm_setzero_ps();
 }
 static inline __m128 pvl_ftz_m128(__m128 v) {
+#if defined(__aarch64__)
+    // pvl_generated_b enables FPCR.FZ while rendering, so AArch64 hardware
+    // flushes subnormal results without a per-operation fixup.
+    return v;
+#else
     simde_float32 lanes[4];
     simde_mm_storeu_ps(lanes, v);
     for (int i = 0; i < 4; ++i) {
@@ -350,6 +355,7 @@ static inline __m128 pvl_ftz_m128(__m128 v) {
         }
     }
     return simde_mm_loadu_ps(lanes);
+#endif
 }
 static inline __m128 pvl_mm_add_ps(__m128 a, __m128 b) {
     return pvl_ftz_m128(simde_mm_add_ps(a, b));
@@ -384,16 +390,7 @@ static inline __m128 pvl_mm_min_ps(__m128 a, __m128 b) {
 static inline __m128 pvl_mm_max_ps(__m128 a, __m128 b) {
     return pvl_ftz_m128(simde_mm_max_ps(a, b));
 }
-static inline __m128 pvl_mm_shuffle_ps(__m128 a, __m128 b, int imm) {
-    simde_float32 av[4], bv[4], out[4];
-    simde_mm_storeu_ps(av, a);
-    simde_mm_storeu_ps(bv, b);
-    out[0] = av[(imm >> 0) & 3];
-    out[1] = av[(imm >> 2) & 3];
-    out[2] = bv[(imm >> 4) & 3];
-    out[3] = bv[(imm >> 6) & 3];
-    return simde_mm_loadu_ps(out);
-}
+#define pvl_mm_shuffle_ps(a, b, imm) simde_mm_shuffle_ps((a), (b), (imm))
 static inline void pvl_mm_stream_ps(float* destination, __m128 value) {
     simde_mm_stream_ps(destination, value);
 }
