@@ -2409,3 +2409,45 @@ prove native-engine parity. The repository README now states this explicitly.
   regression (`sxg_engine_alloc_tests`) comparing levels 127 and 64.
 - Verification after this fix: Windows x64 and x86 Release ctest 5/5, Linux
   x64 PVL reference hash and synthetic ext-drum level test pass.
+
+## 2026-12-27 XG SysEx command audit and enables
+
+- Added [`docs/12-xg-sysex-ledger.md`](12-xg-sysex-ledger.md) as the single
+  command-by-command ledger for every SysEx command in the Studio4All XG
+  reference pages (`main91`–`main96`): System, Multi Part, Drum Setup,
+  Reverb/Chorus, Variation, and the optional SW60XG/A/D rows.
+- XG SysEx program/bank selection (`08 NN 01/02/03`) is now authoritative
+  across the plugin/player path:
+  - `PluginRouter` tracks XG part bank MSB/LSB, receive MIDI channel, and
+    Receive Bank Select from SysEx, including part-number-to-channel mapping,
+    and resets routing/VL playback for every reset kind (`is_reset_sysex`:
+    XG System On, XG All Parameter Reset, GM On/Off, GM2 On, GS Reset,
+    TG300B On) instead of the previous three-message subset. Original
+    `CompositeEngine` mirrors this routing for reference playback.
+  - SysEx-selected VL bank 81/LSB 112/program 21 on part 2 plus assignment
+    `70 00 00 02` renders bit-identically to CC0=81/CC32=112/PC 21 in both
+    `PluginRouter` and the original VxD composite (`vl_sysexbank` vs
+    `vl_ccbank` SHA-256 identical per engine).
+  - `PartState`/`Sgp2Engine::Part` track `bank_from_sysex` and
+    `sysex_program_locked`: Bank Select receive-disable no longer overrides
+    SysEx-selected banks, stale note-on bank/program arguments cannot undo
+    them, and a later MIDI PC keeps the SysEx bank until an accepted CC0/32
+    bank select arrives.
+  - The XG/GM channel-10 default-drum reservation now applies to Bank Select
+    CC only; XG SysEx part bank/program selection (`08 09 01/02/03`) selects
+    the melodic patch on part 10 just like VST/original, while CC bank select
+    remains on drums.
+- GM1 mode now ignores NRPN as well as Bank Select (VST/original match):
+  GM On clears receive switches 37/40; NativeEngine hard-ignores NRPN in GM1
+  even if re-enabled; SysEx part bank/program selection and SysEx
+  re-enabling Bank Select (`08 NN 40 01`) still work. SGP2 mirrors the reset
+  defaults/state flags.
+- Verified with VST/original/native differential MIDI probes and Catch2
+  regressions: `NativeEngine XG SysEx program selection is authoritative`,
+  `NativeEngine XG SysEx bank selection enables channel 10 melodic part`,
+  `NativeEngine GM mode ignores NRPN and Bank Select CC`,
+  `SGP2 XG SysEx program selection is authoritative`,
+  `PluginRouter routes VL bank selected via XG SysEx identically`,
+  `PluginRouter honors SysEx resets and receive-switch enables`; Release
+  `ctest` 5/5 passed. Optional Part EQ/HPF and SW60XG A/D rows documented as
+  ignored/not applicable after VST/original probes.

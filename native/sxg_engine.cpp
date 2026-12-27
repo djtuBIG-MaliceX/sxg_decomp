@@ -2964,11 +2964,18 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
                     }
                     break;
                 }
-                case 0x01: p.bank_msb = value; break;
-                case 0x02: p.bank_lsb = value; break;
+                case 0x01:
+                    p.bank_msb = value;
+                    p.bank_from_sysex = true;
+                    break;
+                case 0x02:
+                    p.bank_lsb = value;
+                    p.bank_from_sysex = true;
+                    break;
                 case 0x03:
                     p.program = static_cast<uint8_t>(value & 0x7F);
                     p.sysex_program_locked = true;
+                    p.bank_from_sysex = true;
                     program_changed = true;
                     break;
                 case 0x04: p.rcv_channel = value >= 0x40 ? 127 : value; break;
@@ -3330,6 +3337,7 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
                     p.bank_lsb = 0;
                     p.program = static_cast<uint8_t>(data[1] & 0x7Fu);
                     p.sysex_program_locked = true;
+                    p.bank_from_sysex = true;
                     resolve_active_patch(static_cast<int>(channel));
                 }
                 break;
@@ -3733,7 +3741,9 @@ void NativeEngine::sysex(const std::vector<uint8_t>& bytes) {
             gm_mode_ = 1;
             reset_all_parts();
             for (auto& part : parts_) {
-                part.xg_raw[0x40] = 0;  // GM: Bank Select receive disabled
+                // GM mode ignores Bank Select and NRPN messages.
+                part.xg_raw[0x40] = 0;  // Bank Select receive disabled
+                part.xg_raw[0x37] = 0;  // NRPN receive disabled
             }
             reset_xg_effects();
             update_effect_config();
@@ -5212,7 +5222,10 @@ void NativeEngine::control_change_part(int channel, int cc, int value) {
     if (cc == 66 && p.xg_raw[0x3E] == 0) return;
     if (cc == 67 && p.xg_raw[0x3F] == 0) return;
     if ((cc == 100 || cc == 101) && p.xg_raw[0x36] == 0) return;
-    if ((cc == 98 || cc == 99) && p.xg_raw[0x37] == 0) return;
+    if ((cc == 98 || cc == 99) &&
+        (gm_mode_ == 1 || p.xg_raw[0x37] == 0)) {
+        return;
+    }
     p.apply_cc(static_cast<uint8_t>(cc), v);
     bool matrix_changed = false;
     if (cc < 96) {
@@ -5402,14 +5415,15 @@ void NativeEngine::resolve_active_patch(int channel) {
 
     uint8_t msb = pending_msb;
     uint8_t lsb = pending_lsb;
-    if (gm_mode_ == 1 && channel == 9) {
+    if (gm_mode_ == 1 && channel == 9 && !p.bank_from_sysex) {
         msb = 0x7F;
         lsb = 0;
-    } else if (p.xg_raw[0x40] == 0) {
+    } else if (p.xg_raw[0x40] == 0 && !p.bank_from_sysex) {
         msb = (p.part_mode != 0) ? 0x7F : 0;
         lsb = 0;
     } else if (gm_mode_ == 0 && channel == 9 && p.part_mode != 0 &&
-               !xg_channel10_melodic_bank_select_ && msb != 0x7F) {
+               !p.bank_from_sysex && !xg_channel10_melodic_bank_select_ &&
+               msb != 0x7F) {
         // Preserve the default XG channel-10 drum policy used by
         // note_on_part (channel10_melodic_bank_select opts out).
         msb = 0x7F;
@@ -5505,7 +5519,7 @@ void NativeEngine::program_change_part(int channel, int program) {
     }
     PartState& p = parts_[static_cast<size_t>(channel)];
     if (p.xg_raw[0x32] == 0) return;
-    if ((p.xg_raw[0x40] == 0)) {
+    if (p.xg_raw[0x40] == 0 && !p.bank_from_sysex) {
         p.bank_msb = 0;
         p.bank_lsb = 0;
     }
@@ -5610,32 +5624,36 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         return false; // Rcv NOTE MESSAGE off
     }
     if (!part.sysex_program_locked) {
-        if (gm_mode_ == 1 && channel == 9) {
-            // GM1 reserves channel 10 for drums regardless of Bank Select.
-            bank_msb = 0x7F;
-            bank_lsb = 0;
-        } else if (part.xg_raw[0x40] == 0) {
-            // GM mode disables Bank Select. The default drum part keeps its
-            // internal drum bank; other parts use bank 0.
-            if (part.part_mode != 0) {
+        if (!part.bank_from_sysex) {
+            if (gm_mode_ == 1 && channel == 9) {
+                // GM1 reserves channel 10 for drums regardless of Bank
+                // Select.
                 bank_msb = 0x7F;
-            } else {
-                bank_msb = 0;
+                bank_lsb = 0;
+            } else if (part.xg_raw[0x40] == 0) {
+                // GM mode disables Bank Select. The default drum part keeps
+                // its internal drum bank; other parts use bank 0.
+                if (part.part_mode != 0) {
+                    bank_msb = 0x7F;
+                } else {
+                    bank_msb = 0;
+                }
+                bank_lsb = 0;
             }
-            bank_lsb = 0;
+            if (voice_mode_ == 1 && gm_mode_ == 0 && channel == 9 &&
+                part.part_mode != 0 &&
+                !xg_channel10_melodic_bank_select_ &&
+                bank_msb != 0x7F) {
+                // Default XG drum part stays on the drum table when Bank
+                // Select tries to choose a melodic bank. Set
+                // channel10_melodic_bank_select=true in config.ini to opt
+                // in.
+                bank_msb = 0x7F;
+                bank_lsb = 0;
+            }
+            part.bank_msb = static_cast<uint8_t>(bank_msb & 0x7F);
+            part.bank_lsb = static_cast<uint8_t>(bank_lsb & 0x7F);
         }
-        if (voice_mode_ == 1 && gm_mode_ == 0 && channel == 9 &&
-            part.part_mode != 0 &&
-            !xg_channel10_melodic_bank_select_ &&
-            bank_msb != 0x7F) {
-            // Default XG drum part stays on the drum table when Bank Select
-            // tries to choose a melodic bank. Set
-            // channel10_melodic_bank_select=true in config.ini to opt in.
-            bank_msb = 0x7F;
-            bank_lsb = 0;
-        }
-        part.bank_msb = static_cast<uint8_t>(bank_msb & 0x7F);
-        part.bank_lsb = static_cast<uint8_t>(bank_lsb & 0x7F);
         part.program = static_cast<uint8_t>(program & 0x7F);
     }
     if (!part.active_patch_valid) {
@@ -5669,11 +5687,16 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
     // channel7/8 probe: original/VST play drums with part_mode 2/4 and
     // bank 0). Preserve the channel-10 opt-in that allows melodic bank
     // selection on part index 9 when enabled.
+    const bool channel10_melodic_sysex =
+        channel == 9 && part.bank_from_sysex && active_msb != 0x7F &&
+        active_msb != 0x78 && active_msb != 0x7E;
     const bool is_drum = voice_mode_ == 1
         ? ((active_msb == 0x7F || active_msb == 0x78 ||
             active_msb == 0x7E) ||
            (part.part_mode != 0 &&
-            !(channel == 9 && xg_channel10_melodic_bank_select_)))
+            !(channel == 9 &&
+              (xg_channel10_melodic_bank_select_ ||
+               channel10_melodic_sysex))))
         : (part.part_mode != 0);
     // Original driver/VST: mono voice allocation is bypassed while
     // portamento is enabled, so every gliding note allocates a new voice

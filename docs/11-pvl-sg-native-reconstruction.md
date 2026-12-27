@@ -155,6 +155,14 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
 - Catch2 coverage: `tests/plugin_test.cpp` checks the exact PVL reference
   note hash and `PluginRouter` VL voice assignment/base-note suppression/reset;
   `tests/config_test.cpp` checks `[native]` vs `[original]` `pvl`/`sg` scoping.
+- SysEx routing follow-up (see `docs/12-xg-sysex-ledger.md`): `PluginRouter`
+  (and the original `CompositeEngine` harness) now track XG Multi Part bank
+  MSB/LSB, receive channel, and Receive Bank Select from SysEx, and reset
+  routing/VL playback using the shared `is_reset_sysex` classifier. A VL bank
+  selected with `08 02 01/02/03` produces output bit-identical to the
+  CC0/32+PC path in both routers, and GM Reset/All Parameter Reset no longer
+  leave stale VL routing behind. `tests/plugin_test.cpp` covers both paths
+  plus reset/receive-switch enables.
 
 ### 2026-12-27 signedness fixes, bus calibration, and final PVL/SG verification
 

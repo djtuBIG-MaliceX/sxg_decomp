@@ -118,6 +118,8 @@ private:
         int bank_msb = 0;
         int bank_lsb = 0;
         int program = 0;
+        bool sysex_program_locked = false;
+        bool bank_from_sysex = false;
         int active_bank_msb = 0;
         int active_bank_lsb = 0;
         uint16_t active_voice = 0;
@@ -441,6 +443,7 @@ private:
     bool xg_channel10_melodic_bank_select_ = false;
     bool fix_broken_legato_porta_ = true;
     bool gs_mode_ = false;
+    bool gm_mode_ = false;
     int master_volume_ = 127;
     int master_tune_cents_ = 0;
     int master_fine_tune_cents_ = 0;

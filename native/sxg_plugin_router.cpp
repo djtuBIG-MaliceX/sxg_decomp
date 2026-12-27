@@ -1,5 +1,7 @@
 #include "sxg_plugin_router.hpp"
 
+#include "sxg_sysex.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -30,26 +32,6 @@ bool is_sg_configuration(const std::vector<uint8_t>& bytes) {
            bytes[3] == kSgModelId;
 }
 
-bool is_system_reset(const std::vector<uint8_t>& bytes) {
-    if (bytes.size() >= 6 && bytes[0] == 0xF0 && bytes[1] == 0x7E &&
-        (bytes[2] == 0x7F || bytes[2] < 0x10) && bytes[3] == 0x09 &&
-        bytes[4] == 0x01) {
-        return true;
-    }
-    if (bytes.size() >= 9 && bytes[0] == 0xF0 && bytes[1] == 0x43 &&
-        bytes[2] == 0x10 && bytes[3] == kVlModelId && bytes[4] == 0x00 &&
-        bytes[5] == 0x00 && bytes[6] == 0x7E && bytes[7] == 0x00) {
-        return true;
-    }
-    if (bytes.size() >= 11 && bytes[0] == 0xF0 && bytes[1] == 0x41 &&
-        bytes[3] == 0x42 && bytes[4] == 0x12 && bytes[5] == 0x40 &&
-        bytes[6] == 0x00 && bytes[7] == 0x7F && bytes[8] == 0x00 &&
-        bytes[9] == 0x41) {
-        return true;
-    }
-    return false;
-}
-
 bool is_bank_select(uint32_t packed) {
     const uint8_t status = static_cast<uint8_t>(packed & 0xFF);
     if ((status & 0xF0) != 0xB0) {
@@ -78,6 +60,7 @@ uint32_t remap_short_message(uint32_t packed, uint8_t native_channel) {
 }
 
 VlSysexRoute route_vl_sysex(const std::vector<uint8_t>& bytes,
+                            const std::array<uint8_t, 16>& part_channels,
                             uint8_t source_channel) {
     const bool xg_parameter = bytes.size() >= 9 && bytes[0] == 0xF0 &&
                               bytes[1] == 0x43 && bytes[3] == kVlModelId;
@@ -85,8 +68,10 @@ VlSysexRoute route_vl_sysex(const std::vector<uint8_t>& bytes,
         return VlSysexRoute::pass_through;
     }
     if (bytes[4] == 0x08 || bytes[4] == 0x09) {
-        return bytes[5] == source_channel ? VlSysexRoute::remap_part
-                                          : VlSysexRoute::drop;
+        const uint8_t part = bytes[5] & 0x0F;
+        return bytes[5] < 16 && part_channels[part] == source_channel
+                   ? VlSysexRoute::remap_part
+                   : VlSysexRoute::drop;
     }
     if (bytes[4] == 0x70 && bytes[5] == 0x00) {
         return bytes[7] == source_channel
@@ -362,6 +347,10 @@ void PluginRouter::initialize() {
 void PluginRouter::reset_routing() {
     bank_msb_.fill(0);
     bank_lsb_.fill(0);
+    for (uint8_t i = 0; i < 16; ++i) {
+        part_rcv_channel_[i] = i;
+    }
+    bank_select_receive_.fill(true);
     held_vl_notes_.fill({});
     held_xg_notes_.fill({});
     held_vl_sustain_.fill(false);
@@ -463,9 +452,13 @@ PluginRouter::Destination PluginRouter::route_short(uint32_t packed) {
                    held_xg_sustain_[channel]);
 
     if (operation == 0xB0 && data1 == 0) {
-        bank_msb_[channel] = data2;
+        if (bank_select_receive_[channel]) {
+            bank_msb_[channel] = data2;
+        }
     } else if (operation == 0xB0 && data1 == 32) {
-        bank_lsb_[channel] = data2;
+        if (bank_select_receive_[channel]) {
+            bank_lsb_[channel] = data2;
+        }
     }
     const bool is_vl = pvl_active_ && is_vl_bank(
         static_cast<uint8_t>(bank_msb_[channel]));
@@ -543,11 +536,38 @@ void PluginRouter::record_vl_setup_sysex(
     vl_setup_.push_back(std::move(event));
 }
 
+void PluginRouter::apply_xg_part_sysex(const std::vector<uint8_t>& bytes) {
+    uint8_t part = 0;
+    uint8_t low = 0;
+    const uint8_t* data = nullptr;
+    size_t len = 0;
+    if (!decode_xg_part_sysex(bytes, part, low, data, len) || len == 0) {
+        return;
+    }
+    if (low == 0x04) {
+        const uint8_t channel = data[0] & 0x7F;
+        part_rcv_channel_[part] = channel >= 0x40 ? 127 : channel;
+        return;
+    }
+    const uint8_t channel = part_rcv_channel_[part];
+    if (channel >= 16) {
+        return;
+    }
+    if (low == 0x01) {
+        bank_msb_[channel] = data[0] & 0x7F;
+    } else if (low == 0x02) {
+        bank_lsb_[channel] = data[0] & 0x7F;
+    } else if (low == 0x40) {
+        bank_select_receive_[channel] = (data[0] & 0x7F) != 0;
+    }
+}
+
 void PluginRouter::send_vl_sysex(PvlEngine& engine,
                                  const std::vector<uint8_t>& bytes,
                                  uint8_t source_channel,
                                  uint8_t native_channel) {
-    const VlSysexRoute route = route_vl_sysex(bytes, source_channel);
+    const VlSysexRoute route =
+        route_vl_sysex(bytes, part_rcv_channel_, source_channel);
     if (route == VlSysexRoute::pass_through) {
         engine.send_long(bytes);
         return;
@@ -747,14 +767,14 @@ void PluginRouter::reset_pvl_playback() {
     vl_setup_.clear();
     vl_setup_sysex_bytes_ = 0;
     vl_setup_frozen_ = false;
-    reset_routing();
 }
 
-void PluginRouter::process_vl_sysex(const std::vector<uint8_t>& bytes) {
+void PluginRouter::process_vl_sysex(const std::vector<uint8_t>& bytes,
+                                    bool reset) {
     if (!pvl_active_) {
         return;
     }
-    if (is_system_reset(bytes)) {
+    if (reset) {
         reset_pvl_playback();
     }
     record_vl_setup_sysex(bytes);
@@ -942,16 +962,24 @@ void PluginRouter::process_long(const std::vector<uint8_t>& bytes,
     if (bytes.empty()) {
         return;
     }
+    const SysExInfo info = classify_sysex(bytes);
+    const bool reset = is_reset_sysex(info);
     base_long(bytes);
-    if (is_system_reset(bytes)) {
+    if (reset) {
         reset_routing();
+        if (info.kind == SysExKind::GmReset) {
+            bank_select_receive_.fill(false);
+        }
+    } else {
+        apply_xg_part_sysex(bytes);
     }
     if (pvl_active_) {
         try {
-            process_vl_sysex(bytes);
+            process_vl_sysex(bytes, reset);
         } catch (const std::exception& error) {
             if (options_.verbose) {
-                std::fprintf(stderr, "PVL disabled after SysEx failure: %s\n",
+                std::fprintf(stderr,
+                             "PVL disabled after SysEx failure: %s\n",
                              error.what());
             }
             disable_pvl();

@@ -141,6 +141,7 @@ private:
 
     void record_vl_setup_short(uint8_t channel, uint32_t packed);
     void record_vl_setup_sysex(const std::vector<uint8_t>& bytes);
+    void apply_xg_part_sysex(const std::vector<uint8_t>& bytes);
     void send_vl_sysex(PvlEngine& engine, const std::vector<uint8_t>& bytes,
                        uint8_t source_channel, uint8_t native_channel);
     void send_vl_short(PvlEngine& engine, uint32_t packed,
@@ -154,7 +155,7 @@ private:
                         uint8_t native_channel);
     bool ensure_voice_engine(uint8_t voice_index, uint8_t source_channel);
     bool process_vl_short(uint32_t packed);
-    void process_vl_sysex(const std::vector<uint8_t>& bytes);
+    void process_vl_sysex(const std::vector<uint8_t>& bytes, bool reset);
     void reset_pvl_playback();
 
     Options options_;
@@ -169,6 +170,8 @@ private:
 
     std::array<int, 16> bank_msb_{};
     std::array<int, 16> bank_lsb_{};
+    std::array<uint8_t, 16> part_rcv_channel_{};
+    std::array<bool, 16> bank_select_receive_{};
     std::array<std::array<uint16_t, 128>, 16> held_vl_notes_{};
     std::array<std::array<uint16_t, 128>, 16> held_xg_notes_{};
     std::array<bool, 16> held_vl_sustain_{};

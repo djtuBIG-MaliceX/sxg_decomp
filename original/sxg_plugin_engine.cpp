@@ -2,6 +2,7 @@
 
 #include "sxg_pvl_engine.hpp"
 #include "sxg_sg_engine.hpp"
+#include "sxg_sysex.hpp"
 
 #include <algorithm>
 #include <array>
@@ -59,6 +60,7 @@ uint32_t remapShortMessage(uint32_t packed, uint8_t native_channel) {
 }
 
 VlSysexRoute routeVlSysex(const std::vector<uint8_t>& bytes,
+                          const std::array<uint8_t, 16>& part_channels,
                           uint8_t source_channel) {
     const bool xg_parameter = bytes.size() >= 9 && bytes[0] == 0xF0 &&
                               bytes[1] == 0x43 && bytes[3] == kVlModelId;
@@ -66,8 +68,10 @@ VlSysexRoute routeVlSysex(const std::vector<uint8_t>& bytes,
         return VlSysexRoute::passThrough;
     }
     if (bytes[4] == 0x08 || bytes[4] == 0x09) {
-        return bytes[5] == source_channel ? VlSysexRoute::remapPart
-                                          : VlSysexRoute::drop;
+        const uint8_t part = bytes[5] & 0x0F;
+        return bytes[5] < 16 && part_channels[part] == source_channel
+                   ? VlSysexRoute::remapPart
+                   : VlSysexRoute::drop;
     }
     if (bytes[4] == 0x70 && bytes[5] == 0x00) {
         return bytes[7] == source_channel
@@ -286,26 +290,6 @@ private:
     uint64_t generation_ = 0;
     bool shutdown_ = false;
 };
-
-bool isSystemReset(const std::vector<uint8_t>& bytes) {
-    if (bytes.size() >= 6 && bytes[0] == 0xF0 && bytes[1] == 0x7E &&
-        (bytes[2] == 0x7F || bytes[2] < 0x10) && bytes[3] == 0x09 &&
-        bytes[4] == 0x01) {
-        return true;
-    }
-    if (bytes.size() >= 9 && bytes[0] == 0xF0 && bytes[1] == 0x43 &&
-        bytes[2] == 0x10 && bytes[3] == kVlModelId && bytes[4] == 0x00 &&
-        bytes[5] == 0x00 && bytes[6] == 0x7E && bytes[7] == 0x00) {
-        return true;
-    }
-    if (bytes.size() >= 11 && bytes[0] == 0xF0 && bytes[1] == 0x41 &&
-        bytes[3] == 0x42 && bytes[4] == 0x12 && bytes[5] == 0x40 &&
-        bytes[6] == 0x00 && bytes[7] == 0x7F && bytes[8] == 0x00 &&
-        bytes[9] == 0x41) {
-        return true;
-    }
-    return false;
-}
 
 class VlVoiceAllocator {
 public:
@@ -552,6 +536,8 @@ struct CompositeEngine::Impl {
 
     std::array<uint8_t, 16> bank_msb{};
     std::array<uint8_t, 16> bank_lsb{};
+    std::array<uint8_t, 16> part_rcv_channel{};
+    std::array<bool, 16> bank_select_receive{};
     std::array<std::array<uint16_t, 128>, 16> held_vl_notes{};
     std::array<std::array<uint16_t, 128>, 16> held_xg_notes{};
     std::array<bool, 16> held_vl_sustain{};
@@ -743,9 +729,13 @@ struct CompositeEngine::Impl {
              held_xg_sustain[channel]);
 
         if (operation == 0xB0 && data1 == 0) {
-            bank_msb[channel] = data2;
+            if (bank_select_receive[channel]) {
+                bank_msb[channel] = data2;
+            }
         } else if (operation == 0xB0 && data1 == 32) {
-            bank_lsb[channel] = data2;
+            if (bank_select_receive[channel]) {
+                bank_lsb[channel] = data2;
+            }
         }
 
         const bool isVl = isVlChannel(channel);
@@ -801,6 +791,10 @@ struct CompositeEngine::Impl {
     void resetRouter() {
         bank_msb.fill(0);
         bank_lsb.fill(0);
+        for (uint8_t i = 0; i < 16; ++i) {
+            part_rcv_channel[i] = i;
+        }
+        bank_select_receive.fill(true);
         for (auto& channel : held_vl_notes) {
             channel.fill(0);
         }
@@ -869,7 +863,6 @@ struct CompositeEngine::Impl {
         vl_setup.clear();
         vl_setup_sysex_bytes = 0;
         vl_setup_frozen = false;
-        resetRouter();
     }
 
     void recordVlSetupShort(uint8_t channel, uint32_t packed) {
@@ -936,9 +929,36 @@ struct CompositeEngine::Impl {
         sg_setup.push_back(std::move(event));
     }
 
+    void applyXgPartSysex(const std::vector<uint8_t>& bytes) {
+        uint8_t part = 0;
+        uint8_t low = 0;
+        const uint8_t* data = nullptr;
+        size_t len = 0;
+        if (!decode_xg_part_sysex(bytes, part, low, data, len) || len == 0) {
+            return;
+        }
+        if (low == 0x04) {
+            const uint8_t channel = data[0] & 0x7F;
+            part_rcv_channel[part] = channel >= 0x40 ? 127 : channel;
+            return;
+        }
+        const uint8_t channel = part_rcv_channel[part];
+        if (channel >= 16) {
+            return;
+        }
+        if (low == 0x01) {
+            bank_msb[channel] = data[0] & 0x7F;
+        } else if (low == 0x02) {
+            bank_lsb[channel] = data[0] & 0x7F;
+        } else if (low == 0x40) {
+            bank_select_receive[channel] = (data[0] & 0x7F) != 0;
+        }
+    }
+
     void sendVlSysex(PvlEngine& engine, const std::vector<uint8_t>& bytes,
                      uint8_t source_channel, uint8_t native_channel) {
-        const VlSysexRoute route = routeVlSysex(bytes, source_channel);
+        const VlSysexRoute route =
+            routeVlSysex(bytes, part_rcv_channel, source_channel);
         if (route == VlSysexRoute::passThrough) {
             engine.send_long(bytes);
             return;
@@ -1128,11 +1148,11 @@ struct CompositeEngine::Impl {
         return true;
     }
 
-    void processVlSysex(const std::vector<uint8_t>& bytes) {
+    void processVlSysex(const std::vector<uint8_t>& bytes, bool reset) {
         if (!pvl_active) {
             return;
         }
-        if (isSystemReset(bytes)) {
+        if (reset) {
             resetPvlPlayback();
         }
         recordVlSetupSysex(bytes);
@@ -1346,10 +1366,20 @@ struct CompositeEngine::Impl {
         if (bytes.empty()) {
             return;
         }
+        const SysExInfo info = classify_sysex(bytes);
+        const bool reset = is_reset_sysex(info);
         base->push_long(bytes);
+        if (reset) {
+            resetRouter();
+            if (info.kind == SysExKind::GmReset) {
+                bank_select_receive.fill(false);
+            }
+        } else {
+            applyXgPartSysex(bytes);
+        }
 
         if (pvl_active) {
-            processVlSysex(bytes);
+            processVlSysex(bytes, reset);
         }
 
         if (sg_active && !sg_disabled) {

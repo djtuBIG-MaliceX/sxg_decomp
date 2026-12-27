@@ -586,7 +586,7 @@ void Sgp2Engine::resolve_part_patch(Part& part, int bank_msb, int bank_lsb,
             bank_lsb = bank_msb & 0x7F;
             bank_msb = 119;
         }
-    } else {
+    } else if (!part.bank_from_sysex) {
         normalize_channel10_bank(part.channel, &bank_msb, &bank_lsb);
     }
     const int msb = bank_msb & 0x7F;
@@ -753,6 +753,7 @@ void Sgp2Engine::reset_controllers() {
 void Sgp2Engine::reset() {
     for (auto& voice : voices_) voice = Voice{};
     gs_mode_ = false;
+    gm_mode_ = false;
     reset_master_state();
     for (auto& table : gs_drum_setup_) table.fill(GsDrumOverride{});
     reset_all_parts();
@@ -2417,11 +2418,13 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
     // Bank-select changes are pending until a program change commits the
     // patch. Reference SGP2 keeps the previously resolved voice when only
     // CC0/CC32 changes; note_on arguments mirror that raw bank state.
-    if (bank_msb >= 0) {
-        p.bank_msb = bank_msb & 0x7F;
-    }
-    if (bank_lsb >= 0) {
-        p.bank_lsb = bank_lsb & 0x7F;
+    if (!p.sysex_program_locked && !p.bank_from_sysex) {
+        if (bank_msb >= 0) {
+            p.bank_msb = bank_msb & 0x7F;
+        }
+        if (bank_lsb >= 0) {
+            p.bank_lsb = bank_lsb & 0x7F;
+        }
     }
     (void)program;
     // A silent patch committed by program_change stays silent; bank select
@@ -2772,7 +2775,8 @@ void Sgp2Engine::program_change(int channel, int program) {
     }
     Part& p = parts_[static_cast<size_t>(ch)];
     if (p.xg_raw[0x32] == 0) return;
-    if (p.xg_raw[0x40] == 0) {
+    p.sysex_program_locked = false;
+    if (p.xg_raw[0x40] == 0 && !p.bank_from_sysex) {
         p.bank_msb = 0;
         p.bank_lsb = 0;
     }
@@ -2836,7 +2840,10 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
     if (cc == 66 && p.xg_raw[0x3E] == 0) return;
     if (cc == 67 && p.xg_raw[0x3F] == 0) return;
     if ((cc == 100 || cc == 101) && p.xg_raw[0x36] == 0) return;
-    if ((cc == 98 || cc == 99) && p.xg_raw[0x37] == 0) return;
+    if ((cc == 98 || cc == 99) &&
+        (gm_mode_ || p.xg_raw[0x37] == 0)) {
+        return;
+    }
     if (cc >= 0 && cc < 96) {
         if (static_cast<uint8_t>(cc) == p.xg_raw[0x59]) {
             p.ac_value[0] = static_cast<uint8_t>(v);
@@ -2848,6 +2855,8 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
     switch (cc) {
         case 0:
             p.bank_msb = v;
+            p.sysex_program_locked = false;
+            p.bank_from_sysex = false;
             break;
         case 1:
             p.modulation = v;
@@ -2920,6 +2929,8 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
             break;
         case 32:
             p.bank_lsb = v;
+            p.sysex_program_locked = false;
+            p.bank_from_sysex = false;
             break;
         case 65:
             // SGP2 sub_100267E0 stores a boolean threshold (>= 64).
@@ -3087,6 +3098,7 @@ void Sgp2Engine::apply_xg_parameter(uint32_t address, const uint8_t* data,
             case 0x7F:
                 for (auto& voice : voices_) voice = Voice{};
                 gs_mode_ = false;
+                gm_mode_ = false;
                 reset_master_state();
                 for (auto& table : gs_drum_setup_) {
                     table.fill(GsDrumOverride{});
@@ -3136,10 +3148,18 @@ void Sgp2Engine::apply_xg_parameter(uint32_t address, const uint8_t* data,
                     if (total <= 512) p.element_reserve = requested;
                     break;
                 }
-                case 0x01: p.bank_msb = value; break;
-                case 0x02: p.bank_lsb = value; break;
+                case 0x01:
+                    p.bank_msb = value;
+                    p.bank_from_sysex = true;
+                    break;
+                case 0x02:
+                    p.bank_lsb = value;
+                    p.bank_from_sysex = true;
+                    break;
                 case 0x03:
                     p.program = value;
+                    p.sysex_program_locked = true;
+                    p.bank_from_sysex = true;
                     commit_part_patch(p, p.bank_msb, p.bank_lsb, value);
                     break;
                 case 0x04: p.rcv_channel = static_cast<uint8_t>(value >= 0x40 ? 127 : value); break;
@@ -3441,6 +3461,8 @@ void Sgp2Engine::apply_gs_parameter(uint32_t address, const uint8_t* data,
                 p.bank_msb = bank;
                 p.bank_lsb = 0;
                 p.program = program;
+                p.sysex_program_locked = true;
+                p.bank_from_sysex = true;
                 commit_part_patch(p, bank, 0, program);
             }
             return;
@@ -3749,15 +3771,21 @@ void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
     switch (info.kind) {
         case SysExKind::GmReset:
             gs_mode_ = false;
+            gm_mode_ = true;
             reset_common();
-            for (auto& p : parts_) p.xg_raw[0x40] = 0;
+            for (auto& p : parts_) {
+                p.xg_raw[0x40] = 0;
+                p.xg_raw[0x37] = 0;
+            }
             break;
         case SysExKind::GmOff:
             gs_mode_ = false;
+            gm_mode_ = false;
             reset_common();
             break;
         case SysExKind::Gm2Reset:
             gs_mode_ = false;
+            gm_mode_ = false;
             reset_common();
             for (int ch = 0; ch < kPartCount; ++ch) {
                 Part& p = parts_[static_cast<size_t>(ch)];
@@ -3773,6 +3801,7 @@ void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
         case SysExKind::Tg300bOn:
         case SysExKind::GsReset:
             gs_mode_ = true;
+            gm_mode_ = false;
             reset_common();
             if (parts_.size() > 9) {
                 parts_[9].gs_part_mode = 2;
@@ -3782,6 +3811,7 @@ void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
             break;
         case SysExKind::XgReset:
             gs_mode_ = false;
+            gm_mode_ = false;
             reset_common();
             commit_part_patch(parts_[9], 0x7F, 0, 0);
             break;

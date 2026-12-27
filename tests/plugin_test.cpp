@@ -188,8 +188,10 @@ TEST_CASE("PluginRouter assigns VL voices and suppresses base notes",
     }
     CHECK(energy != 0);
 
-    // A system reset must drop the old routing and let a fresh assignment work.
-    router.process_long({0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7}, base_long);
+    // An XG All Parameter Reset must drop the old routing and let a fresh
+    // assignment work.
+    router.process_long({0xF0, 0x43, 0x10, 0x4C, 0x00, 0x00, 0x7F, 0x00, 0xF7},
+                        base_long);
     router.process_short(static_cast<uint8_t>(0xB0 | channel), 0, 81,
                          base_short);
     router.process_short(static_cast<uint8_t>(0xB0 | channel), 32, 112,
@@ -206,4 +208,144 @@ TEST_CASE("PluginRouter assigns VL voices and suppresses base notes",
                          base_short);
     CHECK(base_note_ons == base_before);
     router.render_bus(bus, 512);
+}
+
+TEST_CASE("PluginRouter routes VL bank selected via XG SysEx identically",
+          "[plugin_router]") {
+    auto render_via = [](bool sysex_bank) {
+        sxg::PluginRouter::Options options;
+        options.pvl_enabled = true;
+        options.pvl_polyphony = 8;
+        options.rate_hz = 44100;
+        sxg::PluginRouter router(options);
+        router.initialize();
+        REQUIRE(router.pvl_active());
+        auto base_short = [](uint8_t, uint8_t, uint8_t) {};
+        auto base_long = [](const std::vector<uint8_t>&) {};
+        const uint8_t channel = 2;
+        if (sysex_bank) {
+            router.process_long(
+                {0xF0, 0x43, 0x10, 0x4C, 0x08, 0x02, 0x01, 81, 0xF7},
+                base_long);
+            router.process_long(
+                {0xF0, 0x43, 0x10, 0x4C, 0x08, 0x02, 0x02, 112, 0xF7},
+                base_long);
+            router.process_long(
+                {0xF0, 0x43, 0x10, 0x4C, 0x08, 0x02, 0x03, 21, 0xF7},
+                base_long);
+        } else {
+            router.process_short(static_cast<uint8_t>(0xB0 | channel), 0, 81,
+                                 base_short);
+            router.process_short(static_cast<uint8_t>(0xB0 | channel), 32, 112,
+                                 base_short);
+            router.process_short(static_cast<uint8_t>(0xC0 | channel), 21, 0,
+                                 base_short);
+        }
+        router.process_long(
+            {0xF0, 0x43, 0x10, 0x4C, 0x70, 0x00, 0x00, channel, 0xF7},
+            base_long);
+        router.process_short(static_cast<uint8_t>(0x90 | channel), 69, 100,
+                             base_short);
+        sxg::PluginBus bus;
+        router.render_bus(bus, 512);
+        return bus;
+    };
+    const sxg::PluginBus cc_bus = render_via(false);
+    const sxg::PluginBus sysex_bus = render_via(true);
+    REQUIRE(cc_bus.frames == sysex_bus.frames);
+    REQUIRE(cc_bus.frames > 0);
+    int64_t energy = 0;
+    for (int i = 0; i < sysex_bus.frames * 2; ++i) {
+        energy += std::abs(sysex_bus.plane[0][static_cast<size_t>(i)]);
+    }
+    CHECK(energy != 0);
+    for (int plane = 0; plane < sxg::kPluginBusPlaneCount; ++plane) {
+        for (int i = 0; i < cc_bus.frames * 2; ++i) {
+            CHECK(cc_bus.plane[static_cast<size_t>(plane)]
+                         [static_cast<size_t>(i)] ==
+                  sysex_bus.plane[static_cast<size_t>(plane)]
+                                [static_cast<size_t>(i)]);
+        }
+    }
+}
+
+TEST_CASE("PluginRouter honors SysEx resets and receive-switch enables",
+          "[plugin_router]") {
+    sxg::PluginRouter::Options options;
+    options.pvl_enabled = true;
+    options.pvl_polyphony = 8;
+    options.rate_hz = 44100;
+    sxg::PluginRouter router(options);
+    router.initialize();
+    REQUIRE(router.pvl_active());
+
+    int base_note_ons = 0;
+    auto base_short = [&](uint8_t status, uint8_t, uint8_t) {
+        if ((status & 0xF0u) == 0x90u) {
+            ++base_note_ons;
+        }
+    };
+    auto base_long = [](const std::vector<uint8_t>&) {};
+    const uint8_t channel = 2;
+    auto select_vl_cc = [&]() {
+        router.process_short(static_cast<uint8_t>(0xB0 | channel), 0, 81,
+                             base_short);
+        router.process_short(static_cast<uint8_t>(0xB0 | channel), 32, 112,
+                             base_short);
+        router.process_short(static_cast<uint8_t>(0xC0 | channel), 21, 0,
+                             base_short);
+    };
+    auto select_vl_sysex = [&]() {
+        router.process_long(
+            {0xF0, 0x43, 0x10, 0x4C, 0x08, 0x02, 0x01, 81, 0xF7}, base_long);
+        router.process_long(
+            {0xF0, 0x43, 0x10, 0x4C, 0x08, 0x02, 0x02, 112, 0xF7}, base_long);
+        router.process_long(
+            {0xF0, 0x43, 0x10, 0x4C, 0x08, 0x02, 0x03, 21, 0xF7}, base_long);
+    };
+    auto assign_voice = [&]() {
+        router.process_long(
+            {0xF0, 0x43, 0x10, 0x4C, 0x70, 0x00, 0x00, channel, 0xF7},
+            base_long);
+    };
+    auto press_note = [&]() {
+        const int before = base_note_ons;
+        router.process_short(static_cast<uint8_t>(0x90 | channel), 69, 100,
+                             base_short);
+        return base_note_ons - before;
+    };
+
+    // All Parameter Reset (00 00 7F) drops the VL bank selection/assignment.
+    select_vl_sysex();
+    assign_voice();
+    CHECK(press_note() == 0);
+    router.process_long({0xF0, 0x43, 0x10, 0x4C, 0x00, 0x00, 0x7F, 0x00, 0xF7},
+                        base_long);
+    CHECK(press_note() == 1);
+
+    // GM On disables Bank Select CC routing until re-enabled via SysEx.
+    select_vl_cc();
+    assign_voice();
+    CHECK(press_note() == 0);
+    router.process_long({0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7}, base_long);
+    select_vl_cc();
+    assign_voice();
+    CHECK(press_note() == 1);
+    router.process_long(
+        {0xF0, 0x43, 0x10, 0x4C, 0x08, 0x02, 0x40, 0x01, 0xF7}, base_long);
+    select_vl_cc();
+    assign_voice();
+    CHECK(press_note() == 0);
+
+    // Receive Bank Select off blocks CC0/32 routing, but XG SysEx part
+    // bank/program selection is not gated by that switch.
+    router.process_long({0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7}, base_long);
+    router.process_long(
+        {0xF0, 0x43, 0x10, 0x4C, 0x08, 0x02, 0x40, 0x00, 0xF7}, base_long);
+    select_vl_cc();
+    assign_voice();
+    CHECK(press_note() == 1);
+    select_vl_sysex();
+    assign_voice();
+    CHECK(press_note() == 0);
 }

@@ -324,6 +324,162 @@ TEST_CASE("NativeEngine XG/GS pitch bend SysEx honor allow_extended_pitch_bend")
     CHECK(engine.part(3).pitch_bend_range == 12);
 }
 
+TEST_CASE("NativeEngine XG SysEx program selection is authoritative") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto meta = sxg::Metadata::parse(make_native_melodic_metadata());
+    std::vector<uint8_t> wave(64, 0);
+    sxg::NativeEngine engine;
+    engine.configure(params, render, wave, &meta);
+    auto xg_part = [](uint8_t part, uint8_t low, uint8_t value) {
+        return std::vector<uint8_t>{0xF0, 0x43, 0x10, 0x4C, 0x08,
+                                    part, low, value, 0xF7};
+    };
+
+    // Receive Bank Select and Program Change switches off: XG SysEx part
+    // bank/program selection is not gated by MIDI receive switches.
+    engine.sysex(xg_part(0, 0x40, 0));
+    engine.sysex(xg_part(0, 0x32, 0));
+    engine.sysex(xg_part(0, 0x01, 121));
+    engine.sysex(xg_part(0, 0x02, 0));
+    engine.sysex(xg_part(0, 0x03, 0x50));
+    CHECK(engine.part(0).active_bank_msb == 121);
+    CHECK(engine.part(0).active_bank_lsb == 0);
+    CHECK(engine.part(0).active_program == 0x50);
+    CHECK(engine.part(0).sysex_program_locked);
+    CHECK(engine.part(0).bank_from_sysex);
+
+    // MIDI PC is still blocked while Receive Program Change is off.
+    engine.program_change(0, 0x22);
+    CHECK(engine.part(0).active_program == 0x50);
+
+    // Stale frontend note-on bank/program arguments must not overwrite the
+    // SysEx-selected pending state, even with Bank Select receive off.
+    engine.note_on(0, 60, 100, 0, 0, 0);
+    CHECK(engine.part(0).bank_msb == 121);
+    CHECK(engine.part(0).bank_lsb == 0);
+    CHECK(engine.part(0).program == 0x50);
+
+    // Re-enable PC receive: PC keeps the SysEx-selected bank even though
+    // Bank Select receive remains off.
+    engine.sysex(xg_part(0, 0x32, 1));
+    engine.program_change(0, 0x22);
+    CHECK(engine.part(0).active_bank_msb == 121);
+    CHECK(engine.part(0).active_bank_lsb == 0);
+    CHECK(engine.part(0).active_program == 0x22);
+    CHECK_FALSE(engine.part(0).sysex_program_locked);
+    CHECK(engine.part(0).bank_from_sysex);
+
+    // A stale note-on after PC must not restore the player's cached bank.
+    engine.note_on(0, 60, 100, 0, 0, 0x22);
+    CHECK(engine.part(0).bank_msb == 121);
+    CHECK(engine.part(0).bank_lsb == 0);
+
+    // Re-enabling Bank Select lets CC0/32 take over again.
+    engine.sysex(xg_part(0, 0x40, 1));
+    engine.control_change(0, 0, 81);
+    engine.control_change(0, 32, 112);
+    engine.program_change(0, 0x15);
+    CHECK(engine.part(0).active_bank_msb == 81);
+    CHECK(engine.part(0).active_bank_lsb == 112);
+    CHECK(engine.part(0).active_program == 0x15);
+    CHECK_FALSE(engine.part(0).bank_from_sysex);
+
+    // XG All Parameter Reset clears the SysEx locks and pending state.
+    engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x00, 0x00, 0x7F, 0x00, 0xF7});
+    CHECK_FALSE(engine.part(0).sysex_program_locked);
+    CHECK_FALSE(engine.part(0).bank_from_sysex);
+    CHECK(engine.part(0).active_bank_msb == 0);
+    CHECK(engine.part(0).active_bank_lsb == 0);
+    CHECK(engine.part(0).active_program == 0);
+
+    // Channel 10 default-drum reservation applies to Bank Select CC, not XG
+    // SysEx part bank/program selection.
+    engine.sysex(xg_part(9, 0x01, 121));
+    engine.sysex(xg_part(9, 0x02, 0));
+    engine.sysex(xg_part(9, 0x03, 0));
+    CHECK(engine.part(9).active_bank_msb == 121);
+    engine.sysex({0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7});  // GM On
+    engine.sysex(xg_part(9, 0x01, 0));
+    engine.sysex(xg_part(9, 0x02, 1));
+    engine.sysex(xg_part(9, 0x03, 0));
+    CHECK(engine.part(9).active_bank_msb == 0);
+}
+
+TEST_CASE("NativeEngine GM mode ignores NRPN and Bank Select CC") {
+    ConfiguredEngine fixture;
+    auto& engine = fixture.engine;
+    auto xg_part = [](uint8_t part, uint8_t low, uint8_t value) {
+        return std::vector<uint8_t>{0xF0, 0x43, 0x10, 0x4C, 0x08,
+                                    part, low, value, 0xF7};
+    };
+    engine.sysex({0xF0, 0x7E, 0x7F, 0x09, 0x01, 0xF7});  // GM On
+    CHECK(engine.part(0).xg_raw[0x37] == 0);
+    CHECK(engine.part(0).xg_raw[0x40] == 0);
+
+    // NRPN is ignored in GM mode even if the receive switch is re-enabled.
+    const uint8_t brightness = engine.part(0).brightness;
+    engine.control_change(0, 99, 1);
+    engine.control_change(0, 98, 0x20);
+    engine.control_change(0, 6, 0);
+    CHECK(engine.part(0).brightness == brightness);
+    engine.sysex(xg_part(0, 0x37, 1));
+    engine.control_change(0, 99, 1);
+    engine.control_change(0, 98, 0x20);
+    engine.control_change(0, 6, 127);
+    CHECK(engine.part(0).brightness == brightness);
+
+    // XG SysEx part selection works in GM mode.
+    engine.sysex(xg_part(0, 0x01, 0));
+    engine.sysex(xg_part(0, 0x02, 1));
+    engine.sysex(xg_part(0, 0x03, 0x33));
+    CHECK(engine.part(0).active_bank_lsb == 1);
+    CHECK(engine.part(0).active_program == 0x33);
+
+    // CC Bank Select remains ignored until its receive switch is re-enabled.
+    engine.control_change(0, 0, 0);
+    engine.control_change(0, 32, 0);
+    engine.program_change(0, 0x34);
+    CHECK(engine.part(0).active_bank_lsb == 1);
+    CHECK(engine.part(0).active_program == 0x34);
+    engine.sysex(xg_part(0, 0x40, 1));
+    engine.control_change(0, 0, 0);
+    engine.control_change(0, 32, 0);
+    engine.program_change(0, 0x34);
+    CHECK(engine.part(0).active_bank_lsb == 0);
+    CHECK(engine.part(0).active_program == 0x34);
+}
+
+TEST_CASE("NativeEngine XG SysEx bank selection enables channel 10 melodic part") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto meta = sxg::Metadata::parse(make_native_melodic_metadata());
+    auto render_channel = [&](int channel, uint8_t part) {
+        std::vector<uint8_t> wave(64, 0);
+        sxg::NativeEngine engine;
+        engine.configure(params, render, wave, &meta);
+        engine.set_sample_rate(44100);
+        auto xg_part = [](uint8_t p, uint8_t low, uint8_t value) {
+            return std::vector<uint8_t>{0xF0, 0x43, 0x10, 0x4C, 0x08,
+                                        p, low, value, 0xF7};
+        };
+        engine.sysex(xg_part(part, 0x01, 0));
+        engine.sysex(xg_part(part, 0x02, 0));
+        engine.sysex(xg_part(part, 0x03, 0));
+        REQUIRE(engine.note_on(channel, 60, 100, 0, 0, 0));
+        std::vector<int16_t> pcm(512 * 2, 0);
+        engine.render_block(512, pcm.data());
+        return pcm;
+    };
+    const std::vector<int16_t> channel0 = render_channel(0, 0);
+    const std::vector<int16_t> channel9 = render_channel(9, 9);
+    REQUIRE(channel0 == channel9);
+}
+
 TEST_CASE("NativeEngine CC126/CC127 mono/poly ignore controller value") {
     sxg::ParamTables params = sxg::parse_param_tables(
         sxg::embedded::param_tables, sxg::embedded::param_tables_size);

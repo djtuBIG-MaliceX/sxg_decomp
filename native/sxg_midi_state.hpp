@@ -15,6 +15,10 @@ struct PartState {
     uint8_t bank_lsb = 0;
     uint8_t program = 0;
     bool sysex_program_locked = false;
+    // Pending bank was written by an XG/GS Multi Part SysEx message, not by
+    // MIDI Bank Select CC. Bank Select receive-disabled rules must not
+    // override it; an accepted CC0/32 clears it.
+    bool bank_from_sysex = false;
     // Resolved patch committed by program change/reset (original driver
     // pending-vs-active split and capital-tone fallback state).
     uint8_t active_bank_msb = 0;

@@ -14,6 +14,7 @@ void PartState::reset_midi() {
     bank_lsb = 0;
     program = 0;
     sysex_program_locked = false;
+    bank_from_sysex = false;
     active_bank_msb = 0;
     active_bank_lsb = 0;
     active_program = 0;
@@ -107,14 +108,22 @@ void PartState::reset_gs() {
 
 void PartState::apply_cc(uint8_t cc, uint8_t value) {
     switch (cc) {
-        case 0: bank_msb = value; sysex_program_locked = false; break;
+        case 0:
+            bank_msb = value;
+            sysex_program_locked = false;
+            bank_from_sysex = false;
+            break;
         case 1: modulation = value; break;
         case 5: portamento_time = value; break;
         case 6: data_entry = static_cast<uint16_t>((data_entry & 0x7Fu) | (value << 7)); break;
         case 7: volume = value; break;
         case 10: pan = value; break;
         case 11: expression = value; break;
-        case 32: bank_lsb = value; sysex_program_locked = false; break;
+        case 32:
+            bank_lsb = value;
+            sysex_program_locked = false;
+            bank_from_sysex = false;
+            break;
         case 38: data_entry = static_cast<uint16_t>((data_entry & 0x3F80u) | (value & 0x7Fu)); break;
         case 64: sustain = value >= 64; break;
         case 65: portamento = value >= 64; break;

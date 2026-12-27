@@ -173,6 +173,27 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
     return info;
 }
 
+bool decode_xg_part_sysex(const std::vector<uint8_t>& bytes, uint8_t& part,
+                          uint8_t& low, const uint8_t*& data, size_t& len) {
+    if (bytes.size() < 8 || bytes[0] != 0xF0 || bytes[1] != 0x43 ||
+        (bytes[2] & 0xF0) != 0x10 || bytes[3] != 0x4C ||
+        bytes[4] != 0x08) {
+        return false;
+    }
+    size_t end = bytes.size();
+    if (bytes.back() == 0xF7) {
+        --end;
+    }
+    if (end <= 7 || bytes[5] >= 16) {
+        return false;
+    }
+    part = bytes[5];
+    low = bytes[6] & 0x7F;
+    data = bytes.data() + 7;
+    len = end - 7;
+    return true;
+}
+
 bool is_reset_sysex(const SysExInfo& info) {
     switch (info.kind) {
         case SysExKind::GmReset:

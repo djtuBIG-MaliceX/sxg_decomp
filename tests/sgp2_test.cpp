@@ -1708,6 +1708,64 @@ TEST_CASE("SGP2 capital-tone fallback follows reference rules") {
     REQUIRE(channel10.note_on(9, 59, 100));
 }
 
+TEST_CASE("SGP2 XG SysEx program selection is authoritative") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_fallback_metadata());
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(12000 + 500 * f);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 32);
+    auto xg_part = [](uint8_t part, uint8_t low, uint8_t value) {
+        return std::vector<uint8_t>{0xF0, 0x43, 0x10, 0x4C, 0x08,
+                                    part, low, value, 0xF7};
+    };
+    auto can_play = [&](int key) {
+        engine.all_sound_off();
+        const bool started = engine.note_on(0, key, 100);
+        engine.all_sound_off();
+        return started;
+    };
+
+    // Receive Bank Select off; XG SysEx still selects bank 0/1 program 6
+    // (voice with zone key 55).
+    engine.sysex(xg_part(0, 0x40, 0));
+    engine.sysex(xg_part(0, 0x01, 0));
+    engine.sysex(xg_part(0, 0x02, 1));
+    engine.sysex(xg_part(0, 0x03, 6));
+    REQUIRE(can_play(55));
+    REQUIRE_FALSE(can_play(52));
+
+    // Frontend note-on bank arguments are stale (0/0) but must not replace
+    // the SysEx-selected pending bank.
+    engine.all_sound_off();
+    REQUIRE(engine.note_on(0, 55, 100, 0, 0, 0));
+    engine.all_sound_off();
+    engine.program_change(0, 5);
+    REQUIRE(can_play(54));   // bank 0/1 program 5
+    REQUIRE_FALSE(can_play(51));  // bank 0/0 program 5 would be key 51
+
+    // Re-enabling Bank Select lets CC0/32 take over again.
+    engine.sysex(xg_part(0, 0x40, 1));
+    engine.control_change(0, 0, 0);
+    engine.control_change(0, 32, 0);
+    engine.program_change(0, 6);
+    REQUIRE(can_play(52));
+    REQUIRE_FALSE(can_play(55));
+
+    // Channel 10 default-drum normalization applies to Bank Select, not XG
+    // SysEx part bank/program selection.
+    engine.sysex(xg_part(9, 0x01, 0));
+    engine.sysex(xg_part(9, 0x02, 1));
+    engine.sysex(xg_part(9, 0x03, 6));
+    engine.all_sound_off();
+    REQUIRE(engine.note_on(9, 55, 100));
+    engine.all_sound_off();
+    REQUIRE_FALSE(engine.note_on(9, 58, 100));
+}
+
 TEST_CASE("SGP2 drum pitch centers at key 60 and applies parameter base tuning") {
     // Bank 127/0 drum voice: sample root 46 (A#2), sample coarse -24
     // semitones, fine +4; parameter base-block coarse +4 semitones. The

@@ -151,9 +151,15 @@ driver with image base `0x10000` and entry point `0xf5180` (`DriverEntry`).
  - [`09-effect-parity-validation.md`](09-effect-parity-validation.md) —
    effect-driver port status, five-file 30 s validation, original-vs-VST
    discrepancies, and the 33-file `Awm_songs/` corpus sweep.
- - [`10-platform-workers.md`](10-platform-workers.md) — 32-bit worker helper
-   protocol, 64-bit launcher/32-bit standalone matrix, native Linux PE
-   execution (driver and VST, no Wine), and audio/MIDI device selection.
+- [`10-platform-workers.md`](10-platform-workers.md) — 32-bit worker helper
+  protocol, 64-bit launcher/32-bit standalone matrix, native Linux PE
+  execution (driver and VST, no Wine), and audio/MIDI device selection.
+- [`11-pvl-sg-native-reconstruction.md`](11-pvl-sg-native-reconstruction.md) —
+  portable PolyVL/Speech Generation cores, plugin router, bus injection, and
+  reference/plugin parity evidence.
+- [`12-xg-sysex-ledger.md`](12-xg-sysex-ledger.md) — single-page ledger of
+  every Studio4All XG SysEx command with NativeEngine/SGP2/router status and
+  verification evidence.
  - [`SXG_ORIGINAL_VXD_MAP.md`](../xg9x/SXG_ORIGINAL_VXD_MAP.md) — Windows 9x
    base VxD entrypoints, ring-3 wrappers, PolyVL/Speech Generation entrypoints,
    VEH/service shims, and command-20 PVL/SG bus integration.
