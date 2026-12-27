@@ -47,7 +47,7 @@ cmake --build build-win64 --config Release
 
 ### Linux and macOS support
 
-The root `CMakeLists.txt` adds `original/` on x86/x64 Windows and Linux; non-x86 targets such as Windows ARM64 and Linux ARM (ARMv7 `armhf` and AArch64/ARM64) build only the portable native CLI tools and CLAP plugin because the original-driver/VST hooks are x86-only. 32-bit Windows/Linux builds link the original/VST hosts directly in-process; 64-bit Windows/Linux builds produce launchers that spawn the 32-bit worker helper. On Linux the worker is a native 32-bit ELF process that maps/executes the original PE driver and loads the VST PE DLL via a small in-process PE loader and Win32 shim layer; Wine is not required. See [`docs/10-platform-workers.md`](docs/10-platform-workers.md) for the protocol, build matrix, ARM cross-build instructions, and 32-bit Linux instructions. On Linux, install `cmake`, `ninja-build`, `g++`, `pkg-config`, and `libasound2-dev` (plus `g++-multilib` and `libasound2-dev:i386` for 32-bit x86 builds, or the `gcc-arm-linux-gnueabihf`/`gcc-aarch64-linux-gnu` cross toolchains with `libasound2-dev:armhf`/`libasound2-dev:arm64` for ARM). Cross-compilation toolchain files live under `cmake/toolchains/`. Windows ARM64 builds natively with the Visual Studio ARM64 toolchain (`-A ARM64 -DSXG_BUILD_VST2=OFF`). On macOS the native audio/MIDI backends link `AudioToolbox`, `CoreAudio`, `CoreMIDI`, and `CoreFoundation`; the CLAP target builds a bundled `SXG Native.clap` (`Contents/MacOS`, `Info.plist`), with ad-hoc signing left as future work. Every player CLI exposes `--list-devices`; `sxg_native_play` supports `--audio-device N|NAME` in addition to `--midi-device N`.
+The root `CMakeLists.txt` adds `original/` on x86/x64 Windows and Linux; non-x86 targets such as Windows ARM64 and Linux ARM (ARMv7 `armhf` and AArch64/ARM64) build only the portable native CLI tools and CLAP plugin because the original-driver/VST hooks are x86-only. 32-bit Windows/Linux builds link the original/VST hosts directly in-process; 64-bit Windows/Linux builds produce launchers that spawn the 32-bit worker helper. On Linux the worker is a native 32-bit ELF process that maps/executes the original PE driver and loads the VST PE DLL via a small in-process PE loader and Win32 shim layer; Wine is not required. See [`docs/10-platform-workers.md`](docs/10-platform-workers.md) for the protocol, build matrix, ARM cross-build instructions, and 32-bit Linux instructions. On Linux, install `cmake`, `ninja-build`, `g++`, `pkg-config`, and `libasound2-dev` (plus `g++-multilib` and `libasound2-dev:i386` for 32-bit x86 builds, or the `gcc-arm-linux-gnueabihf`/`gcc-aarch64-linux-gnu` cross toolchains with `libasound2-dev:armhf`/`libasound2-dev:arm64` for ARM). Cross-compilation toolchain files live under `cmake/toolchains/`. Windows ARM64 builds natively with the Visual Studio ARM64 toolchain (`-A ARM64 -DSXG_BUILD_VST2=OFF`). On macOS the native audio/MIDI backends link `AudioToolbox`, `CoreAudio`, `CoreMIDI`, and `CoreFoundation`; the CLAP target builds a bundled `SXG-Native.clap` (`Contents/MacOS`, `Info.plist`), with ad-hoc signing left as future work. Every player CLI exposes `--list-devices`; `sxg_native_play` supports `--audio-device N|NAME` in addition to `--midi-device N`.
 
 ## Reverse-engineering inputs
 
@@ -144,10 +144,10 @@ cmake -S . -B build
 cmake --build build --config Release
 ```
 
-The build produces `SXG Native.clap` (under `build/native/Release/` on
+The build produces `SXG-Native.clap` (under `build/native/Release/` on
 multi-config generators), a CLAP synthesizer instrument with MIDI input and
 stereo audio output. It uses the `extern/clap` submodule for the CLAP headers.
-On Windows the build also produces `build/native/Release/SXG Native.dll`, a
+On Windows the build also produces `build/native/Release/SXG-Native.dll`, a
 VST 2.4 instrument with unique ID `GXYS` and no editor. Both plugins report the
 name `SXG Native`; the CLAP plugin ID (`com.codingchords.GSYX`) and VST2
 unique ID (`GXYS`) are unchanged. The VST2 ABI is declared independently in
@@ -156,10 +156,10 @@ the original `sxgbin41.tbl` and `sxgwave4.tbl` through `SYXG50_DATA_DIR`, the
 current directory, or an ancestor of the plugin path:
 
 ```bash
-SYXG50_DATA_DIR=/path/to/original/files savihost "SXG Native.clap"
+SYXG50_DATA_DIR=/path/to/original/files savihost SXG-Native.clap
 ```
 
-`sxg_vst2_probe.exe` loads `SXG Native.dll` without a DAW and checks its ABI,
+`sxg_vst2_probe.exe` loads `SXG-Native.dll` without a DAW and checks its ABI,
 stereo instrument declaration, `GXYS` ID, MIDI input, and finite output; pass
 `--audio` with the ROM banks present to also require audible audio. CI builds
 the VST2 DLL for 32-bit and 64-bit Windows and runs the probe. Both plugins
@@ -199,8 +199,8 @@ sxg_native_play --offline --fast-midi --wav out.fast.wav song.mid
 
 ### Native configuration (`config.ini`)
 
-`sxg_native_play`, `sxg_native_tool native-render`, `SXG Native.clap`, and the
-Windows `SXG Native.dll` load defaults from `config.ini`. Search order is
+`sxg_native_play`, `sxg_native_tool native-render`, `SXG-Native.clap`, and the
+Windows `SXG-Native.dll` load defaults from `config.ini`. Search order is
 `SYXG50_CONFIG` override, the executable/plugin directory and its ancestors,
 then the current working directory. For the CLAP and VST2 plugins the
 directory containing the plugin comes before the working directory. CLI flags
@@ -240,8 +240,8 @@ clamp on RPN 0/0 pitch-bend sensitivity and RPN 0/2 coarse tuning; default
 false keeps the existing clamp.
 
 `pvl` and `sg` select the portable PolyVL and Speech Generation plugin
-reconstructions in `sxg_native_play`, `SXG Native.clap`, and
-`SXG Native.dll`. Both default to enabled (built-in and in the checked-in
+reconstructions in `sxg_native_play`, `SXG-Native.clap`, and
+`SXG-Native.dll`. Both default to enabled (built-in and in the checked-in
 `config.ini`); set either key to `false` or pass `--no-pvl`/`--no-sg` to
 `sxg_native_play` to disable. Matching VL-bank (`33`/`81`/`97`) channels, VL
 SysEx voice assignments (`F0 43 10 4C 70 00 vv cc F7`), and SG model `0x5D`

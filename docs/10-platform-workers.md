@@ -167,9 +167,9 @@ ARMv7 is the same with `armhf`, `gcc-arm-linux-gnueabihf`,
 `cmake/toolchains/linux-armv7.cmake`. On Ubuntu amd64 hosts, add the
 `ports.ubuntu.com/ubuntu-ports` source for the target architecture (the
 nightly workflow configures this automatically). No emulator is configured:
-the nightly CI jobs use Ubuntu ports multiarch packages for the target ALSA
-headers, cross-compile the native tools and CLAP plugin with tests disabled,
-and verify the produced ELF architectures.
+the nightly CI jobs run on `ubuntu-24.04`, use Ubuntu ports multiarch packages
+for the target ALSA headers, cross-compile the native tools and CLAP plugin
+with tests disabled, and verify the produced ELF architectures.
 
 ## Audio/MIDI device selection
 

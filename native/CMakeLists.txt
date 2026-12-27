@@ -176,7 +176,12 @@ if(SXG_BUILD_CLAP AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../extern/clap/include
         ${CMAKE_CURRENT_SOURCE_DIR}/../extern/clap/include
     )
     target_link_libraries(sxg_plugin_clap PRIVATE sxg_plugin_core)
-    set_target_properties(sxg_plugin_clap PROPERTIES OUTPUT_NAME "SXG Native")
+    set_target_properties(sxg_plugin_clap PROPERTIES
+        OUTPUT_NAME "SXG-Native"
+        # Keep MSVC's import library/export file out of the Release directory so
+        # the CLAP and VST2 targets do not race on the same SXG-Native.lib/exp.
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/plugin_clap_lib"
+    )
     if(APPLE)
         set_target_properties(sxg_plugin_clap PROPERTIES
             BUNDLE TRUE
@@ -209,9 +214,10 @@ if(SXG_BUILD_VST2 AND WIN32)
     )
     target_link_libraries(sxg_plugin_vst2 PRIVATE sxg_plugin_core)
     set_target_properties(sxg_plugin_vst2 PROPERTIES
-        OUTPUT_NAME "SXG Native"
+        OUTPUT_NAME "SXG-Native"
         PREFIX ""
         SUFFIX ".dll"
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/plugin_vst2_lib"
     )
     target_compile_options(sxg_plugin_vst2 PRIVATE
         $<$<CXX_COMPILER_ID:MSVC>:/W3>

@@ -80,8 +80,8 @@ jobs:
           }
           $nativePlay = 'build-win32/native/Release/sxg_native_play.exe'
           $nativeTool = 'build-win32/native/Release/sxg_native_tool.exe'
-          $clap = 'build-win32/native/Release/SXG Native.clap'
-          $vst2 = 'build-win32/native/Release/SXG Native.dll'
+          $clap = 'build-win32/native/Release/SXG-Native.clap'
+          $vst2 = 'build-win32/native/Release/SXG-Native.dll'
           $vst2Probe = 'build-win32/native/Release/sxg_vst2_probe.exe'
           $originalPlay = 'build-win32/original/Release/sxg_original_play.exe'
           $vstPlay = 'build-win32/original/Release/sxg_vst_play.exe'
@@ -104,8 +104,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
           Copy-Item build-win32/native/Release/sxg_native_play.exe $stage
           Copy-Item build-win32/native/Release/sxg_native_tool.exe $stage
-          Copy-Item 'build-win32/native/Release/SXG Native.clap' $stage
-          Copy-Item 'build-win32/native/Release/SXG Native.dll' $stage
+          Copy-Item 'build-win32/native/Release/SXG-Native.clap' $stage
+          Copy-Item 'build-win32/native/Release/SXG-Native.dll' $stage
           Copy-Item build-win32/native/Release/sxg_vst2_probe.exe $stage
           Copy-Item build-win32/original/Release/sxg_original_play.exe $stage
           Copy-Item build-win32/original/Release/sxg_vst_play.exe $stage
@@ -181,8 +181,8 @@ jobs:
           }
           $nativePlay = 'build-win64/native/Release/sxg_native_play.exe'
           $nativeTool = 'build-win64/native/Release/sxg_native_tool.exe'
-          $clap = 'build-win64/native/Release/SXG Native.clap'
-          $vst2 = 'build-win64/native/Release/SXG Native.dll'
+          $clap = 'build-win64/native/Release/SXG-Native.clap'
+          $vst2 = 'build-win64/native/Release/SXG-Native.dll'
           $vst2Probe = 'build-win64/native/Release/sxg_vst2_probe.exe'
           $originalPlay = 'build-win64/original/Release/sxg_original_play.exe'
           $vstPlay = 'build-win64/original/Release/sxg_vst_play.exe'
@@ -203,8 +203,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage, dist, "$stage/worker" | Out-Null
           Copy-Item build-win64/native/Release/sxg_native_play.exe $stage
           Copy-Item build-win64/native/Release/sxg_native_tool.exe $stage
-          Copy-Item 'build-win64/native/Release/SXG Native.clap' $stage
-          Copy-Item 'build-win64/native/Release/SXG Native.dll' $stage
+          Copy-Item 'build-win64/native/Release/SXG-Native.clap' $stage
+          Copy-Item 'build-win64/native/Release/SXG-Native.dll' $stage
           Copy-Item build-win64/native/Release/sxg_vst2_probe.exe $stage
           Copy-Item build-win64/original/Release/sxg_original_play.exe $stage
           Copy-Item build-win64/original/Release/sxg_vst_play.exe $stage
@@ -277,7 +277,7 @@ jobs:
           }
           $nativePlay = 'build-win-arm64/native/Release/sxg_native_play.exe'
           $nativeTool = 'build-win-arm64/native/Release/sxg_native_tool.exe'
-          $clap = 'build-win-arm64/native/Release/SXG Native.clap'
+          $clap = 'build-win-arm64/native/Release/SXG-Native.clap'
           Assert-Arm64Pe $nativePlay
           Assert-Arm64Pe $nativeTool
           Assert-Arm64Pe $clap
@@ -291,7 +291,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
           Copy-Item build-win-arm64/native/Release/sxg_native_play.exe $stage
           Copy-Item build-win-arm64/native/Release/sxg_native_tool.exe $stage
-          Copy-Item 'build-win-arm64/native/Release/SXG Native.clap' $stage
+          Copy-Item 'build-win-arm64/native/Release/SXG-Native.clap' $stage
           if (-not (Test-Path config.ini)) { throw 'config.ini is missing from the repository' }
           if (-not (Test-Path LICENSE.md)) { throw 'LICENSE.md is missing from the repository' }
           Copy-Item config.ini, LICENSE.md $stage
@@ -305,7 +305,7 @@ jobs:
           retention-days: 7
 
   linux-x86:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -340,7 +340,7 @@ jobs:
           set -e
           stage=stage/sxg_decomp-linux-x86
           mkdir -p "$stage/worker" dist
-          cp build-linux-x86/native/sxg_native_play build-linux-x86/native/sxg_native_tool "build-linux-x86/native/SXG Native.clap" "$stage/"
+          cp build-linux-x86/native/sxg_native_play build-linux-x86/native/sxg_native_tool "build-linux-x86/native/SXG-Native.clap" "$stage/"
           cp build-linux-x86/original/sxg_original_play build-linux-x86/original/sxg_vst_play "$stage/"
           cp build-linux-x86/original/sxg_original_worker build-linux-x86/original/sxg_vst_worker "$stage/worker/"
           cp config.ini LICENSE.md "$stage/"
@@ -364,7 +364,7 @@ jobs:
 
   linux-x64:
     needs: linux-x86
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -407,14 +407,14 @@ jobs:
           ./build-linux/native/sxg_native_tool --help >/dev/null 2>&1 || test $? -eq 2
           ./build-linux/original/sxg_original_play --help >/dev/null 2>&1
           ./build-linux/original/sxg_vst_play --help >/dev/null 2>&1 || test $? -eq 2
-          test -f "build-linux/native/SXG Native.clap"
+          test -f "build-linux/native/SXG-Native.clap"
 
       - name: Package Linux archive
         run: |
           set -e
           stage=stage/sxg_decomp-linux-x64
           mkdir -p "$stage/worker" dist
-          cp build-linux/native/sxg_native_play build-linux/native/sxg_native_tool "build-linux/native/SXG Native.clap" "$stage/"
+          cp build-linux/native/sxg_native_play build-linux/native/sxg_native_tool "build-linux/native/SXG-Native.clap" "$stage/"
           cp build-linux/original/sxg_original_play build-linux/original/sxg_vst_play "$stage/"
           cp worker/sxg_original_worker worker/sxg_vst_worker "$stage/worker/"
           cp config.ini LICENSE.md "$stage/"
@@ -428,7 +428,7 @@ jobs:
           retention-days: 7
 
   linux-arm64:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -467,7 +467,10 @@ jobs:
           Architectures: arm64
           EOF
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config \
+          # Runner native packages can track newer updates than ports.ubuntu.com
+          # arm64 builds; allow the multiarch resolver to settle the mismatch on
+          # this ephemeral CI host.
+          sudo apt-get install -y --allow-downgrades cmake ninja-build pkg-config \
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libasound2-dev:arm64
 
       - name: Configure 64-bit ARM Linux Release native build
@@ -487,14 +490,14 @@ jobs:
           set -e
           file build-linux-arm64/native/sxg_native_play | grep -q "ELF 64-bit.*ARM aarch64"
           file build-linux-arm64/native/sxg_native_tool | grep -q "ELF 64-bit.*ARM aarch64"
-          file "build-linux-arm64/native/SXG Native.clap" | grep -q "ELF 64-bit.*ARM aarch64"
+          file "build-linux-arm64/native/SXG-Native.clap" | grep -q "ELF 64-bit.*ARM aarch64"
 
       - name: Package 64-bit ARM Linux archive
         run: |
           set -e
           stage=stage/sxg_decomp-linux-arm64
           mkdir -p "$stage" dist
-          cp build-linux-arm64/native/sxg_native_play build-linux-arm64/native/sxg_native_tool "build-linux-arm64/native/SXG Native.clap" "$stage/"
+          cp build-linux-arm64/native/sxg_native_play build-linux-arm64/native/sxg_native_tool "build-linux-arm64/native/SXG-Native.clap" "$stage/"
           cp config.ini LICENSE.md "$stage/"
           tar -C stage -czf dist/sxg_decomp-linux-arm64.tar.gz sxg_decomp-linux-arm64
 
@@ -506,7 +509,7 @@ jobs:
           retention-days: 7
 
   linux-armv7:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -545,7 +548,10 @@ jobs:
           Architectures: armhf
           EOF
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config \
+          # Runner native packages can track newer updates than ports.ubuntu.com
+          # armhf builds; allow the multiarch resolver to settle the mismatch on
+          # this ephemeral CI host.
+          sudo apt-get install -y --allow-downgrades cmake ninja-build pkg-config \
             gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf libasound2-dev:armhf
 
       - name: Configure 32-bit ARM Linux Release native build
@@ -565,14 +571,14 @@ jobs:
           set -e
           file build-linux-armv7/native/sxg_native_play | grep -q "ELF 32-bit.*ARM"
           file build-linux-armv7/native/sxg_native_tool | grep -q "ELF 32-bit.*ARM"
-          file "build-linux-armv7/native/SXG Native.clap" | grep -q "ELF 32-bit.*ARM"
+          file "build-linux-armv7/native/SXG-Native.clap" | grep -q "ELF 32-bit.*ARM"
 
       - name: Package 32-bit ARM Linux archive
         run: |
           set -e
           stage=stage/sxg_decomp-linux-armv7
           mkdir -p "$stage" dist
-          cp build-linux-armv7/native/sxg_native_play build-linux-armv7/native/sxg_native_tool "build-linux-armv7/native/SXG Native.clap" "$stage/"
+          cp build-linux-armv7/native/sxg_native_play build-linux-armv7/native/sxg_native_tool "build-linux-armv7/native/SXG-Native.clap" "$stage/"
           cp config.ini LICENSE.md "$stage/"
           tar -C stage -czf dist/sxg_decomp-linux-armv7.tar.gz sxg_decomp-linux-armv7
 
@@ -607,8 +613,8 @@ jobs:
           file build-macos/native/sxg_native_tool | grep -q "Mach-O 64-bit executable x86_64"
           ./build-macos/native/sxg_native_play --help >/dev/null 2>&1
           ./build-macos/native/sxg_native_tool --help >/dev/null 2>&1 || test $? -eq 2
-          test -d 'build-macos/native/SXG Native.clap'
-          test -f 'build-macos/native/SXG Native.clap/Contents/Info.plist'
+          test -d 'build-macos/native/SXG-Native.clap'
+          test -f 'build-macos/native/SXG-Native.clap/Contents/Info.plist'
 
       - name: Package macOS archive
         run: |
@@ -616,7 +622,7 @@ jobs:
           stage=stage/sxg_decomp-macos-x64
           mkdir -p "$stage" dist
           cp build-macos/native/sxg_native_play build-macos/native/sxg_native_tool "$stage/"
-          cp -R 'build-macos/native/SXG Native.clap' "$stage/"
+          cp -R 'build-macos/native/SXG-Native.clap' "$stage/"
           cp config.ini LICENSE.md "$stage/"
           tar -C stage -czf dist/sxg_decomp-macos-x64.tar.gz sxg_decomp-macos-x64
 

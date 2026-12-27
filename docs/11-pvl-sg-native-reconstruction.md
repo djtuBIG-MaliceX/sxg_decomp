@@ -328,12 +328,12 @@ Two defects made PVL/SG unusable in the plugin builds; both are fixed.
   default unsigned-char ABI the waveform/table initialization clamped samples
   differently and changed the rendered output.
 - Verification: Debian GCC 14 cross builds using the committed toolchain files
-  build `sxg_native_play`, `sxg_native_tool`, and `SXG Native.clap` for
+  build `sxg_native_play`, `sxg_native_tool`, and `SXG-Native.clap` for
   AArch64 and ARMv7, and `original/` is absent from both ARM build graphs.
 - Windows ARM64 (`-A ARM64 -DSXG_BUILD_VST2=OFF`) is built and packaged by the
   `windows-arm64` nightly job on `windows-11-arm`; local MSVC ARM64 Release
   compilation produces ARM64 PE binaries for `sxg_native_play.exe`,
-  `sxg_native_tool.exe`, and `SXG Native.clap` with no `original/` targets.
+  `sxg_native_tool.exe`, and `SXG-Native.clap` with no `original/` targets.
 - Intel macOS x64 is built and packaged by the `macos-x64` nightly job on
   `macos-15-intel`. 64-bit Mach-O executables default to a 4 GiB
   `__PAGEZERO`, leaving no space below 4 GiB for the PVL/SG low-address

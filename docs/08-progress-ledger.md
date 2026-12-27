@@ -35,10 +35,20 @@ parity.
   cross-builds using those toolchains succeed for AArch64 and ARMv7 with
   `original/` absent.
 - Renamed the VST2 and CLAP plugin product names to `SXG Native` and changed
-  their output filenames to `SXG Native.dll` / `SXG Native.clap` (no
-  `_vst2`/`_clap` suffix). The CLAP plugin ID and VST2 unique ID `GXYS` are
-  unchanged; `sxg_vst2_probe`, CI packaging/smoke paths, and the macOS CLAP
-  bundle name were updated.
+  their output filenames to `SXG-Native.dll` / `SXG-Native.clap` (no spaces,
+  and no `_vst2`/`_clap` suffix). The CLAP plugin ID and VST2 unique ID `GXYS`
+  are unchanged; `sxg_vst2_probe`, CI packaging/smoke paths, and the macOS
+  CLAP bundle name were updated. Per-target `ARCHIVE_OUTPUT_DIRECTORY` paths
+  keep the MSVC `.lib`/`.exp` side files for CLAP and VST2 from colliding when
+  both targets build in parallel (the `LNK1104: cannot open SXG Native.exp`
+  failure on windows-x86).
+- Pinned the Linux CI jobs (`linux-x86`, `linux-x64`, `linux-arm64`,
+  `linux-armv7`) to `ubuntu-24.04`. Ubuntu 26.04's default `amd64v3` APT
+  architecture variant made the Ubuntu-ports ARM multiarch resolver downgrade
+  native compiler/runtime packages and abort with exit 100
+  (`Packages were downgraded and -y was used without --allow-downgrades`); the
+  ARM install steps also pass `--allow-downgrades` for ephemeral-runner
+  version skew between archive and ports.
 
 ## 2026-12-27 PVL core CPU spikes and underruns (DONE — native engine)
 
