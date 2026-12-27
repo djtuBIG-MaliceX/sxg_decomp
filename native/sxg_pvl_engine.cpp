@@ -10,6 +10,36 @@
 #include <mutex>
 #include <stdexcept>
 
+#if defined(__aarch64__) && defined(__ELF__)
+// Switch to the low 32-bit address-space stack before calling reconstructed
+// VxD code whose pointer locals are truncated to 32 bits.
+__asm__(
+    ".text\n"
+    ".p2align 2\n"
+    ".type sxg_aarch64_low_stack_call, %function\n"
+    "sxg_aarch64_low_stack_call:\n"
+    "stp x29, x30, [sp, #-16]!\n"
+    "mov x29, sp\n"
+    "stp x19, x20, [sp, #-16]!\n"
+    "mov x19, x0\n"
+    "mov x9, sp\n"
+    "str x9, [x19, #0x40]\n"
+    "ldr x9, [x19, #0x38]\n"
+    "mov sp, x9\n"
+    "ldr x10, [x19, #0x00]\n"
+    "ldp x0, x1, [x19, #0x08]\n"
+    "ldp x2, x3, [x19, #0x18]\n"
+    "ldp x4, x5, [x19, #0x28]\n"
+    "blr x10\n"
+    "str x0, [x19, #0x48]\n"
+    "ldr x9, [x19, #0x40]\n"
+    "mov sp, x9\n"
+    "ldp x19, x20, [sp], #16\n"
+    "ldp x29, x30, [sp], #16\n"
+    "ret\n"
+    ".size sxg_aarch64_low_stack_call, .-sxg_aarch64_low_stack_call\n");
+#endif
+
 #if defined(_MSC_VER) && defined(_M_IX86)
 #include <intrin.h>
 #endif

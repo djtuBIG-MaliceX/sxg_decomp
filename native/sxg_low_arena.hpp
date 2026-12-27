@@ -139,9 +139,9 @@ inline void* allocate_low_exec(size_t size, uintptr_t first_hint) {
 // truncating the real 64-bit function address.
 inline uint32_t low_function_thunk(void* target) {
     if (target == nullptr) return 0;
-#if defined(_M_IX86) || defined(__i386__)
-    // On a 32-bit x86 host the function address already fits the VxD's
-    // 32-bit pointer table; no low executable trampoline is needed.
+#if UINTPTR_MAX <= 0xFFFFFFFFu
+    // On a 32-bit host the function address already fits the VxD's 32-bit
+    // pointer table; no low executable trampoline is needed.
     return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(target));
 #endif
     static std::mutex mutex;
@@ -207,6 +207,11 @@ struct LowStackCall {
     uint64_t old_stack_limit = 0;
     uint64_t new_stack_base = 0;
 };
+static_assert(offsetof(LowStackCall, target) == 0x00, "low stack call layout");
+static_assert(offsetof(LowStackCall, args) == 0x08, "low stack call layout");
+static_assert(offsetof(LowStackCall, new_rsp) == 0x38, "low stack call layout");
+static_assert(offsetof(LowStackCall, old_rsp) == 0x40, "low stack call layout");
+static_assert(offsetof(LowStackCall, result) == 0x48, "low stack call layout");
 
 struct LowStackRange {
     uint8_t* base = nullptr;
@@ -234,7 +239,16 @@ inline uint64_t low_stack_top() {
     return reinterpret_cast<uintptr_t>(low_stack_range().top);
 }
 
+#if defined(__aarch64__) && defined(__ELF__)
+// Executes on the low stack, passes up to six 64-bit arguments using the
+// AAPCS64 integer registers, then restores the caller's stack and returns.
+extern "C" void sxg_aarch64_low_stack_call(LowStackCall* call);
+#endif
+
 inline uint64_t low_stack_stub() {
+#if defined(__aarch64__) && defined(__ELF__)
+    return reinterpret_cast<uintptr_t>(&sxg_aarch64_low_stack_call);
+#else
     static uint64_t stub = []() -> uint64_t {
 #if (defined(_M_X64) || defined(__x86_64__))
         uint8_t* slot = static_cast<uint8_t*>(
@@ -336,11 +350,41 @@ inline uint64_t low_stack_stub() {
                                   reinterpret_cast<char*>(slot + sizeof(code)));
 #endif
         return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(slot));
+#elif defined(_M_ARM64) || defined(__aarch64__)
+        uint8_t* slot = static_cast<uint8_t*>(
+            allocate_low_exec(128u, 0x1c010000u));
+        if (slot == nullptr) return 0;
+        std::memset(slot, 0xCC, 128u);
+        // AAPCS64 stack switch: save caller state on the old stack, switch to
+        // LowStackCall::new_rsp, pass args[0..5] in x0-x5, call target, then
+        // restore the old stack and return result. See the ELF assembly
+        // version in sxg_pvl_engine.cpp for the same sequence.
+        static const uint8_t code[] = {
+            0xfd, 0x7b, 0xbf, 0xa9, 0xfd, 0x03, 0x00, 0x91,
+            0xf3, 0x53, 0xbf, 0xa9, 0xf3, 0x03, 0x00, 0xaa,
+            0xe9, 0x03, 0x00, 0x91, 0x69, 0x22, 0x00, 0xf9,
+            0x69, 0x1e, 0x40, 0xf9, 0x3f, 0x01, 0x00, 0x91,
+            0x6a, 0x02, 0x40, 0xf9, 0x60, 0x86, 0x40, 0xa9,
+            0x62, 0x8e, 0x41, 0xa9, 0x64, 0x96, 0x42, 0xa9,
+            0x40, 0x01, 0x3f, 0xd6, 0x60, 0x26, 0x00, 0xf9,
+            0x69, 0x22, 0x40, 0xf9, 0x3f, 0x01, 0x00, 0x91,
+            0xf3, 0x53, 0xc1, 0xa8, 0xfd, 0x7b, 0xc1, 0xa8,
+            0xc0, 0x03, 0x5f, 0xd6,
+        };
+        std::memcpy(slot, code, sizeof(code));
+#if defined(_WIN32)
+        ::FlushInstructionCache(::GetCurrentProcess(), slot, sizeof(code));
+#elif !defined(_WIN32)
+        ::__builtin___clear_cache(reinterpret_cast<char*>(slot),
+                                  reinterpret_cast<char*>(slot + sizeof(code)));
+#endif
+        return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(slot));
 #else
         return 0;
 #endif
     }();
     return stub;
+#endif
 }
 
 inline uint64_t invoke_on_low_stack(void* fn, uint64_t a1 = 0,

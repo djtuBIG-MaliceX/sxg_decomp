@@ -99,10 +99,14 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
   Arena-embedded pointer fields remain 32-bit; C function pointers are routed
   through low executable thunks (`sxg_low_arena.hpp:low_function_thunk`).
 - x64 portability details:
-  - On x86/x64 public core entry points execute on a 4 MiB stack allocated
-    below 4 GiB. On Windows x64 the trampoline also swaps TEB
-    `StackBase`/`StackLimit` while switched because MSVC `__chkstk` probes
-    from the TEB limit; other architectures fall back to direct calls.
+  - On x86/x64, AArch64, and other 64-bit hosts public core entry points
+    execute on a 4 MiB stack allocated below 4 GiB. On Windows x64 the
+    trampoline also swaps TEB `StackBase`/`StackLimit` while switched because
+    MSVC `__chkstk` probes from the TEB limit; on Linux AArch64 a native
+    assembly trampoline switches to the low stack; on Windows ARM64 the
+    trampoline is generated as low-memory AAPCS64 code. 32-bit hosts
+    (including ARMv7) pass their 32-bit pointers directly without a low-stack
+    switch.
   - Each `PvlEngine` has its own 4 MiB low arena. Core globals are rebound on
     each call (`pvl_arena_enter`/`pvl_arena_leave`) so multiple PVL voice
     engines can coexist; `off_C00E4230` is kept in a native-width shadow and
@@ -298,3 +302,29 @@ Two defects made PVL/SG unusable in the plugin builds; both are fixed.
   plane energy to stay within `[0.5x, 2x]` of the native-clock figure; an early
   version of the resampler kept a negative read position and produced a silent
   bus that only this level window catches.
+
+### 2026-12-27 Linux ARM (AArch64/ARMv7) cross-build support
+
+- Added `cmake/toolchains/linux-aarch64.cmake` and
+  `cmake/toolchains/linux-armv7.cmake` plus nightly CI jobs that cross-compile
+  the portable native tools, CLAP plugin, and tests with the Debian/Ubuntu
+  cross toolchains and multiarch ALSA packages, then run `ctest` and smoke
+  tests under `qemu-user-static`.
+- The root `CMakeLists.txt` now adds `original/` only on x86/x64 targets; ARM
+  builds skip the x86-only original-driver/VST hooks and 32-bit workers.
+- AArch64 uses a native assembly trampoline in `sxg_pvl_engine.cpp` to run
+  reconstructed PVL entry points on the low stack; 32-bit ARM hosts use direct
+  function pointers in `low_function_thunk` (no low executable trampoline).
+- `native/CMakeLists.txt` compiles GCC/Clang targets with `-fsigned-char`.
+  The mechanically translated PVL core assumes signed plain `char`; on ARM's
+  default unsigned-char ABI the waveform/table initialization clamped samples
+  differently and changed the rendered output.
+- Verification: Debian GCC 14 cross builds using the committed toolchain files
+  pass `ctest` 5/5 on AArch64 and ARMv7 under QEMU; `sxg_native_play --help`
+  and `sxg_native_tool --help` smoke runs succeed, and `original/` is absent
+  from both ARM build graphs.
+- Windows ARM64 (`-A ARM64 -DSXG_BUILD_VST2=OFF`) is built and packaged by the
+  `windows-arm64` nightly job on `windows-11-arm`; local MSVC ARM64 Release
+  compilation produces ARM64 PE binaries for `sxg_native_play.exe`,
+  `sxg_native_tool.exe`, and `sxg_plugin_clap.clap` with no `original/`
+  targets.

@@ -11,8 +11,11 @@ split into a thin launcher and an optional 32-bit worker helper:
 |---|---|---|
 | Windows x86 | standalone in-process players | `sxg_original_worker.exe`, `sxg_vst_worker.exe` |
 | Windows x64 | 64-bit launchers using the worker protocol | 32-bit Windows `sxg_original_worker.exe`, `sxg_vst_worker.exe` |
+| Windows ARM64 | not built (x86-only original/VST hooks) | not built |
 | Linux x86 | standalone 32-bit ELF players | native 32-bit ELF `sxg_original_worker`, `sxg_vst_worker` |
 | Linux x64 | 64-bit ELF launchers using the worker protocol | native 32-bit ELF `sxg_original_worker`, `sxg_vst_worker` |
+| Linux ARMv7 (armhf) | not built (x86-only original/VST hooks) | not built |
+| Linux ARM64 (AArch64) | not built (x86-only original/VST hooks) | not built |
 | macOS | native engine/CLAP only | not built |
 
 The worker split preserves standalone 32-bit builds: a 32-bit player keeps the
@@ -115,6 +118,59 @@ This builds the 32-bit standalone players and native 32-bit ELF workers
 (plus the portable native tools when their 32-bit dependencies are present).
 The 64-bit Linux build produces launchers that consume those workers; in a
 packaged archive they live under `worker/`.
+
+## Building Windows ARM64 targets
+
+Windows ARM64 builds the portable native CLI tools, CLAP plugin, and tests
+only. Use the Visual Studio ARM64 toolchain on an Arm64 Windows host (or a
+cross-configured Visual Studio installation) and disable the native VST2
+wrapper to match the CI artifact:
+
+```powershell
+cmake -S . -B build-win-arm64 -A ARM64 -DSXG_BUILD_TESTS=ON -DSXG_BUILD_VST2=OFF
+cmake --build build-win-arm64 --config Release --parallel
+ctest --test-dir build-win-arm64 -C Release --output-on-failure
+```
+
+The root `CMakeLists.txt` skips the x86-only `original/` driver/VST hooks on
+ARM64, and `native/sxg_low_arena.hpp` provides the Windows ARM64 low-stack
+trampoline used by the portable PVL engine. Nightly CI runs this on the
+`windows-11-arm` runner and publishes `sxg_decomp-windows-arm64.zip`.
+
+## Cross-building Linux ARM targets
+
+The original/VST host and worker targets map and execute x86 Windows images,
+so the root `CMakeLists.txt` skips `original/` on non-x86 architectures. ARM
+Linux builds produce the portable native CLI tools, CLAP plugin, and tests
+only. Cross-compilation toolchain files for Debian/Ubuntu cross packages live
+in `cmake/toolchains/`:
+
+- `linux-armv7.cmake` — 32-bit ARMv7 hard-float (`armhf`)
+- `linux-aarch64.cmake` — 64-bit ARM (`AArch64`)
+
+```bash
+sudo dpkg --add-architecture arm64
+sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+  libasound2-dev:arm64 qemu-user-static
+
+PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig \
+cmake -S . -B build-linux-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/linux-aarch64.cmake \
+  -DSXG_BUILD_TESTS=ON
+cmake --build build-linux-arm64 --parallel
+ctest --test-dir build-linux-arm64 --output-on-failure
+```
+
+ARMv7 is the same with `armhf`, `gcc-arm-linux-gnueabihf`,
+`g++-arm-linux-gnueabihf`, `libasound2-dev:armhf`,
+`/usr/lib/arm-linux-gnueabihf/pkgconfig`, and
+`cmake/toolchains/linux-armv7.cmake`. On Ubuntu amd64 hosts, add the
+`ports.ubuntu.com/ubuntu-ports` source for the target architecture (the
+nightly workflow configures this automatically). The toolchain files select a
+matching `qemu-*-static`/`qemu-*` emulator for `ctest` when one is on `PATH`;
+override with `-DCMAKE_CROSSCOMPILING_EMULATOR` if needed. The nightly CI jobs
+use Ubuntu ports multiarch packages for the target ALSA headers and run the
+same test and smoke-test steps under `qemu-user-static`.
 
 ## Audio/MIDI device selection
 

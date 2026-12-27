@@ -11,6 +11,7 @@ on:
       - '**/CMakeLists.txt'
       - 'CMakeLists.txt'
       - 'config.ini'
+      - 'cmake/**/*.cmake'
       - '.github/workflows/nightly.yml'
       - '.gitmodules'
   pull_request:
@@ -21,6 +22,7 @@ on:
       - '**/CMakeLists.txt'
       - 'CMakeLists.txt'
       - 'config.ini'
+      - 'cmake/**/*.cmake'
       - '.github/workflows/nightly.yml'
       - '.gitmodules'
   workflow_dispatch:
@@ -220,6 +222,88 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  windows-arm64:
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure Windows ARM64 Release build with tests
+        run: cmake -S . -B build-win-arm64 -A ARM64 -DSXG_BUILD_TESTS=ON -DSXG_BUILD_VST2=OFF
+
+      - name: Build Windows ARM64 native tools, CLAP plugin, and tests
+        run: cmake --build build-win-arm64 --config Release --parallel
+
+      - name: Run Windows ARM64 tests
+        run: ctest --test-dir build-win-arm64 -C Release --output-on-failure
+
+      - name: Smoke-test Windows ARM64 binaries
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Assert-Arm64Pe {
+            param([string]$Path)
+            if (-not (Test-Path $Path)) { throw "Missing build output: $Path" }
+            $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $Path).Path)
+            $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+            $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+            if ($machine -ne 0xAA64) {
+              throw "$Path is not an ARM64 PE (machine=0x$($machine.ToString('X4')))"
+            }
+          }
+          # --help only prints usage; it does not load wavetable ROMs, so the
+          # check works without the copyrighted .tbl files.
+          function Invoke-Smoke {
+            param([string]$Exe, [int[]]$AllowedExit)
+            if (-not (Test-Path $Exe)) { throw "Missing build output: $Exe" }
+            $psi = [System.Diagnostics.ProcessStartInfo]::new((Resolve-Path $Exe).Path)
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+            $psi.ArgumentList.Add('--help')
+            $process = [System.Diagnostics.Process]::Start($psi)
+            $stdout = $process.StandardOutput.ReadToEnd()
+            $stderr = $process.StandardError.ReadToEnd()
+            $process.WaitForExit()
+            $output = $stdout + $stderr
+            if ($process.ExitCode -notin $AllowedExit -or $output -notmatch 'usage:') {
+              throw "$Exe --help failed (exit $($process.ExitCode)): $output"
+            }
+          }
+          $nativePlay = 'build-win-arm64/native/Release/sxg_native_play.exe'
+          $nativeTool = 'build-win-arm64/native/Release/sxg_native_tool.exe'
+          $clap = 'build-win-arm64/native/Release/sxg_plugin_clap.clap'
+          Assert-Arm64Pe $nativePlay
+          Assert-Arm64Pe $nativeTool
+          Assert-Arm64Pe $clap
+          Invoke-Smoke -Exe $nativePlay -AllowedExit @(0)
+          Invoke-Smoke -Exe $nativeTool -AllowedExit @(0, 2)
+
+      - name: Package Windows ARM64 archive
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = 'stage/sxg_decomp-windows-arm64'
+          New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
+          Copy-Item build-win-arm64/native/Release/sxg_native_play.exe $stage
+          Copy-Item build-win-arm64/native/Release/sxg_native_tool.exe $stage
+          Copy-Item build-win-arm64/native/Release/sxg_plugin_clap.clap $stage
+          if (-not (Test-Path config.ini)) { throw 'config.ini is missing from the repository' }
+          if (-not (Test-Path LICENSE.md)) { throw 'LICENSE.md is missing from the repository' }
+          Copy-Item config.ini, LICENSE.md $stage
+          Compress-Archive -Path "$stage/*" -DestinationPath dist/sxg_decomp-windows-arm64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sxg_decomp-windows-arm64
+          path: dist/sxg_decomp-windows-arm64.zip
+          if-no-files-found: error
+          retention-days: 7
+
   linux-x86:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -343,6 +427,174 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  linux-arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install 64-bit ARM cross-build dependencies
+        run: |
+          set -euo pipefail
+          sudo dpkg --add-architecture arm64
+          # Restrict native sources to amd64 and add arm64 from Ubuntu ports.
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            if grep -q '^Architectures:' /etc/apt/sources.list.d/ubuntu.sources; then
+              sudo sed -i 's/^Architectures:.*/Architectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources
+            else
+              sudo sed -i 's/^Types: deb$/Types: deb\nArchitectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources
+            fi
+          elif [ -f /etc/apt/sources.list ]; then
+            sudo sed -i 's/^deb /deb [arch=amd64] /' /etc/apt/sources.list
+          fi
+          . /etc/os-release
+          codename="${VERSION_CODENAME:-noble}"
+          sudo tee /etc/apt/sources.list.d/ubuntu-ports.sources >/dev/null <<EOF
+          Types: deb
+          URIs: http://ports.ubuntu.com/ubuntu-ports/
+          Suites: ${codename} ${codename}-updates ${codename}-backports
+          Components: main restricted universe multiverse
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          Architectures: arm64
+
+          Types: deb
+          URIs: http://ports.ubuntu.com/ubuntu-ports/
+          Suites: ${codename}-security
+          Components: main restricted universe multiverse
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          Architectures: arm64
+          EOF
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config qemu-user-static \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libasound2-dev:arm64
+
+      - name: Configure 64-bit ARM Linux Release build with tests
+        env:
+          PKG_CONFIG_LIBDIR: /usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
+        run: |
+          cmake -S . -B build-linux-arm64 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/linux-aarch64.cmake \
+            -DCMAKE_CROSSCOMPILING_EMULATOR="/usr/bin/qemu-aarch64-static;-L;/usr/aarch64-linux-gnu" \
+            -DSXG_BUILD_TESTS=ON
+
+      - name: Build 64-bit ARM Linux native tools, CLAP plugin, and tests
+        run: cmake --build build-linux-arm64 --parallel
+
+      - name: Run 64-bit ARM Linux tests
+        run: ctest --test-dir build-linux-arm64 --output-on-failure
+
+      - name: Smoke-test 64-bit ARM Linux binaries
+        run: |
+          set -e
+          file build-linux-arm64/native/sxg_native_play | grep -q "ELF 64-bit.*ARM aarch64"
+          file build-linux-arm64/native/sxg_native_tool | grep -q "ELF 64-bit.*ARM aarch64"
+          file build-linux-arm64/native/sxg_plugin_clap.clap | grep -q "ELF 64-bit.*ARM aarch64"
+          /usr/bin/qemu-aarch64-static -L /usr/aarch64-linux-gnu ./build-linux-arm64/native/sxg_native_play --help >/dev/null 2>&1
+          /usr/bin/qemu-aarch64-static -L /usr/aarch64-linux-gnu ./build-linux-arm64/native/sxg_native_tool --help >/dev/null 2>&1 || test $? -eq 2
+
+      - name: Package 64-bit ARM Linux archive
+        run: |
+          set -e
+          stage=stage/sxg_decomp-linux-arm64
+          mkdir -p "$stage" dist
+          cp build-linux-arm64/native/sxg_native_play build-linux-arm64/native/sxg_native_tool build-linux-arm64/native/sxg_plugin_clap.clap "$stage/"
+          cp config.ini LICENSE.md "$stage/"
+          tar -C stage -czf dist/sxg_decomp-linux-arm64.tar.gz sxg_decomp-linux-arm64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sxg_decomp-linux-arm64
+          path: dist/sxg_decomp-linux-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  linux-armv7:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install 32-bit ARM cross-build dependencies
+        run: |
+          set -euo pipefail
+          sudo dpkg --add-architecture armhf
+          # Restrict native sources to amd64 and add armhf from Ubuntu ports.
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            if grep -q '^Architectures:' /etc/apt/sources.list.d/ubuntu.sources; then
+              sudo sed -i 's/^Architectures:.*/Architectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources
+            else
+              sudo sed -i 's/^Types: deb$/Types: deb\nArchitectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources
+            fi
+          elif [ -f /etc/apt/sources.list ]; then
+            sudo sed -i 's/^deb /deb [arch=amd64] /' /etc/apt/sources.list
+          fi
+          . /etc/os-release
+          codename="${VERSION_CODENAME:-noble}"
+          sudo tee /etc/apt/sources.list.d/ubuntu-ports.sources >/dev/null <<EOF
+          Types: deb
+          URIs: http://ports.ubuntu.com/ubuntu-ports/
+          Suites: ${codename} ${codename}-updates ${codename}-backports
+          Components: main restricted universe multiverse
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          Architectures: armhf
+
+          Types: deb
+          URIs: http://ports.ubuntu.com/ubuntu-ports/
+          Suites: ${codename}-security
+          Components: main restricted universe multiverse
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          Architectures: armhf
+          EOF
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config qemu-user-static \
+            gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf libasound2-dev:armhf
+
+      - name: Configure 32-bit ARM Linux Release build with tests
+        env:
+          PKG_CONFIG_LIBDIR: /usr/lib/arm-linux-gnueabihf/pkgconfig:/usr/share/pkgconfig
+        run: |
+          cmake -S . -B build-linux-armv7 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/linux-armv7.cmake \
+            -DCMAKE_CROSSCOMPILING_EMULATOR="/usr/bin/qemu-arm-static;-L;/usr/arm-linux-gnueabihf" \
+            -DSXG_BUILD_TESTS=ON
+
+      - name: Build 32-bit ARM Linux native tools, CLAP plugin, and tests
+        run: cmake --build build-linux-armv7 --parallel
+
+      - name: Run 32-bit ARM Linux tests
+        run: ctest --test-dir build-linux-armv7 --output-on-failure
+
+      - name: Smoke-test 32-bit ARM Linux binaries
+        run: |
+          set -e
+          file build-linux-armv7/native/sxg_native_play | grep -q "ELF 32-bit.*ARM"
+          file build-linux-armv7/native/sxg_native_tool | grep -q "ELF 32-bit.*ARM"
+          file build-linux-armv7/native/sxg_plugin_clap.clap | grep -q "ELF 32-bit.*ARM"
+          /usr/bin/qemu-arm-static -L /usr/arm-linux-gnueabihf ./build-linux-armv7/native/sxg_native_play --help >/dev/null 2>&1
+          /usr/bin/qemu-arm-static -L /usr/arm-linux-gnueabihf ./build-linux-armv7/native/sxg_native_tool --help >/dev/null 2>&1 || test $? -eq 2
+
+      - name: Package 32-bit ARM Linux archive
+        run: |
+          set -e
+          stage=stage/sxg_decomp-linux-armv7
+          mkdir -p "$stage" dist
+          cp build-linux-armv7/native/sxg_native_play build-linux-armv7/native/sxg_native_tool build-linux-armv7/native/sxg_plugin_clap.clap "$stage/"
+          cp config.ini LICENSE.md "$stage/"
+          tar -C stage -czf dist/sxg_decomp-linux-armv7.tar.gz sxg_decomp-linux-armv7
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sxg_decomp-linux-armv7
+          path: dist/sxg_decomp-linux-armv7.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   # macos-x64 is disabled: the macOS runner takes too long for nightly CI.
   # macos-x64:
   #   runs-on: macos-13
@@ -390,8 +642,11 @@ jobs:
     needs:
       - windows-x86
       - windows-x64
+      - windows-arm64
       - linux-x86
       - linux-x64
+      - linux-armv7
+      - linux-arm64
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -421,8 +676,11 @@ jobs:
           Assets:
           - \`sxg_decomp-windows-x86.zip\` — 32-bit native CLI tools, CLAP plugin, and VST2 instrument DLL, plus standalone 32-bit original-driver/VST players
           - \`sxg_decomp-windows-x64.zip\` — 64-bit native CLI tools, CLAP plugin, and VST2 instrument DLL, plus 64-bit original/VST launchers and 32-bit worker helpers
+          - \`sxg_decomp-windows-arm64.zip\` — 64-bit ARM64 (Windows on Arm) native CLI tools and CLAP plugin
           - \`sxg_decomp-linux-x86.tar.gz\` — 32-bit Linux native CLI tools/plugin, standalone 32-bit original-driver/VST players, and 32-bit worker helpers
           - \`sxg_decomp-linux-x64.tar.gz\` — 64-bit Linux native CLI tools/plugin, 64-bit original/VST launchers, and native 32-bit Linux worker helpers
+          - \`sxg_decomp-linux-armv7.tar.gz\` — 32-bit ARMv7 (armhf) Linux native CLI tools and CLAP plugin
+          - \`sxg_decomp-linux-arm64.tar.gz\` — 64-bit ARM64 (AArch64) Linux native CLI tools and CLAP plugin
           - \`SHA256SUMS\` — SHA-256 checksums
 
           Archives contain the sample \`config.ini\` and \`LICENSE.md\`. They do **not** include the copyrighted original binaries (such as \`sxgxgwdm.sys\`, \`S-YXG50.dll\`, \`sxgapi32.dll\`) or wavetable ROMs (\`sxgbin*.tbl\`, \`sxgwave*.tbl\`, \`sxgmasys.tbl\`). Supply those files locally alongside the executables or point \`SYXG50_DATA_DIR\` at them.

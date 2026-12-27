@@ -7,6 +7,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
+if(NOT MSVC)
+    # The mechanically translated x86 cores assume plain char is signed.
+    add_compile_options(-fsigned-char)
+endif()
+
 set(SXG_CORE_SOURCES
     sxg_rom.cpp
     sxg_sgp2.cpp

@@ -12,6 +12,56 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-27 Windows ARM64 native nightly build
+
+- Added a `windows-arm64` nightly job on `windows-11-arm`: it configures
+  `-A ARM64 -DSXG_BUILD_TESTS=ON -DSXG_BUILD_VST2=OFF`, builds/tests the
+  portable native CLI tools, CLAP plugin, and tests natively, verifies the
+  outputs are ARM64 PEs, and publishes `sxg_decomp-windows-arm64.zip`. The
+  release job now waits for and lists the Windows ARM64 artifact.
+- ARM64 Windows is a native-only build: the root `CMakeLists.txt` gates
+  `original/` on the compiler target architecture (so `-A ARM64` configured
+  from an x64 host still skips the x86-only driver/VST hooks), and the nightly
+  job disables the VST2 wrapper to match the CLAP/EXE-only scope.
+- `native/sxg_low_arena.hpp` now emits a low-memory AAPCS64 stack-switch
+  trampoline for Windows ARM64 (matching the ELF AArch64 assembly path) so
+  reconstructed PVL entry points execute on the low 32-bit-address stack.
+- Verification: local MSVC ARM64 Release cross-build (`-A ARM64`) produced
+  `sxg_native_play.exe`, `sxg_native_tool.exe`, and `sxg_plugin_clap.clap`,
+  all PE machine `0xAA64`, with no `original/` targets; the generated
+  trampoline machine code was exercised under QEMU AArch64. Linux ARMv7/ARM64
+  and Linux x64 test suites remain 5/5 passing.
+
+## 2026-12-27 Linux ARMv7/ARM64 nightly builds
+
+- Added Linux ARM build support to the nightly workflow:
+  - `linux-arm64` (AArch64) and `linux-armv7` (32-bit ARMv7 hard-float) jobs
+    cross-compile with `gcc-aarch64-linux-gnu`/`g++-aarch64-linux-gnu` and
+    `gcc-arm-linux-gnueabihf`/`g++-arm-linux-gnueabihf` using
+    `cmake/toolchains/linux-aarch64.cmake` and `linux-armv7.cmake`.
+  - CI installs target ALSA development packages via Ubuntu ports
+    (`libasound2-dev:arm64`/`:armhf`), runs `ctest` under `qemu-user-static`,
+    smoke-tests the binaries, and publishes `sxg_decomp-linux-arm64.tar.gz`
+    and `sxg_decomp-linux-armv7.tar.gz`; the release job now waits for both
+    jobs and lists the new assets.
+- The original-driver/VST players and workers are x86-only: the root
+  `CMakeLists.txt` now adds `original/` only for x86/x64 targets, so ARM
+  builds contain only the portable native CLI tools and CLAP plugin.
+- ARM portability fixes:
+  - `sxg_low_arena.hpp`: `low_function_thunk` returns direct function
+    pointers on all 32-bit hosts (fixes ARMv7 PVL/SG function tables), and
+    `sxg_pvl_engine.cpp` provides an AArch64 assembly trampoline that runs
+    reconstructed VxD entry points on the low stack (the generated code
+    truncates stack pointers to 32 bits).
+  - `native/CMakeLists.txt`: compile GCC/Clang targets with `-fsigned-char`.
+    The translated PVL core assumes x86's signed plain `char`; ARM's default
+    unsigned `char` changed waveform/coefficient table generation and broke
+    the PVL reference output.
+- Verification: Debian GCC 14 cross builds using the committed toolchain
+  files pass `ctest` 5/5 on AArch64 and ARMv7 under QEMU; `sxg_native_play`
+  and `sxg_native_tool` smoke runs pass; `original/` is absent from both ARM
+  build graphs.
+
 ## 2026-12-27 PVL/SG effect routing and non-44.1 kHz hosts (DONE — native engine)
 
 Two plugin-engine defects are fixed; details and measurements in
