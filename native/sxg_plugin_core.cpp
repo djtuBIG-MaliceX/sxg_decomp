@@ -8,6 +8,7 @@
 #include "sxg_tables.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -96,6 +97,8 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
     if (meta_path.empty() || wave_path.empty()) {
         return false;
     }
+    plugin_pvl_enabled_ = config.native_pvl;
+    plugin_sg_enabled_ = config.native_sg;
 
     try {
         const auto meta_bytes = read_file(meta_path.string());
@@ -161,6 +164,31 @@ void PluginInstance::set_sample_rate(double rate) {
         } else {
             engine_.set_sample_rate(static_cast<int>(sample_rate_));
         }
+        configure_plugins();
+    }
+}
+
+void PluginInstance::configure_plugins() {
+    plugins_.reset();
+    plugin_bus_.clear();
+    if (!loaded_) {
+        return;
+    }
+    const bool rate_ok = std::abs(sample_rate_ - 44100.0) < 0.5;
+    if (rate_ok && (plugin_pvl_enabled_ || plugin_sg_enabled_)) {
+        PluginRouter::Options options;
+        options.pvl_enabled = plugin_pvl_enabled_;
+        options.sg_enabled = plugin_sg_enabled_;
+        options.rate_hz = 44100;
+        options.verbose = false;
+        options.pvl_polyphony = 8;
+        plugins_ = std::make_unique<PluginRouter>(options);
+        plugins_->initialize();
+    }
+    if (!sgp2_mode_) {
+        // Plugin-mode events are dispatched at the start of each render
+        // quantum so router state and plugin bus render stay aligned.
+        engine_.set_fast_midi(plugins_ == nullptr);
     }
 }
 
@@ -179,6 +207,7 @@ void PluginInstance::reset() {
         engine_.reset_all_parts();
         engine_.reset_voices();
     }
+    configure_plugins();
 }
 
 void PluginInstance::handle_sysex(const uint8_t* data, uint32_t size) {
@@ -187,151 +216,174 @@ void PluginInstance::handle_sysex(const uint8_t* data, uint32_t size) {
     }
     std::vector<uint8_t> bytes(data, data + size);
     const auto info = classify_sysex(bytes);
-    if (sgp2_mode_) {
-        sgp2_engine_.sysex(bytes);
-    } else {
-        engine_.sysex(bytes);
-    }
-    if (is_reset_sysex(info)) {
-        // The engine has already performed the reset in sysex(); only reset
-        // the frontend's cached bank/program state here.
-        bank_msb_.fill(0);
-        bank_lsb_.fill(0);
-        program_.fill(0);
-        if (info.kind == SysExKind::Gm2Reset) {
-            bank_msb_.fill(121);
-            bank_msb_[9] = 120;
-        } else if (info.kind == SysExKind::GsReset ||
-                   info.kind == SysExKind::Tg300bOn) {
-            bank_msb_[9] = sgp2_mode_ ? 120 : 0x7F;
+    auto base_long = [&](const std::vector<uint8_t>& message) {
+        if (sgp2_mode_) {
+            sgp2_engine_.sysex(message);
         } else {
-            bank_msb_[9] = 0x7F;
+            engine_.sysex(message);
         }
+        if (is_reset_sysex(info)) {
+            // The engine has already performed the reset in sysex(); only
+            // reset the frontend's cached bank/program state here.
+            bank_msb_.fill(0);
+            bank_lsb_.fill(0);
+            program_.fill(0);
+            if (info.kind == SysExKind::Gm2Reset) {
+                bank_msb_.fill(121);
+                bank_msb_[9] = 120;
+            } else if (info.kind == SysExKind::GsReset ||
+                       info.kind == SysExKind::Tg300bOn) {
+                bank_msb_[9] = sgp2_mode_ ? 120 : 0x7F;
+            } else {
+                bank_msb_[9] = 0x7F;
+            }
+        }
+    };
+    if (plugins_) {
+        plugins_->process_long(bytes, base_long);
+    } else {
+        base_long(bytes);
     }
 }
 
-void PluginInstance::handle_midi(const MidiMessage& msg) {
-    if (!loaded_) {
+void PluginInstance::dispatch_base_short(uint8_t status, uint8_t d1,
+                                         uint8_t d2) {
+    if (status < 0x80 || status >= 0xF0) {
         return;
     }
+    const int ch = status & 0x0F;
+    const uint8_t op = status & 0xF0u;
     if (sgp2_mode_) {
-        switch (msg.kind) {
-            case MidiKind::NoteOn:
-                if (msg.b > 0) {
-                    sgp2_engine_.note_on(msg.channel, msg.a, msg.b,
-                                         bank_msb_[msg.channel],
-                                         bank_lsb_[msg.channel],
-                                         program_[msg.channel]);
+        switch (op) {
+            case 0x90:
+                if (d2 > 0) {
+                    sgp2_engine_.note_on(ch, d1, d2, bank_msb_[ch],
+                                         bank_lsb_[ch], program_[ch]);
                 } else {
-                    sgp2_engine_.note_off(msg.channel, msg.a);
+                    sgp2_engine_.note_off(ch, d1);
                 }
                 break;
-            case MidiKind::NoteOff:
-                sgp2_engine_.note_off(msg.channel, msg.a);
+            case 0x80:
+                sgp2_engine_.note_off(ch, d1);
                 break;
-            case MidiKind::Program:
-                program_[msg.channel] = msg.a & 0x7F;
-                sgp2_engine_.program_change(msg.channel, msg.a);
+            case 0xC0:
+                program_[ch] = d1 & 0x7F;
+                sgp2_engine_.program_change(ch, d1);
                 break;
-            case MidiKind::Control:
-                sgp2_engine_.control_change(msg.channel, msg.a, msg.b);
-                if (msg.a == 0) {
-                    bank_msb_[msg.channel] = msg.b & 0x7F;
-                } else if (msg.a == 32) {
-                    bank_lsb_[msg.channel] = msg.b & 0x7F;
+            case 0xB0:
+                sgp2_engine_.control_change(ch, d1, d2);
+                if (d1 == 0) {
+                    bank_msb_[ch] = d2 & 0x7F;
+                } else if (d1 == 32) {
+                    bank_lsb_[ch] = d2 & 0x7F;
                 }
                 break;
-            case MidiKind::PolyAftertouch:
-                sgp2_engine_.poly_aftertouch(msg.channel, msg.a, msg.b);
+            case 0xA0:
+                sgp2_engine_.poly_aftertouch(ch, d1, d2);
                 break;
-            case MidiKind::ChannelPressure:
-                sgp2_engine_.channel_pressure(msg.channel, msg.a);
+            case 0xD0:
+                sgp2_engine_.channel_pressure(ch, d1);
                 break;
-            case MidiKind::PitchBend:
-                sgp2_engine_.pitch_bend(msg.channel, msg.a, msg.b);
+            case 0xE0:
+                sgp2_engine_.pitch_bend(ch, d1, d2);
+                break;
+            default:
                 break;
         }
         return;
     }
-    switch (msg.kind) {
-        case MidiKind::NoteOn:
-            if (msg.b > 0) {
-                engine_.note_on(msg.channel, msg.a, msg.b,
-                                bank_msb_[msg.channel], bank_lsb_[msg.channel],
-                                program_[msg.channel]);
+    switch (op) {
+        case 0x90:
+            if (d2 > 0) {
+                engine_.note_on(ch, d1, d2, bank_msb_[ch], bank_lsb_[ch],
+                                program_[ch]);
             } else {
-                engine_.note_off(msg.channel, msg.a);
+                engine_.note_off(ch, d1);
             }
             break;
-        case MidiKind::NoteOff:
-            engine_.note_off(msg.channel, msg.a);
+        case 0x80:
+            engine_.note_off(ch, d1);
             break;
-        case MidiKind::Program:
-            program_[msg.channel] = msg.a & 0x7F;
-            engine_.program_change(msg.channel, msg.a);
+        case 0xC0:
+            program_[ch] = d1 & 0x7F;
+            engine_.program_change(ch, d1);
             break;
-        case MidiKind::Control:
-            engine_.control_change(msg.channel, msg.a, msg.b);
-            if (msg.a == 0) {
-                bank_msb_[msg.channel] = msg.b & 0x7F;
-            } else if (msg.a == 32) {
-                bank_lsb_[msg.channel] = msg.b & 0x7F;
+        case 0xB0:
+            engine_.control_change(ch, d1, d2);
+            if (d1 == 0) {
+                bank_msb_[ch] = d2 & 0x7F;
+            } else if (d1 == 32) {
+                bank_lsb_[ch] = d2 & 0x7F;
             }
             break;
-        case MidiKind::PolyAftertouch:
-            engine_.poly_aftertouch(msg.channel, msg.a, msg.b);
+        case 0xA0:
+            engine_.poly_aftertouch(ch, d1, d2);
             break;
-        case MidiKind::ChannelPressure:
-            engine_.channel_pressure(msg.channel, msg.a);
+        case 0xD0:
+            engine_.channel_pressure(ch, d1);
             break;
-        case MidiKind::PitchBend:
-            engine_.pitch_bend(msg.channel, msg.a, msg.b);
+        case 0xE0:
+            engine_.pitch_bend(ch, d1, d2);
             break;
+        default:
+            break;
+    }
+}
+
+void PluginInstance::dispatch_short(uint8_t status, uint8_t d1,
+                                    uint8_t d2) {
+    auto base_short = [this](uint8_t s, uint8_t a, uint8_t b) {
+        dispatch_base_short(s, a, b);
+    };
+    if (plugins_) {
+        plugins_->process_short(status, d1, d2, base_short);
+    } else {
+        base_short(status, d1, d2);
     }
 }
 
 void PluginInstance::note_on(int channel, int note, int velocity) {
-    handle_midi({MidiKind::NoteOn, channel, note, velocity});
+    const uint8_t msg[3] = {
+        static_cast<uint8_t>(0x90u | (channel & 15)),
+        static_cast<uint8_t>(note & 0x7F),
+        static_cast<uint8_t>(velocity <= 0 ? 0 : std::min(velocity, 127))};
+    handle_midi_bytes(msg, 3);
 }
 
 void PluginInstance::note_off(int channel, int note) {
-    handle_midi({MidiKind::NoteOff, channel, note, 0});
+    const uint8_t msg[3] = {
+        static_cast<uint8_t>(0x80u | (channel & 15)),
+        static_cast<uint8_t>(note & 0x7F), 0};
+    handle_midi_bytes(msg, 3);
 }
 
 void PluginInstance::handle_midi_bytes(const uint8_t* data, uint32_t size) {
-    if (size < 1 || data == nullptr) {
+    if (!loaded_ || size < 1 || data == nullptr) {
         return;
     }
     const uint8_t status = data[0];
     const uint8_t type = status & 0xF0u;
-    const int ch = status & 0x0Fu;
     if (type == 0x90 && size >= 3) {
-        if (data[2] == 0) {
-            handle_midi({MidiKind::NoteOff, ch, data[1], 0});
-        } else {
-            handle_midi({MidiKind::NoteOn, ch, data[1], data[2]});
-        }
+        dispatch_short(status, data[1], data[2]);
     } else if (type == 0x80 && size >= 2) {
-        handle_midi({MidiKind::NoteOff, ch, data[1], 0});
+        dispatch_short(status, data[1], 0);
     } else if (type == 0xC0 && size >= 2) {
-        handle_midi({MidiKind::Program, ch, data[1], 0});
+        dispatch_short(status, data[1], 0);
     } else if (type == 0xB0 && size >= 3) {
-        handle_midi({MidiKind::Control, ch, data[1], data[2]});
+        dispatch_short(status, data[1], data[2]);
     } else if (type == 0xA0 && size >= 3) {
-        handle_midi({MidiKind::PolyAftertouch, ch, data[1], data[2]});
+        dispatch_short(status, data[1], data[2]);
     } else if (type == 0xD0 && size >= 2) {
-        handle_midi({MidiKind::ChannelPressure, ch, data[1], 0});
+        dispatch_short(status, data[1], 0);
     } else if (type == 0xE0 && size >= 3) {
-        handle_midi({MidiKind::PitchBend, ch, data[1], data[2]});
+        dispatch_short(status, data[1], data[2]);
     } else if (status == 0xF0) {
         handle_sysex(data, size);
     } else if (status == 0xFE) {
-        if (loaded_) {
-            if (sgp2_mode_) {
-                sgp2_engine_.active_sensing();
-            } else {
-                engine_.active_sensing();
-            }
+        if (sgp2_mode_) {
+            sgp2_engine_.active_sensing();
+        } else {
+            engine_.active_sensing();
         }
     }
 }
@@ -441,9 +493,20 @@ void PluginInstance::render_pcm(int frames, int16_t* pcm) {
 
         if (sgp2_mode_) {
             constexpr int kSgp2Quantum = 64;
-            dispatch_events_through(render_start + kSgp2Quantum / 2);
             int16_t block[kSgp2Quantum * 2] = {};
-            sgp2_engine_.render_block(kSgp2Quantum, block);
+            const bool plugin_path = plugins_ != nullptr;
+            if (plugin_path) {
+                dispatch_events_through(render_start + kSgp2Quantum - 1);
+                const bool active = plugins_->any_active();
+                if (active) {
+                    plugins_->render_bus(plugin_bus_, kSgp2Quantum);
+                }
+                sgp2_engine_.render_block(
+                    kSgp2Quantum, block, 4, active ? &plugin_bus_ : nullptr);
+            } else {
+                dispatch_events_through(render_start + kSgp2Quantum / 2);
+                sgp2_engine_.render_block(kSgp2Quantum, block);
+            }
             const int take = std::min(frames - out, kSgp2Quantum);
             std::memcpy(pcm + static_cast<size_t>(out) * 2, block,
                         static_cast<size_t>(take) * 2 * sizeof(int16_t));
@@ -459,12 +522,23 @@ void PluginInstance::render_pcm(int frames, int16_t* pcm) {
             int16_t block[512 * 2];
             std::fill(block, block + static_cast<size_t>(quantum) * 2,
                       int16_t{0});
-            NativeRenderContext context;
-            context.self = this;
-            context.block_start = render_start;
-            engine_.render_block(quantum, block, 4, 4080, 4080,
-                                 &PluginInstance::native_dispatch_callback,
-                                 &context);
+            if (plugins_) {
+                dispatch_events_through(render_start + quantum - 1);
+                const bool active = plugins_->any_active();
+                if (active) {
+                    plugins_->render_bus(plugin_bus_, quantum);
+                }
+                engine_.render_block(
+                    quantum, block, 4, 4080, 4080, nullptr, nullptr,
+                    active ? &plugin_bus_ : nullptr);
+            } else {
+                NativeRenderContext context;
+                context.self = this;
+                context.block_start = render_start;
+                engine_.render_block(quantum, block, 4, 4080, 4080,
+                                     &PluginInstance::native_dispatch_callback,
+                                     &context);
+            }
             const int take = std::min(need, quantum);
             std::memcpy(pcm + static_cast<size_t>(out) * 2, block,
                         static_cast<size_t>(take) * 2 * sizeof(int16_t));

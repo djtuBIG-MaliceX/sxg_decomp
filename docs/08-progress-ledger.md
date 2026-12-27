@@ -35,9 +35,11 @@ Portable PVL and SG playback is now implemented in `native/` and wired into
   to command-20 output (`kPluginBusToRingScale = 1.0`), and plugin-mode event
   dispatch now uses the original block-end lookahead.
 - `config.ini` `[native] pvl`/`sg` switches and `sxg_native_play`
-  `--pvl`/`--no-pvl`, `--sg`/`--no-sg` options are wired; the checked-in
-  `config.ini` enables both by default, the built-in fallback when keys are
-  absent is `false`, and the feature is limited to 44.1 kHz.
+  `--pvl`/`--no-pvl`, `--sg`/`--no-sg` options are wired; both native PVL/SG
+  defaults are `true` in code and in the checked-in `config.ini`, and
+  `sxg_native_play`, CLAP, and VST2 instantiate the portable `PluginRouter`
+  when enabled. The feature is limited to 44.1 kHz and falls back to the base
+  engine at other rates.
 - Verified with `tests/plugin_test.cpp`, `tests/config_test.cpp`, single-note
   and multi-voice PVL comparisons against `sxg_original_play --pvl`
   (correlation 0.997-0.9997), SG `SG_koi.MID` comparison (correlation 0.991),

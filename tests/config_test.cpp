@@ -29,6 +29,8 @@ TEST_CASE("NativeConfig defaults", "[config]") {
     CHECK_FALSE(config.fast_midi);
     CHECK_FALSE(config.allow_extended_pitch_bend);
     CHECK(config.fix_broken_legato_porta);
+    CHECK(config.native_pvl);
+    CHECK(config.native_sg);
 }
 
 TEST_CASE("config values can be overridden", "[config]") {

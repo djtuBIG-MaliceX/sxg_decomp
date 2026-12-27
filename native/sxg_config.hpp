@@ -46,15 +46,16 @@ struct NativeConfig {
     std::optional<int> waveset;
 
     // Original-player playback engine image and PVL/SG plugin selection
-    // (Windows 32-bit original driver/VxD playback only). These keys are
-    // ignored by the portable native engine.
+    // (Windows 32-bit original driver/VxD playback only).
     std::optional<std::string> original_driver;
     // [original] plugin switches (original 32-bit player) and [native]
-    // plugin switches (portable PVL/SG reconstruction).
+    // plugin switches (portable PVL/SG reconstruction used by
+    // sxg_native_play, CLAP, and VST2). Native PVL/SG default to enabled;
+    // set either key to false to restore base XG/AWM playback.
     bool pvl = false;
     bool sg = false;
-    bool native_pvl = false;
-    bool native_sg = false;
+    bool native_pvl = true;
+    bool native_sg = true;
     std::optional<std::string> pvl_driver;
     std::optional<std::string> sg_driver;
 

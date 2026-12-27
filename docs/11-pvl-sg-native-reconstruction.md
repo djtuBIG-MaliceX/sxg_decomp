@@ -61,7 +61,7 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
 | NativeEngine bus injection | DONE | `PluginBus` injected before effects at internal 3/4 rate; scale calibrated to command-20 output |
 | Sgp2Engine bus injection | DONE | dry/reverb/chorus planes mapped to SGP2 Effect1; variation ignored (no variation chain) |
 | Composite routing in `sxg_native_play` | DONE | `sxg_plugin_router.*`: eight one-voice PVL engines, allocator, SysEx voice assignment, setup replay/warm-up, reset, SG lazy setup/route mask, hold/sustain forwarding |
-| `config.ini` native PVL/SG switches | DONE | `[native] pvl/sg` enabled by default in checked-in `config.ini` (built-in fallback `false`) + `--pvl`/`--no-pvl`, `--sg`/`--no-sg`; 44.1 kHz only |
+| `config.ini` native PVL/SG switches | DONE | `[native] pvl/sg` default `true` in code and checked-in `config.ini`; `sxg_native_play` `--pvl`/`--no-pvl`, `--sg`/`--no-sg`; CLAP/VST2 load the same keys through `PluginInstance`; 44.1 kHz only |
 | Equivalence tests vs `sxg_original_play` | DONE | Catch2 tests plus reference note-sequence hash, simple/chord/multi-channel PVL and SG player comparisons below |
 
 ## Findings log
@@ -180,3 +180,8 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
 - Root `config.ini` now defaults `[native] pvl = true` and `sg = true`
   (documented in `README.md` and `docs/07-emulator-cli.md`); explicit
   `--no-pvl`/`--no-sg` continue to override the file.
+- `PluginInstance` (`sxg_plugin_core.*`, shared by CLAP and VST2) now reads
+  `[native] pvl`/`sg` from the discovered `config.ini`, defaults both to
+  enabled when no config key is present, routes MIDI/SysEx through
+  `PluginRouter`, and mixes `PluginBus` into `NativeEngine` or `Sgp2Engine`.
+  Host sample rates other than 44.1 kHz fall back to the base engine path.

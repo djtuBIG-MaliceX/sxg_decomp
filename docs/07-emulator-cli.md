@@ -369,13 +369,13 @@ Options:
   (overrides `config.ini`; live MIDI input remains block-rate).
 - `--pvl` / `--no-pvl` and `--sg` / `--no-sg` enable/disable the portable
   PolyVL and Speech Generation plugin reconstructions (44.1 kHz only).
-  Defaults come from `[native] pvl` / `sg` in `config.ini`; the checked-in
-  `config.ini` enables both by default, while the fallback when those keys are
-  absent is `false`. Explicit CLI flags override the config. Matching VL-bank
-  (`33`/`81`/`97`) channels, VL SysEx voice assignments
-  (`F0 43 10 4C 70 00 vv cc F7`), and SG model `0x5D` setup are routed by the
-  portable plugin router and summed into the base engine's four-plane effect
-  bus.
+  `[native] pvl` / `sg` default to `true` both in code and in the checked-in
+  `config.ini`, so `sxg_native_play`, CLAP, and VST2 enable both unless a key
+  is set to `false`. Explicit CLI flags override the config for
+  `sxg_native_play`. Matching VL-bank (`33`/`81`/`97`) channels, VL SysEx
+  voice assignments (`F0 43 10 4C 70 00 vv cc F7`), and SG model `0x5D` setup
+  are routed by the portable plugin router and summed into the base engine's
+  four-plane effect bus; non-44.1 kHz rates fall back to the base engine.
 - `--offline` renders a MIDI file to WAV as fast as possible without opening
   an audio backend or realtime pacing (the WAV target is written immediately;
   requires a MIDI file).

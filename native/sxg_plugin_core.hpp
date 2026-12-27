@@ -2,6 +2,7 @@
 #pragma once
 
 #include "sxg_engine.hpp"
+#include "sxg_plugin_router.hpp"
 #include "sxg_sgp2_engine.hpp"
 
 #include <array>
@@ -48,31 +49,16 @@ public:
     const Sgp2Engine& sgp2_engine() const { return sgp2_engine_; }
     bool sgp2_mode() const { return sgp2_mode_; }
 
-private:
-    enum class MidiKind {
-        NoteOn,
-        NoteOff,
-        Control,
-        Program,
-        PolyAftertouch,
-        ChannelPressure,
-        PitchBend,
-    };
-
-    struct MidiMessage {
-        MidiKind kind = MidiKind::Control;
-        int channel = 0;
-        int a = 0;
-        int b = 0;
-    };
-
+ private:
     struct ScheduledEvent {
         int64_t frame = 0;
         uint64_t order = 0;
         std::vector<uint8_t> bytes;
     };
 
-    void handle_midi(const MidiMessage& msg);
+    void configure_plugins();
+    void dispatch_base_short(uint8_t status, uint8_t d1, uint8_t d2);
+    void dispatch_short(uint8_t status, uint8_t d1, uint8_t d2);
     void dispatch_events_through(int64_t inclusive_frame);
     void flush_late_events();
     static void native_dispatch_callback(void* context, int64_t output_offset);
@@ -83,6 +69,10 @@ private:
     StaticTables static_tables_;
     NativeEngine engine_;
     Sgp2Engine sgp2_engine_;
+    std::unique_ptr<PluginRouter> plugins_;
+    PluginBus plugin_bus_;
+    bool plugin_pvl_enabled_ = true;
+    bool plugin_sg_enabled_ = true;
     bool sgp2_mode_ = false;
     bool loaded_ = false;
     double sample_rate_ = 44100.0;
