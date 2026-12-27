@@ -4500,15 +4500,21 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
             chorus_in_l[f] *= kSgp2BaseOutputGain;
             chorus_in_r[f] *= kSgp2BaseOutputGain;
         }
-        if (plugin_bus != nullptr && sample_rate_ == 44100 &&
+        if (plugin_bus != nullptr &&
             rendered + chunk_len <= plugin_bus->frames) {
-            constexpr double kPluginToNormalized = 1.0 / 32768.0;
-            // SGP2's Effect1 sends/returns are much weaker than the XG
-            // NativeEngine effect chain. Fold the PVL/SG send planes into
-            // dry with the measured compensation (~3.5x) so external plugin
-            // playback has the same level as NativeEngine. Plane 3 is folded
-            // at unity (Dinojung and other VL patches render entirely there).
-            constexpr double kPluginSendToDryGain = 3.5;
+            // Plane roles match the XG NativeEngine ring slices and the original
+            // command-20 bus: plane 0 dry, planes 1/2 into the Effect1 reverb
+            // and chorus inputs (never folded into dry - on a PVL-only render the
+            // original's --no-reverb/--no-chorus output differs from its default
+            // by 0.60 RMS, so the sends carry most of that material), plane 3
+            // into dry because SGP2 has no variation chain. The bus is S16 while
+            // engine voice samples are S16/4 (see kPluginBusToRingScale), hence
+            // the 4x; plane 3 is then back off to the level the XG variation
+            // return delivers for the same plane (3.4x lower, measured against
+            // NativeEngine/original on Dinojung, whose PVL output is all plane 3).
+            // Nothing here touches base-voice CC91/CC93 sends.
+            constexpr double kPluginToNormalized = 4.0 / 32768.0;
+            constexpr double kPluginVariationToDryGain = 1.0 / 3.4;
             for (int f = 0; f < chunk_len; ++f) {
                 const size_t idx = static_cast<size_t>(rendered + f) * 2;
                 const double p0l =
@@ -4535,10 +4541,8 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
                 const double p3r =
                     static_cast<double>(plugin_bus->plane[3][idx + 1]) *
                     kPluginToNormalized;
-                chunk_dry_l[f] +=
-                    p0l + p3l + (p1l + p2l) * kPluginSendToDryGain;
-                chunk_dry_r[f] +=
-                    p0r + p3r + (p1r + p2r) * kPluginSendToDryGain;
+                chunk_dry_l[f] += p0l + p3l * kPluginVariationToDryGain;
+                chunk_dry_r[f] += p0r + p3r * kPluginVariationToDryGain;
                 reverb_in[f] += 0.5 * (p1l + p1r);
                 chorus_in_l[f] += p2l;
                 chorus_in_r[f] += p2r;

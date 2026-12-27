@@ -17,11 +17,32 @@ constexpr float kPluginBusToRingScale = 1.0f;
 void add_plugin_bus_to_ring(float* ring, int output_frames, int mix_ratio,
                             const PluginBus* plugin_bus) {
     if (plugin_bus == nullptr || plugin_bus->frames != output_frames ||
-        output_frames <= 0 || mix_ratio != 3 || (output_frames % 4) != 0) {
+        output_frames <= 0) {
         return;
     }
-    const int internal_frames = (output_frames * 3) / 4;
-    if (internal_frames > 1024) {
+    // The router already delivers the planes at the engine's output rate, so
+    // only the 44.1 kHz path needs the 4->3 drop to the internal clock; at
+    // any other rate voices and effects run at the output rate (mix_ratio 4)
+    // and the planes go in one-for-one.
+    const int internal_frames = mix_ratio == 3 ? (output_frames * 3) / 4
+                                              : output_frames;
+    if (internal_frames > 1024 || (mix_ratio != 3 && mix_ratio != 4)) {
+        return;
+    }
+    if (mix_ratio == 4) {
+        const int direct_samples = internal_frames * 2;
+        for (int plane = 0; plane < kPluginBusPlaneCount; ++plane) {
+            float* slice = ring + static_cast<size_t>(plane) * 2048;
+            const int32_t* source =
+                plugin_bus->plane[static_cast<size_t>(plane)].data();
+            for (int i = 0; i < direct_samples; ++i) {
+                slice[i] += static_cast<float>(source[i]) *
+                            kPluginBusToRingScale;
+            }
+        }
+        return;
+    }
+    if ((output_frames % 4) != 0) {
         return;
     }
     std::array<int16_t, kPluginBusMaxSamples> tmp{};

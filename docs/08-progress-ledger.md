@@ -12,6 +12,36 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-27 PVL/SG effect routing and non-44.1 kHz hosts (DONE — native engine)
+
+Two plugin-engine defects are fixed; details and measurements in
+`docs/11-pvl-sg-native-reconstruction.md`.
+
+- `Sgp2Engine` now routes the external plugin bus like `NativeEngine` and the
+  original driver: plane 0 dry, plane 1 into the Effect1 reverb input, plane 2
+  into the chorus inputs, plane 3 dry at `kPluginVariationToDryGain` (SGP2 has
+  no variation chain). The old code folded the send planes into dry at
+  `kPluginSendToDryGain = 3.5`, which left PVL parts in the SGP2 backend
+  completely dry. Evidence that the sends belong in Effect1: `sxg_original_play
+  --pvl` on PVL-only `E_Kleine.MID` changes RMS by `0.604` between the default
+  and `--no-reverb --no-chorus` renders. Post-fix wet-tail ratio is `0.0091`
+  for SGP2 vs `0.0089` for `NativeEngine`, and exactly `0.0` with Effect1 off.
+  Bus scale is now `kPluginToNormalized = 4.0 / 32768.0`, matching
+  `kPluginBusToRingScale`; base-instrument CC91/CC93 sends are unchanged.
+  `E_Kleine` SGP2 vs original RMS ratio is `1.003` (correlation `0.861`), and
+  plane-3-dominant Dinojung went from `3.41x` too loud to ratio `1.071`
+  (correlation `0.959`).
+- Plugin parts no longer vanish at a non-44.1 kHz host rate. The PVL/SG cores
+  keep their fixed 44.1 kHz clock, `PluginRouter::render_bus` resamples the
+  four planes to `Options::output_rate_hz`, and `PluginInstance` arms the router
+  at any host rate instead of disabling it. A 32-bit `PluginInstance` probe
+  moves from RMS `0.0` to `751.8`/`836.0` at 48 kHz (XG/SGP2 banks) against
+  `811.0`/`807.8` at 44.1 kHz; standalone 44.1 kHz output is byte-identical to
+  the previous build. `NativeEngine` accepts a host-rate bus one-for-one via
+  `mix_ratio == 4`.
+- Checked by `ctest -C Release` (5/5, including the new host-rate router case in
+  `tests/plugin_test.cpp`) and by the VL corpus renders above.
+
 ## 2026-12-27 Portable PVL/SG native reconstruction (DONE — native engine)
 
 Portable PVL and SG playback is now implemented in `native/` and wired into
@@ -38,8 +68,9 @@ Portable PVL and SG playback is now implemented in `native/` and wired into
   `--pvl`/`--no-pvl`, `--sg`/`--no-sg` options are wired; both native PVL/SG
   defaults are `true` in code and in the checked-in `config.ini`, and
   `sxg_native_play`, CLAP, and VST2 instantiate the portable `PluginRouter`
-  when enabled. The feature is limited to 44.1 kHz and falls back to the base
-  engine at other rates.
+  when enabled. The cores are limited to a 44.1 kHz internal clock; the router
+  resamples their planes to the host/output rate (see the entry above, which
+  supersedes the earlier "falls back to the base engine at other rates").
 - Verified with `tests/plugin_test.cpp`, `tests/config_test.cpp`, single-note
   and multi-voice PVL comparisons against `sxg_original_play --pvl`
   (correlation 0.997-0.9997), SG `SG_koi.MID` comparison (correlation 0.991),

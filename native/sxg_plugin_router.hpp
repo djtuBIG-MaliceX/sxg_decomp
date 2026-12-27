@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -23,7 +24,13 @@ public:
     struct Options {
         bool pvl_enabled = false;
         bool sg_enabled = false;
+        // Clock the PVL/SG cores themselves run on. Both VxD reconstructions
+        // are 44.1 kHz-only; anything else disables them.
         int rate_hz = 44100;
+        // Frame rate `render_bus` delivers at. Defaults to the engine clock;
+        // a host running at another rate (a 48 kHz DAW, for example) gets the
+        // planes resampled to its own clock instead of a silently empty bus.
+        int output_rate_hz = 44100;
         int pvl_polyphony = 8;
         bool verbose = false;
     };
@@ -44,8 +51,10 @@ public:
     void process_long(const std::vector<uint8_t>& bytes,
                       const BaseLongFn& base_long);
 
-    // Fills bus with the summed four-plane PVL/SG output for `frames` 44.1 kHz
-    // frames (may be called with any count up to kPluginBusMaxFrames).
+    // Fills bus with the summed four-plane PVL/SG output for `frames` frames
+    // at Options::output_rate_hz (may be called with any count up to
+    // kPluginBusMaxFrames). The cores stay on their 44.1 kHz clock; the planes
+    // are resampled to the requested rate when the two differ.
     void render_bus(PluginBus& bus, int frames);
 
     bool pvl_active() const { return pvl_active_; }
@@ -126,6 +135,10 @@ private:
                            const int16_t* chorus, const int16_t* variation,
                            int frames, int output_offset, PluginBus& bus);
 
+    // 44.1 kHz bus body of render_bus (no rate conversion).
+    void fill_bus_44k(PluginBus& bus, int frames);
+    void reset_bus_resampler();
+
     void record_vl_setup_short(uint8_t channel, uint32_t packed);
     void record_vl_setup_sysex(const std::vector<uint8_t>& bytes);
     void send_vl_sysex(PvlEngine& engine, const std::vector<uint8_t>& bytes,
@@ -178,6 +191,15 @@ private:
         pvl_pending_{};
     int pvl_pending_pos_ = 0;
     int pvl_pending_remaining_ = 0;
+
+    // Rate conversion from the fixed 44.1 kHz core clock to the host clock:
+    // unconsumed source frames (four planes, interleaved stereo per plane) and
+    // the fractional read position inside them.
+    static constexpr int kBusPlaneSamplesPerFrame = kPluginBusPlaneCount * 2;
+    double bus_ratio_ = 1.0;  // source frames consumed per output frame
+    double bus_src_pos_ = 0.0;
+    std::deque<std::array<int32_t, kBusPlaneSamplesPerFrame>> bus_src_pending_;
+    PluginBus bus_stage_;
 };
 
 }  // namespace sxg

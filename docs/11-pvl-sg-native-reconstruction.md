@@ -58,10 +58,10 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
 | Native integration map | DONE | `.work/analysis/native_integration.md` |
 | Portable PVL engine | DONE | `native/sxg_pvl_core.c`, `sxg_pvl_engine.*`, `sxg_pvl_simd.h`, `sxg_pvl_data.inc`; reference note sequence bit-exact |
 | Portable SG engine | DONE | `native/sxg_sg_core.c`, `sxg_sg_engine.*`, `sxg_sg_data.inc`; previously verified bit-exact |
-| NativeEngine bus injection | DONE | `PluginBus` injected before effects at internal 3/4 rate; scale calibrated to command-20 output |
-| Sgp2Engine bus injection | DONE | dry/reverb/chorus planes mapped to SGP2 Effect1; variation plane folded into dry because SGP2 has no variation chain; SGP2 base voices scaled 0.8 to match SGP2.OLD |
+| NativeEngine bus injection | DONE | `PluginBus` injected before effects (internal 3/4 rate at a 44.1 kHz engine clock, one-for-one at other output rates); scale calibrated to command-20 output |
+| Sgp2Engine bus injection | DONE | plane 0 dry, planes 1/2 into the Effect1 reverb/chorus inputs, plane 3 folded into dry at `kPluginVariationToDryGain` because SGP2 has no variation chain; SGP2 base voices scaled 0.8 to match SGP2.OLD |
 | Composite routing in `sxg_native_play` | DONE | `sxg_plugin_router.*`: eight one-voice PVL engines, allocator, SysEx voice assignment, setup replay/warm-up, reset, SG lazy setup/route mask, hold/sustain forwarding |
-| `config.ini` native PVL/SG switches | DONE | `[native] pvl/sg` default `true` in code and checked-in `config.ini`; `sxg_native_play` `--pvl`/`--no-pvl`, `--sg`/`--no-sg`; CLAP/VST2 load the same keys through `PluginInstance`; 44.1 kHz only |
+| `config.ini` native PVL/SG switches | DONE | `[native] pvl/sg` default `true` in code and checked-in `config.ini`; `sxg_native_play` `--pvl`/`--no-pvl`, `--sg`/`--no-sg`; CLAP/VST2 load the same keys through `PluginInstance`; cores clock at 44.1 kHz and are resampled to the host rate |
 | Equivalence tests vs `sxg_original_play` | DONE | Catch2 tests plus reference note-sequence hash, simple/chord/multi-channel PVL and SG player comparisons below |
 
 ## Findings log
@@ -237,7 +237,56 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
 - Non-MSVC x86_64 builds use `-march=x86-64 -ffp-contract=off`, preventing
   newer Ubuntu/GCC default tuning or FMA contraction from changing PVL
   sample hashes while keeping the runtime SSE2 check for 32-bit x86.
-- SGP2 plugin send calibration: plane1/plane2 sends are folded into the dry
-  bus with `kPluginSendToDryGain = 3.5` (plane0/plane3 unity), bringing
+- SGP2 plugin send calibration (superseded by the 2026-12-27 effect-routing
+  entry below): plane1/plane2 sends were folded into the dry bus with
+  `kPluginSendToDryGain = 3.5` (plane0/plane3 unity), bringing
   `E_Kleine.MID` SGP2 PVL RMS to 1862.3 vs NativeEngine 1865.6 while keeping
   Dinojung/VL patches non-silent.
+
+### 2026-12-27 plugin effect routing and host-rate output
+
+Two defects made PVL/SG unusable in the plugin builds; both are fixed.
+
+- SGP2 dropped the effect sends. `Sgp2Engine` folded planes 1/2 into dry at
+  `kPluginSendToDryGain = 3.5`, so a PVL part in the SGP2 backend had no
+  reverb/chorus while `NativeEngine` (which writes plane *k* into ring slice
+  *k*) did. Ground truth from the original driver: `sxg_original_play --pvl` on
+  the PVL-only `E_Kleine.MID` changes RMS by a factor of `0.604` between the
+  default render and `--no-reverb --no-chorus`, so planes 1/2 drive Effect1
+  there too. `native/sxg_sgp2_engine.cpp` now adds plane 1 to the Effect1
+  reverb input (mono fold `0.5 * (l + r)`, matching the voice sends), plane 2 to
+  both chorus inputs, and keeps only planes 0 and 3 in dry. Wet/dry tail ratio
+  after a burst is `0.0091` for the SGP2 plugin bus vs `0.0089` for
+  `NativeEngine`, and exactly `0.0` with Effect1 off, so the tail is the
+  effect return. Base-instrument CC91/CC93 send math and `kSgp2BaseOutputGain`
+  are untouched; only the external bus block changed.
+- Bus scale: `kPluginToNormalized = 4.0 / 32768.0` (S16 bus against S16/4 voice
+  samples, mirroring `kPluginBusToRingScale`) replaces the old unity/3.5 mix,
+  which is what restored loudness parity once the fold was removed (`E_Kleine`
+  SGP2 vs `sxg_original_play --pvl` RMS ratio `1.003`, correlation `0.861`;
+  the `NativeEngine` path is `1.007` / `0.957`).
+- Plane 3 is the only plane SGP2 cannot send anywhere, and folding it at full
+  bus level was `3.4`x too loud for plane-3-dominant patches: a per-plane
+  survey (`pvl_plane_energy` against `PluginRouter`) shows Dinojung's PVL
+  output is entirely plane 3 (mean-abs `1746`, other planes `0`) while
+  A11/Kavaller/T11/VLJzAcid put most energy in planes 0/1. `kPluginVariationToDryGain
+  = 1.0 / 3.4` puts Dinojung at RMS ratio `1.071` and correlation `0.959`
+  against the original (was `3.41` / `0.916`) and leaves the plane-0/1 songs in
+  their previous `0.72`..`1.0` band; the residual spread there tracks SGP2's
+  quieter Effect1 return, not the bus scale.
+- Plugin parts were silently absent in any host that did not run at 44.1 kHz:
+  `PluginInstance::configure_plugins` gated the router on a sample-rate check,
+  so a 48 kHz CLAP/VST2 host left `plugins_ == nullptr` and VL-bank channels
+  (which have no capital-tone equivalent) rendered nothing. The cores stay on
+  their fixed 44.1 kHz clock and `PluginRouter::render_bus` now linearly
+  resamples the four planes to `Options::output_rate_hz`, retiring consumed
+  source frames from a carry-over deque; the hard gate is gone and only the
+  core clock remains fixed. A 32-bit `PluginInstance` probe at 48 kHz goes from
+  RMS `0.0` to `751.8` (XG banks) / `836.0` (SGP2 banks) against `811.0` /
+  `807.8` at 44.1 kHz, and the standalone 44.1 kHz renders are byte-identical
+  to before (`md5 f7dcef3537e532714ce5002755f2b109`).
+- `tests/plugin_test.cpp` adds a host-rate case that renders two seconds at
+  both 44.1 kHz and 48 kHz through `PluginRouter` and requires the resampled
+  plane energy to stay within `[0.5x, 2x]` of the native-clock figure; an early
+  version of the resampler kept a negative read position and produced a silent
+  bus that only this level window catches.

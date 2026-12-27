@@ -212,8 +212,8 @@ The root example [`config.ini`](config.ini) carries these `[native]` keys:
 | `wave_bank` | `sxgwave4.tbl` | Default wave bank; accepts encrypted `.tbl`, `rom/decrypted/*.plain.bin`, or SXG-Create-NF unsigned U8/U16 `.UPCM` data (auto-detected) |
 | `waveset` | `4MB` | Fallback bank selection (`2MB`/`4MB`) when explicit bank keys are absent |
 | `channel10_melodic_bank_select` | `false` | Opt in to melodic presets on XG channel 10 via MIDI CC0/32 Bank Select (applies to the native engine and the SGP2 backend) |
-| `pvl` | `true` | Enable portable PolyVL (`Sxgpvknl.vxd`) reconstruction in `sxg_native_play`, CLAP, and VST2; routes VL-bank channels and explicit VL voice assignments into the base effect bus. 44.1 kHz only; set `false` to disable |
-| `sg` | `true` | Enable portable Speech Generation (`sxgsgknl.vxd`) reconstruction in `sxg_native_play`, CLAP, and VST2; activates on SG SysEx model `0x5D` configuration and routes accepted channels into the base effect bus. 44.1 kHz only; set `false` to disable |
+| `pvl` | `true` | Enable portable PolyVL (`Sxgpvknl.vxd`) reconstruction in `sxg_native_play`, CLAP, and VST2; routes VL-bank channels and explicit VL voice assignments into the base effect bus. The core clocks at 44.1 kHz and its planes are resampled to the output rate, so any host/engine rate works; set `false` to disable |
+| `sg` | `true` | Enable portable Speech Generation (`sxgsgknl.vxd`) reconstruction in `sxg_native_play`, CLAP, and VST2; activates on SG SysEx model `0x5D` configuration and routes accepted channels into the base effect bus. Like PVL the core clocks at 44.1 kHz and its planes are resampled to the output rate; set `false` to disable |
 | `fast_midi` | `false` | Opt in to fine-grained event dispatch in `sxg_native_tool native-render`: apply events between 4-internal-frame voice segments inside 512-frame blocks instead of at block boundaries; partial `F0...F7` SysEx is queued until the terminating `F7` or explicit flush |
 | `allow_extended_pitch_bend` | `false` | Allow RPN 0/0 pitch-bend sensitivity and RPN 0/2 coarse tuning outside the default 24-semitone limits (`0..127` and `-64..+63`) |
 | `fix_broken_legato_porta` | `true` | Retune the active shared mono voice in place on mono Note On and Note Off held-key restores (preferred); set `false` for the original/VST (S-YXG50 and S-YXG2006LE) behavior where mono voice allocation is bypassed while portamento is active, so gliding notes allocate new voices like polyphonic portamento (applies to NativeEngine and Sgp2Engine; poly mode is unaffected) |
@@ -243,8 +243,10 @@ reconstructions in `sxg_native_play`, `sxg_plugin_clap.clap`, and
 `sxg_native_play` to disable. Matching VL-bank (`33`/`81`/`97`) channels, VL
 SysEx voice assignments (`F0 43 10 4C 70 00 vv cc F7`), and SG model `0x5D`
 setup are synthesized by the portable router and summed into the base engine's
-four-plane effect bus; disabled plugins, non-44.1 kHz sample rates, or missing
-assets fall back to the base XG engine.
+four-plane effect bus. The PVL/SG cores run on a fixed 44.1 kHz clock and the
+router resamples their planes to the engine/host rate, so plugin parts keep
+playing in a 48 kHz DAW; disabled plugins or missing assets fall back to the
+base XG engine.
 
 `sxg_original_play` is the 32-bit C++ player that natively maps and executes
 the original `sxgxgwdm.sys` WDM image (or the Win9x `Sxgxgknl.vxd` VxD) without

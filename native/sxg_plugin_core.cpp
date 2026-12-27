@@ -174,13 +174,17 @@ void PluginInstance::configure_plugins() {
     if (!loaded_) {
         return;
     }
-    const bool rate_ok = std::abs(sample_rate_ - 44100.0) < 0.5;
-    if (rate_ok && (plugin_pvl_enabled_ || plugin_sg_enabled_)) {
+    // The PVL/SG cores are 44.1 kHz engines, but a host clock of 48 kHz (or
+    // anything else) must not silently drop their parts: the router keeps the
+    // cores on 44.1 kHz and resamples the four planes to the host rate, which
+    // is what both base engines expect from the bus.
+    if (plugin_pvl_enabled_ || plugin_sg_enabled_) {
         PluginRouter::Options options;
         options.pvl_enabled = plugin_pvl_enabled_;
         options.sg_enabled = plugin_sg_enabled_;
         options.rate_hz = 44100;
-        options.verbose = false;
+        options.output_rate_hz = static_cast<int>(sample_rate_ + 0.5);
+        options.verbose = true;
         options.pvl_polyphony = 8;
         plugins_ = std::make_unique<PluginRouter>(options);
         plugins_->initialize();

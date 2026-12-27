@@ -274,7 +274,12 @@ descriptor in `arg2`) uses this same 33.075 kHz internal clock, while `desc[3]`
 receives the final 44.1 kHz stereo output. PVL/SG plugin planes are rendered at
 44.1 kHz and must be resampled 4:3 before injection; host callers also pad
 block lengths to 16 frames so the 3/4 scaling remains 4-frame aligned and drain
-command `17/0` before rendering.
+command `17/0` before rendering. The portable native engine instead keeps the
+PVL/SG cores on a fixed 44.1 kHz clock and resamples their four planes to the
+engine output rate inside `PluginRouter::render_bus`, so
+`NativeEngine::add_plugin_bus_to_ring` injects one-for-one (ratio code 4
+semantics) at any output rate; the 4:3 resample only applies when the engine
+clock itself is 44.1 kHz.
 
 The float mix kernels (`sub_18D6E`, `sub_18DBA`, `sub_18D3F`, `sub_18C7D`)
 operate on stereo float pairs. `sub_18DBA` calls `sub_18C7D`, which converts

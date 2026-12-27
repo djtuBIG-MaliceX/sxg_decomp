@@ -588,7 +588,10 @@ int run_playback(const Options& opt) {
         sxg::PluginRouter::Options plugin_options;
         plugin_options.pvl_enabled = opt.pvl_option;
         plugin_options.sg_enabled = opt.sg_option;
-        plugin_options.rate_hz = opt.rate;
+        // The reconstructed VxD cores only clock at 44.1 kHz; the router then
+        // resamples their planes to whatever rate we render at.
+        plugin_options.rate_hz = 44100;
+        plugin_options.output_rate_hz = opt.rate;
         plugin_options.verbose = !opt.quiet;
         plugin_options.pvl_polyphony = 8;
         engine.plugins = std::make_unique<sxg::PluginRouter>(plugin_options);

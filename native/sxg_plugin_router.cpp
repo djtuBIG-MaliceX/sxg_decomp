@@ -314,11 +314,21 @@ PluginRouter::~PluginRouter() = default;
 
 void PluginRouter::initialize() {
     reset_routing();
+    // The cores are 44.1 kHz-only; the host clock is independent, because
+    // render_bus resamples the planes to Options::output_rate_hz.
+    const int host_rate = options_.output_rate_hz > 0
+                              ? options_.output_rate_hz
+                              : 44100;
+    bus_ratio_ = host_rate == 44100
+                     ? 1.0
+                     : 44100.0 / static_cast<double>(host_rate);
+    reset_bus_resampler();
     if (options_.rate_hz != 44100) {
         if (options_.verbose &&
             (options_.pvl_enabled || options_.sg_enabled)) {
             std::fprintf(stderr,
-                         "PVL/SG plugins require 44100 Hz; disabled\n");
+                         "PVL/SG plugin engines require a 44100 Hz engine "
+                         "clock; disabled\n");
         }
         pvl_active_ = false;
         sg_active_ = false;
@@ -1028,7 +1038,99 @@ void PluginRouter::add_engine_planes(const int16_t* dry,
     }
 }
 
+void PluginRouter::reset_bus_resampler() {
+    bus_src_pos_ = 0.0;
+    bus_src_pending_.clear();
+}
+
+// Linear resampler from the fixed 44.1 kHz core clock to Options::
+// output_rate_hz. Source frames accumulate in bus_src_pending_ and the
+// fractional read position carries across host blocks, so arbitrary DAW buffer
+// sizes stay continuous and phase-locked to the base engine clock.
 void PluginRouter::render_bus(PluginBus& bus, int frames) {
+    if (bus_ratio_ == 1.0) {
+        fill_bus_44k(bus, frames);
+        return;
+    }
+
+    bus.clear();
+    if (frames <= 0) {
+        return;
+    }
+    if (frames > kPluginBusMaxFrames) {
+        frames = kPluginBusMaxFrames;
+    }
+
+    // Pull enough 44.1 kHz frames to cover the last interpolated sample plus
+    // its second tap. fill_bus_44k zero-fills whatever the cores did not
+    // render, so silence needs no special case below.
+    const int needed = static_cast<int>(std::floor(
+                           bus_src_pos_ + (frames - 1) * bus_ratio_)) + 2;
+    while (static_cast<int>(bus_src_pending_.size()) < needed) {
+        const int request = std::min(
+            needed - static_cast<int>(bus_src_pending_.size()),
+            kPluginBusMaxFrames);
+        fill_bus_44k(bus_stage_, request);
+        const int produced = bus_stage_.frames;
+        if (produced <= 0) {
+            break;
+        }
+        for (int f = 0; f < produced; ++f) {
+            std::array<int32_t, kBusPlaneSamplesPerFrame> frame{};
+            for (int plane = 0; plane < kPluginBusPlaneCount; ++plane) {
+                const int32_t* source = bus_stage_.plane[static_cast<size_t>(plane)]
+                                            .data() +
+                                        static_cast<size_t>(f) * 2u;
+                frame[static_cast<size_t>(plane) * 2u] = source[0];
+                frame[static_cast<size_t>(plane) * 2u + 1u] = source[1];
+            }
+            bus_src_pending_.push_back(frame);
+        }
+    }
+
+    const int last = static_cast<int>(bus_src_pending_.size()) - 1;
+    for (int f = 0; f < frames; ++f) {
+        const double position = bus_src_pos_ + f * bus_ratio_;
+        int index = static_cast<int>(position);
+        if (index > last) {
+            index = last;
+        }
+        const int next = std::min(index + 1, last);
+        double fraction = position - static_cast<double>(index);
+        if (fraction < 0.0) {
+            fraction = 0.0;
+        } else if (fraction > 1.0) {
+            fraction = 1.0;
+        }
+        const auto& a = bus_src_pending_[static_cast<size_t>(index)];
+        const auto& b = bus_src_pending_[static_cast<size_t>(next)];
+        for (int i = 0; i < kBusPlaneSamplesPerFrame; ++i) {
+            const double value = a[static_cast<size_t>(i)] +
+                                 (b[static_cast<size_t>(i)] -
+                                  a[static_cast<size_t>(i)]) *
+                                     fraction;
+            bus.plane[static_cast<size_t>(i / 2)]
+                     [static_cast<size_t>(f) * 2u +
+                      static_cast<size_t>(i % 2)] = static_cast<int32_t>(value);
+        }
+    }
+    bus.frames = frames;
+
+    // Retire the source frames the block consumed and keep only the fractional
+    // remainder as the next block's read position.
+    const double consumed = bus_src_pos_ + frames * bus_ratio_;
+    const int drop = static_cast<int>(consumed);
+    if (drop > 0) {
+        const size_t dropped =
+            std::min(static_cast<size_t>(drop), bus_src_pending_.size());
+        bus_src_pending_.erase(bus_src_pending_.begin(),
+                              bus_src_pending_.begin() +
+                                  static_cast<long>(dropped));
+        bus_src_pos_ = consumed - static_cast<double>(dropped);
+    }
+}
+
+void PluginRouter::fill_bus_44k(PluginBus& bus, int frames) {
     bus.clear();
     if (frames <= 0) {
         return;
