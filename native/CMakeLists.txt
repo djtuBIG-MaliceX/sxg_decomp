@@ -155,6 +155,7 @@ elseif(APPLE)
     target_link_libraries(sxg_native_play PRIVATE
         "-framework AudioToolbox"
         "-framework CoreAudio"
+        "-framework CoreFoundation"
         "-framework CoreMIDI"
     )
 elseif(ALSA_FOUND)
@@ -175,12 +176,13 @@ if(SXG_BUILD_CLAP AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../extern/clap/include
         ${CMAKE_CURRENT_SOURCE_DIR}/../extern/clap/include
     )
     target_link_libraries(sxg_plugin_clap PRIVATE sxg_plugin_core)
+    set_target_properties(sxg_plugin_clap PROPERTIES OUTPUT_NAME "SXG Native")
     if(APPLE)
         set_target_properties(sxg_plugin_clap PROPERTIES
             BUNDLE TRUE
             BUNDLE_EXTENSION "clap"
             MACOSX_BUNDLE_GUI_IDENTIFIER "com.syxg50.clap"
-            MACOSX_BUNDLE_BUNDLE_NAME "S-YXG50"
+            MACOSX_BUNDLE_BUNDLE_NAME "SXG Native"
             MACOSX_BUNDLE_BUNDLE_VERSION "1.0.0"
             MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0.0"
             MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/clap/Info.plist.in"
@@ -207,6 +209,7 @@ if(SXG_BUILD_VST2 AND WIN32)
     )
     target_link_libraries(sxg_plugin_vst2 PRIVATE sxg_plugin_core)
     set_target_properties(sxg_plugin_vst2 PROPERTIES
+        OUTPUT_NAME "SXG Native"
         PREFIX ""
         SUFFIX ".dll"
     )

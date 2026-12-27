@@ -40,7 +40,9 @@ endif()
 # Windows images, so only build them for x86/x64 targets.
 set(SXG_ORIGINAL_X86_ARCH OFF)
 if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID)
-    if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^(x64|X64|x86|X86)$")
+    # CMake 4.1+ reports UNIX/Apple IDs such as x86_64 and i686 in addition to
+    # the older MSVC x64/X86 identifiers; accept all x86 spellings.
+    if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^(x64|X64|x86|X86|x86_64|AMD64|amd64|i[3-6]86|I86|IA32)$")
         set(SXG_ORIGINAL_X86_ARCH ON)
     endif()
 elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|x86|X86|i[3-6]86|IA32)$")

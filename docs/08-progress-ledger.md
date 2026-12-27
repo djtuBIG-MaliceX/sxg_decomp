@@ -12,6 +12,34 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-27 CI portability fixes (Linux x86/ARM and macOS x64)
+
+- The root `CMakeLists.txt` now accepts the CMake 4.1+ UNIX/Apple compiler
+  architecture IDs (`x86_64`, `i686`, etc.) in addition to the older MSVC
+  `x64`/`X86` spellings when deciding whether to build `original/`. The old
+  regex rejected `x86_64`/`i686`, so the 32-bit Linux build silently skipped
+  the original-driver/VST players and workers; its smoke-test step then failed
+  on the missing `build-linux-x86/original/sxg_original_worker`. Local 32-bit
+  Linux builds again produce all four original binaries.
+- `native/sxg_native_play` on macOS now links `CoreFoundation`; `sxg_audio.cpp`
+  and `sxg_midi_in.cpp` reference `CFRelease`, `CFStringGetCString`,
+  `CFStringGetLength`, `CFStringGetMaximumSizeForEncoding`, and
+  `___CFConstantStringClassReference`, which caused the macOS x64 link failure
+  (undefined symbols for architecture x86_64).
+- The `linux-arm64` and `linux-armv7` nightly jobs are now native-only
+  cross-builds: they install no `qemu-user-static` (which no longer exists as
+  an installation candidate on Ubuntu 26.04), configure with
+  `-DSXG_BUILD_TESTS=OFF`, build only the portable native CLI tools and CLAP
+  plugin, and verify the ELF architectures. The toolchain files no longer
+  auto-detect QEMU or set `CMAKE_CROSSCOMPILING_EMULATOR`. Local Debian GCC 14
+  cross-builds using those toolchains succeed for AArch64 and ARMv7 with
+  `original/` absent.
+- Renamed the VST2 and CLAP plugin product names to `SXG Native` and changed
+  their output filenames to `SXG Native.dll` / `SXG Native.clap` (no
+  `_vst2`/`_clap` suffix). The CLAP plugin ID and VST2 unique ID `GXYS` are
+  unchanged; `sxg_vst2_probe`, CI packaging/smoke paths, and the macOS CLAP
+  bundle name were updated.
+
 ## 2026-12-27 PVL core CPU spikes and underruns (DONE — native engine)
 
 Profiling `E_Kleine.MID` and `StarStrp.MID` exposed two sources of realtime

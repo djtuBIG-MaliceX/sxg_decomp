@@ -314,9 +314,10 @@ Two defects made PVL/SG unusable in the plugin builds; both are fixed.
 
 - Added `cmake/toolchains/linux-aarch64.cmake` and
   `cmake/toolchains/linux-armv7.cmake` plus nightly CI jobs that cross-compile
-  the portable native tools, CLAP plugin, and tests with the Debian/Ubuntu
-  cross toolchains and multiarch ALSA packages, then run `ctest` and smoke
-  tests under `qemu-user-static`.
+  the portable native tools and CLAP plugin with the Debian/Ubuntu cross
+  toolchains and multiarch ALSA packages. The jobs run native-only
+  (`-DSXG_BUILD_TESTS=OFF`) and verify the ELF architectures without an
+  emulator.
 - The root `CMakeLists.txt` now adds `original/` only on x86/x64 targets; ARM
   builds skip the x86-only original-driver/VST hooks and 32-bit workers.
 - AArch64 uses a native assembly trampoline in `sxg_pvl_engine.cpp` to run
@@ -327,14 +328,12 @@ Two defects made PVL/SG unusable in the plugin builds; both are fixed.
   default unsigned-char ABI the waveform/table initialization clamped samples
   differently and changed the rendered output.
 - Verification: Debian GCC 14 cross builds using the committed toolchain files
-  pass `ctest` 5/5 on AArch64 and ARMv7 under QEMU; `sxg_native_play --help`
-  and `sxg_native_tool --help` smoke runs succeed, and `original/` is absent
-  from both ARM build graphs.
+  build `sxg_native_play`, `sxg_native_tool`, and `SXG Native.clap` for
+  AArch64 and ARMv7, and `original/` is absent from both ARM build graphs.
 - Windows ARM64 (`-A ARM64 -DSXG_BUILD_VST2=OFF`) is built and packaged by the
   `windows-arm64` nightly job on `windows-11-arm`; local MSVC ARM64 Release
   compilation produces ARM64 PE binaries for `sxg_native_play.exe`,
-  `sxg_native_tool.exe`, and `sxg_plugin_clap.clap` with no `original/`
-  targets.
+  `sxg_native_tool.exe`, and `SXG Native.clap` with no `original/` targets.
 - Intel macOS x64 is built and packaged by the `macos-x64` nightly job on
   `macos-15-intel`. 64-bit Mach-O executables default to a 4 GiB
   `__PAGEZERO`, leaving no space below 4 GiB for the PVL/SG low-address

@@ -26,7 +26,7 @@
 namespace sxg::vst2 {
 namespace {
 
-constexpr const char* kEffectName = "S-YXG50 Native";
+constexpr const char* kEffectName = "SXG Native";
 constexpr const char* kVendorName = "syxg50-xp";
 
 void copy_text(void *dst, const char *text, std::size_t capacity) {
@@ -170,7 +170,7 @@ private:
 
     void open() {
         if (!m_synth.loaded()) {
-            m_synth.load(module_directory(), "sxg_plugin_vst2");
+            m_synth.load(module_directory(), "SXG Native VST2");
         }
         if (m_host != nullptr) {
             m_host(&m_effect, host_want_midi, 0, 1, nullptr, 0.0f);

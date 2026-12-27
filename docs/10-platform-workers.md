@@ -142,9 +142,9 @@ trampoline used by the portable PVL engine. Nightly CI runs this on the
 
 The original/VST host and worker targets map and execute x86 Windows images,
 so the root `CMakeLists.txt` skips `original/` on non-x86 architectures. ARM
-Linux builds produce the portable native CLI tools, CLAP plugin, and tests
-only. Cross-compilation toolchain files for Debian/Ubuntu cross packages live
-in `cmake/toolchains/`:
+Linux builds produce the portable native CLI tools and CLAP plugin only.
+Cross-compilation toolchain files for Debian/Ubuntu cross packages live in
+`cmake/toolchains/`:
 
 - `linux-armv7.cmake` — 32-bit ARMv7 hard-float (`armhf`)
 - `linux-aarch64.cmake` — 64-bit ARM (`AArch64`)
@@ -152,14 +152,13 @@ in `cmake/toolchains/`:
 ```bash
 sudo dpkg --add-architecture arm64
 sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
-  libasound2-dev:arm64 qemu-user-static
+  libasound2-dev:arm64
 
 PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig \
 cmake -S . -B build-linux-arm64 -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/linux-aarch64.cmake \
-  -DSXG_BUILD_TESTS=ON
-cmake --build build-linux-arm64 --parallel
-ctest --test-dir build-linux-arm64 --output-on-failure
+  -DSXG_BUILD_TESTS=OFF
+cmake --build build-linux-arm64 --target sxg_native_play sxg_native_tool sxg_plugin_clap --parallel
 ```
 
 ARMv7 is the same with `armhf`, `gcc-arm-linux-gnueabihf`,
@@ -167,11 +166,10 @@ ARMv7 is the same with `armhf`, `gcc-arm-linux-gnueabihf`,
 `/usr/lib/arm-linux-gnueabihf/pkgconfig`, and
 `cmake/toolchains/linux-armv7.cmake`. On Ubuntu amd64 hosts, add the
 `ports.ubuntu.com/ubuntu-ports` source for the target architecture (the
-nightly workflow configures this automatically). The toolchain files select a
-matching `qemu-*-static`/`qemu-*` emulator for `ctest` when one is on `PATH`;
-override with `-DCMAKE_CROSSCOMPILING_EMULATOR` if needed. The nightly CI jobs
-use Ubuntu ports multiarch packages for the target ALSA headers and run the
-same test and smoke-test steps under `qemu-user-static`.
+nightly workflow configures this automatically). No emulator is configured:
+the nightly CI jobs use Ubuntu ports multiarch packages for the target ALSA
+headers, cross-compile the native tools and CLAP plugin with tests disabled,
+and verify the produced ELF architectures.
 
 ## Audio/MIDI device selection
 
