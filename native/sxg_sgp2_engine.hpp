@@ -103,9 +103,9 @@ public:
 
     // Renders stereo signed 16-bit PCM. `ratio` is accepted for source
     // compatibility with NativeEngine::render_block and ignored.
-    // `plugin_bus`, when supplied, adds PVL/SG dry/reverb/chorus planes to
-    // the SGP2 Effect1 chain (SGP2 has no variation effect, so plane 3 is
-    // ignored).
+    // `plugin_bus`, when supplied, adds PVL/SG dry/reverb/chorus sends to
+    // the SGP2 Effect1 chain. SGP2 has no variation effect, so plane 3 is
+    // folded into the dry path to keep PVL/SG audible.
     bool render_block(int frames, int16_t* stereo_pcm, int ratio = 4,
                       const PluginBus* plugin_bus = nullptr);
 

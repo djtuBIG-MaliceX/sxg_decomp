@@ -1,5 +1,6 @@
 #include "sxg_sgp2.hpp"
 #include "sxg_sgp2_engine.hpp"
+#include "sxg_plugin_bus.hpp"
 #include "sxg_wave_bank.hpp"
 #include "sxg_sgp2_effect_tables.hpp"
 #include "sxg_sgp2_setup_tables.hpp"
@@ -292,6 +293,25 @@ TEST_CASE("SGP2 native engine renders selected sample and stops at end") {
     for (size_t i = 64 * 2; i < pcm.size(); ++i) {
         REQUIRE(pcm[i] == 0);
     }
+}
+
+TEST_CASE("SGP2 folds plugin variation plane into dry output") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_metadata());
+    std::vector<uint8_t> wave(64, 0);
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 32);
+    sxg::PluginBus bus;
+    bus.frames = 64;
+    for (int i = 0; i < 64 * 2; ++i) {
+        bus.plane[3][static_cast<size_t>(i)] = 16384;
+    }
+    std::vector<int16_t> pcm(64 * 2, 0);
+    REQUIRE(engine.render_block(64, pcm.data(), 4, &bus));
+    int peak = 0;
+    for (int16_t v : pcm) {
+        peak = std::max(peak, std::abs(static_cast<int>(v)));
+    }
+    CHECK(peak > 8000);
 }
 
 TEST_CASE("SGP2 drum voices are selected by patch, not channel") {

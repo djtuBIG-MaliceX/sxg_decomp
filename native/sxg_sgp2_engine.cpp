@@ -4488,17 +4488,41 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
         chunk_dry_r[f] = right;
         tick_phase_ = (tick_phase_ + 1) & 63;
         }
+        // SGP2's dry/effect output is noticeably hotter than the portable
+        // XG engine for the same MIDI material. Attenuate only the SGP2
+        // voices/effect sends here so external PVL/SG buses retain their
+        // calibrated level relative to NativeEngine.
+        constexpr double kSgp2BaseOutputGain = 0.8;
+        for (int f = 0; f < chunk_len; ++f) {
+            chunk_dry_l[f] *= kSgp2BaseOutputGain;
+            chunk_dry_r[f] *= kSgp2BaseOutputGain;
+            reverb_in[f] *= kSgp2BaseOutputGain;
+            chorus_in_l[f] *= kSgp2BaseOutputGain;
+            chorus_in_r[f] *= kSgp2BaseOutputGain;
+        }
         if (plugin_bus != nullptr && sample_rate_ == 44100 &&
             rendered + chunk_len <= plugin_bus->frames) {
             constexpr double kPluginToNormalized = 1.0 / 32768.0;
             for (int f = 0; f < chunk_len; ++f) {
                 const size_t idx = static_cast<size_t>(rendered + f) * 2;
-                chunk_dry_l[f] +=
+                const double p0l =
                     static_cast<double>(plugin_bus->plane[0][idx]) *
                     kPluginToNormalized;
-                chunk_dry_r[f] +=
+                const double p0r =
                     static_cast<double>(plugin_bus->plane[0][idx + 1]) *
                     kPluginToNormalized;
+                // Plane 3 is the PVL/SG variation-plane output. SGP2 has no
+                // variation effect, so fold it into the dry path instead of
+                // dropping the plugin signal (Dinojung and other VL patches
+                // render entirely on plane 3).
+                const double p3l =
+                    static_cast<double>(plugin_bus->plane[3][idx]) *
+                    kPluginToNormalized;
+                const double p3r =
+                    static_cast<double>(plugin_bus->plane[3][idx + 1]) *
+                    kPluginToNormalized;
+                chunk_dry_l[f] += p0l + p3l;
+                chunk_dry_r[f] += p0r + p3r;
                 reverb_in[f] +=
                     0.5 * (static_cast<double>(plugin_bus->plane[1][idx]) +
                            static_cast<double>(plugin_bus->plane[1][idx + 1])) *
@@ -4509,8 +4533,6 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
                 chorus_in_r[f] +=
                     static_cast<double>(plugin_bus->plane[2][idx + 1]) *
                     kPluginToNormalized;
-                // Plane 3 is the variation send; SGP2 has no variation
-                // effect chain, matching its native effect1-only engine.
             }
         }
         effect_.process_chunk(chunk_dry_l, chunk_dry_r, reverb_in,

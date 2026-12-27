@@ -2255,3 +2255,23 @@ prove native-engine parity. The repository README now states this explicitly.
     peak 17363 (PVL path active).
 - CLAP/VST2 share this `PluginInstance` path; disabling `[native] pvl`/`sg` or
   running outside 44.1 kHz leaves base AWM playback intact.
+
+## 2026-12-27 SGP2 plugin-bus plane-3 route and output-level calibration
+
+- Root-caused missing PVL output under SGP2: `Sgp2Engine::render_block` ignored
+  plugin-bus plane 3 because SGP2 has no variation effect. `Dinojung` (and
+  other VL patches) render entirely on plane 3, so SGP2 produced silence.
+  Plane 3 is now folded into the SGP2 dry path before Effect1 processing;
+  Dinojung SGP2 render is RMS 3836.3 / peak 8965 (non-silent, matching native
+  PVL plane energy).
+- SGP2 base loudness was compared with the original SGP2.OLD VST reference
+  (`sxg_vst_play --vst SGP2.OLD`, 44.1 kHz, 6 s, no plugins): original/native
+  old ratios were 0.845 (SG_koi), 0.824 (SG_mura), 0.787 (AlienAtk), 0.745
+  (ExprWay), 0.784 (BlkHole), 0.821 (GrayTide), 0.660/0.638 on
+  SG_umi/SG_yuki. `Sgp2Engine` now applies `kSgp2BaseOutputGain = 0.8` to its
+  voice dry/effect-send buffers before external bus injection (so PVL/SG bus
+  planes stay at NativeEngine-calibrated level). New native/original RMS
+  ratios are 0.947/0.971/1.017/1.075 on SG_koi/SG_mura/AlienAtk/ExprWay
+  (SG_koi RMS 911.1 vs 962.5).
+- Added `tests/sgp2_test.cpp` regression: SGP2 renders a constant plane-3 bus
+  into non-silent dry output. Catch2 remains 5/5 passing after the change.

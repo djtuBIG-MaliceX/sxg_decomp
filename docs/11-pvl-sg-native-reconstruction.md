@@ -59,7 +59,7 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
 | Portable PVL engine | DONE | `native/sxg_pvl_core.c`, `sxg_pvl_engine.*`, `sxg_pvl_simd.h`, `sxg_pvl_data.inc`; reference note sequence bit-exact |
 | Portable SG engine | DONE | `native/sxg_sg_core.c`, `sxg_sg_engine.*`, `sxg_sg_data.inc`; previously verified bit-exact |
 | NativeEngine bus injection | DONE | `PluginBus` injected before effects at internal 3/4 rate; scale calibrated to command-20 output |
-| Sgp2Engine bus injection | DONE | dry/reverb/chorus planes mapped to SGP2 Effect1; variation ignored (no variation chain) |
+| Sgp2Engine bus injection | DONE | dry/reverb/chorus planes mapped to SGP2 Effect1; variation plane folded into dry because SGP2 has no variation chain; SGP2 base voices scaled 0.8 to match SGP2.OLD |
 | Composite routing in `sxg_native_play` | DONE | `sxg_plugin_router.*`: eight one-voice PVL engines, allocator, SysEx voice assignment, setup replay/warm-up, reset, SG lazy setup/route mask, hold/sustain forwarding |
 | `config.ini` native PVL/SG switches | DONE | `[native] pvl/sg` default `true` in code and checked-in `config.ini`; `sxg_native_play` `--pvl`/`--no-pvl`, `--sg`/`--no-sg`; CLAP/VST2 load the same keys through `PluginInstance`; 44.1 kHz only |
 | Equivalence tests vs `sxg_original_play` | DONE | Catch2 tests plus reference note-sequence hash, simple/chord/multi-channel PVL and SG player comparisons below |
@@ -147,7 +147,11 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
   note suppression are implemented in `sxg_plugin_router.*`.
 - SGP2 composition smoke-tested with `sxg_native_play --pvl` using the
   S-YXG2006LE metadata/wave pair; PVL dry/reverb/chorus planes enter the
-  SGP2 Effect1 chain (variation plane is intentionally not routed).
+  SGP2 Effect1 chain and plane 3 (variation) is folded into the dry path
+  because SGP2 has no variation effect. SGP2 base voices/effect sends are
+  scaled by 0.8 before external bus injection, matching the original
+  `SGP2.OLD` output level (6 s RMS ratios 0.947/0.971/1.017/1.075 on
+  SG_koi/SG_mura/AlienAtk/ExprWay) while preserving PVL/SG bus level.
 - Catch2 coverage: `tests/plugin_test.cpp` checks the exact PVL reference
   note hash and `PluginRouter` VL voice assignment/base-note suppression/reset;
   `tests/config_test.cpp` checks `[native]` vs `[original]` `pvl`/`sg` scoping.

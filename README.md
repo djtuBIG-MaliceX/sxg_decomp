@@ -402,9 +402,13 @@ and the pan attenuation module), per-layer stereo balances, drum-bank playback,
 basic MIDI CCs, RPN 0/0 pitch-bend range, RPN 0/1 fine tuning, and RPN 0/2 coarse tuning (0..24 semitones/default clamp; allow_extended_pitch_bend raises the clamp to 0..127 for bend range and -64..+63 for coarse tuning), sustain, pitch bend,
 32-voice allocation, a lightweight stereo reverb, and GM/GM2/GS/XG resets
 (SGP2 selects channel-10 drum bank MSB 120 after GM2/GS resets and 127 after
-GM/XG resets). Both engines load their wave ROMs through the shared canonical
-`bank::WaveBank` form (`native/sxg_wave_bank.*`). `PluginInstance` (CLAP/VST2)
-auto-detects SGP2 metadata;
+GM/XG resets). SGP2 base output is scaled by `0.8` to match the original
+`SGP2.OLD` reference level (measured within ~5% on typical MIDI material);
+external PVL/SG bus planes remain at their NativeEngine-calibrated level, and
+the PVL/SG variation plane is folded into the SGP2 dry path because SGP2 has
+no variation effect. Both engines load their wave ROMs through the shared
+canonical `bank::WaveBank` form (`native/sxg_wave_bank.*`).
+`PluginInstance` (CLAP/VST2) auto-detects SGP2 metadata;
 `sxg_native_tool sgp2-render` / `native-render` render SGP2 SMFs, and
 `sxg_native_play` accepts SGP2 with an explicit metadata/wave pair:
 
