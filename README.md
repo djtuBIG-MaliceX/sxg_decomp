@@ -149,7 +149,7 @@ multi-config generators), a CLAP synthesizer instrument with MIDI input and
 stereo audio output. It uses the `extern/clap` submodule for the CLAP headers.
 On Windows the build also produces `build/native/Release/SXG-Native.dll`, a
 VST 2.4 instrument with unique ID `GXYS` and no editor. Both plugins report the
-name `SXG Native`; the CLAP plugin ID (`com.codingchords.GSYX`) and VST2
+name and vendor `SXG Native`; the CLAP plugin ID (`com.codingchords.GSYX`) and VST2
 unique ID (`GXYS`) are unchanged. The VST2 ABI is declared independently in
 `native/vst2/sxg_vst2_abi.h`; no Steinberg VST2 SDK is used or bundled. Supply
 the original `sxgbin41.tbl` and `sxgwave4.tbl` through `SYXG50_DATA_DIR`, the

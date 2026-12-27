@@ -27,7 +27,7 @@ namespace sxg::vst2 {
 namespace {
 
 constexpr const char* kEffectName = "SXG Native";
-constexpr const char* kVendorName = "syxg50-xp";
+constexpr const char* kVendorName = "SXG Native";
 
 void copy_text(void *dst, const char *text, std::size_t capacity) {
     if (dst == nullptr || capacity == 0) {

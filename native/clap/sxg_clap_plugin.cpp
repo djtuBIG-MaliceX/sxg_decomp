@@ -228,7 +228,7 @@ const clap_plugin_descriptor_t kDescriptor = {
     CLAP_VERSION_INIT,
     kPluginId,
     kPluginName,
-    "syxg50-xp",
+    "SXG Native",
     "",
     "",
     "",
