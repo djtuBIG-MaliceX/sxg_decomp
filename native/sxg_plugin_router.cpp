@@ -1,6 +1,7 @@
 #include "sxg_plugin_router.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
