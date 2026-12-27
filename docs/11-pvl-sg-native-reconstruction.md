@@ -97,27 +97,40 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
 - PVL mechanical C core (`native/sxg_pvl_core.c`) is generated from the
   validated 32-bit try-core and cleaned of debug hooks/trace counters.
   Arena-embedded pointer fields remain 32-bit; C function pointers are routed
-  through low executable thunks (`sxg_low_arena.hpp:low_function_thunk`).
-- x64 portability details:
-  - On x86/x64, AArch64, and other 64-bit hosts public core entry points
-    execute on a 4 MiB stack allocated below 4 GiB. On Windows x64 the
+  through low executable thunks (`sxg_low_arena.hpp:low_function_thunk`) on
+  low-address builds and through token IDs (`sxg_guest_ptr.*`) on high-address
+  builds.
+- 64-bit portability details:
+  - On low-address x86/x64, AArch64, and other 64-bit hosts public core entry
+    points execute on a 4 MiB stack allocated below 4 GiB. On Windows x64 the
     trampoline also swaps TEB `StackBase`/`StackLimit` while switched because
     MSVC `__chkstk` probes from the TEB limit; on Linux AArch64 a native
     assembly trampoline switches to the low stack; on Windows ARM64 the
     trampoline is generated as low-memory AAPCS64 code. 32-bit hosts
     (including ARMv7) pass their 32-bit pointers directly without a low-stack
-    switch.
-  - Each `PvlEngine` has its own 4 MiB low arena. Core globals are rebound on
-    each call (`pvl_arena_enter`/`pvl_arena_leave`) so multiple PVL voice
-    engines can coexist; `off_C00E4230` is kept in a native-width shadow and
-    synchronized with the arena field.
+    switch. High-address builds disable the low stack and call entry points
+    directly with full-width native pointers.
+  - Each `PvlEngine` has its own 4 MiB arena (low-address on x86/x64 and other
+    low-arena hosts; high-address with a 32-bit guest base on Apple Silicon).
+    Core globals are rebound on each call (`pvl_arena_enter`/`pvl_arena_leave`)
+    so multiple PVL voice engines can coexist; `off_C00E4230` is kept in a
+    native-width shadow and synchronized with the arena field.
   - On Intel macOS x64, 64-bit Mach-O executables default to a 4 GiB
     `__PAGEZERO`, leaving no address space below 4 GiB for the arenas. The
     root `CMakeLists.txt` passes `-Wl,-pagezero_size,0x1000` to Intel macOS
-    executables so the low arena and low stack mappings succeed. Apple
-    Silicon macOS rejects reduced `__PAGEZERO` binaries at exec, so native
-    arm64 macOS cannot host the low-address arenas without a guest-base
-    rewrite.
+    executables so the low arena and low stack mappings succeed.
+  - On Apple Silicon macOS ARM64, XNU enforces the 4 GiB `__PAGEZERO`, so
+    low-address mappings are impossible. `SXG_HIGH_ARENA` (selected
+    automatically for Apple arm64, or by `-DSXG_FORCE_HIGH_ARENA` for local
+    testing) maps each PVL/SG arena above 4 GiB and uses the mapping's low 32
+    bits as the guest base. `allocate_low_arena` validates the base to stay in
+    `[0x10000000, 0x80000000 - size)`, so all guest addresses are positive
+    32-bit values and never collide with the pointer-token range at
+    `0x80000000..0xC0000000`; unsafe kernel fallback mappings are rejected.
+    Guest pointers are translated through `pvl_host_ptr`/`pvl_guest_ptr` and
+    `sg_host_ptr`; PVL function tables use the shared `sxg_guest_ptr.*` token
+    registry. This runs PVL and SG natively on Apple Silicon without Rosetta
+    or emulation.
   - SSE/MMX subset in `native/sxg_pvl_simd.h` uses hardware SSE/MMX/SSE2 on
     x86/x64 and keeps the scalar fallback for other architectures. The
     generated-B wrapper sets MXCSR `0xbfa0` (round-down + FTZ) around the
@@ -339,9 +352,10 @@ Two defects made PVL/SG unusable in the plugin builds; both are fixed.
   `__PAGEZERO`, leaving no space below 4 GiB for the PVL/SG low-address
   arenas; the root `CMakeLists.txt` passes `-Wl,-pagezero_size,0x1000` to
   Intel macOS executables so the low arena and low stack mappings succeed.
-  Apple Silicon macOS cannot shrink `__PAGEZERO` (XNU rejects such binaries
-  at exec), so native arm64 macOS cannot run the low-address PVL/SG arenas
-  without a guest-base rewrite and is not part of the nightly matrix.
+- Apple Silicon macOS ARM64 uses the `SXG_HIGH_ARENA` guest-base path and is
+  built/tested by the `macos-arm64` nightly job on `macos-15`, including a
+  native arm64 Mach-O smoke check and `sxg_decomp-macos-arm64.tar.gz`
+  packaging. No Rosetta, QEMU, or VM is used for the native target.
 
 ### 2026-12-27 PVL core CPU spikes and underruns (DONE)
 
@@ -397,3 +411,48 @@ renders of `E_Kleine.MID`/`StarStrp.MID` and 6 s renders of `Dinojung.mid`,
 `A11.mid`, `BlkHole.mid`, `ForYou.MID`, and `AlienAtk.MID` are byte-identical
 to the pre-change native build. `ctest -C Release` passes 5/5 on Windows x64;
 the Win32 Release build compiles and renders cleanly.
+
+### 2026-12-28 Native Apple Silicon high-address PVL/SG port (DONE)
+
+- Added `native/sxg_guest_ptr.h` / `native/sxg_guest_ptr.cpp`: a capped
+  (65536-entry) shared token registry for PVL function pointers and
+  non-arena pointers in high-address mode. Guest arena addresses stay below
+  `0x80000000`; tokens occupy `0x80000000..0xC0000000`.
+- `native/sxg_low_arena.hpp` now selects `SXG_HIGH_ARENA` automatically on
+  Apple arm64 (and with `-DSXG_FORCE_HIGH_ARENA` for testing). High mode maps
+  arenas above 4 GiB, validates the mapping's low-32 guest base against the
+  positive signed-int range and token range, retries alternative hints/random
+  mappings when the kernel returns an unsafe fallback address, returns token
+  IDs from `low_function_thunk`, and runs entry points directly rather than
+  switching to a low stack.
+- `native/sxg_pvl_core.c` now uses a dynamic guest base, a native-width
+  context pointer shadow, guest/context queue helpers, translated PVL table
+  pointers and function tokens, host/guest render-plane plumbing, and pointer
+  parameter fixes for long SysEx and drum-note paths.
+- `native/sxg_sg_core.c` now sets its guest base from `sg_set_arena`, translates
+  guest pointers through `sg_host_ptr` (including explicit pointer arguments
+  and pointer-field conversions across the mechanical translation), and keeps
+  low-arena behavior as the identity path.
+- Verification on Linux x64:
+  - `-DSXG_FORCE_HIGH_ARENA=1` and normal low-arena builds both pass
+    `sxg_plugin_tests` (6 test cases, 7005 assertions), including PVL reference
+    hashes and a new SG configured-note test.
+  - 10 s `E_Kleine.MID` and `StarStrp.MID` PVL renders are byte-identical
+    between high- and low-arena builds (`E_Kleine` SHA-256
+    `b3a84b02...`, `StarStrp` `01a218ed...`); 60 s renders are also
+    byte-identical (`40fb9bc6...`, `bbc76638...`), and 6 s renders of
+    `Dinojung.mid`, `A11.mid`, `BlkHole.mid`, `ForYou.MID`, and
+    `AlienAtk.MID` match low-arena output byte-for-byte.
+  - All four 10 s SG demo renders (`koi`, `mura`, `umi`, `yuki`) are
+    byte-identical between high- and low-arena builds (`koi` SHA-256
+    `2c02f596...`, `mura` `2d1cc127...`, `umi` `5512e2e0...`, `yuki`
+    `fe19d8f2...`).
+  - 60 s PVL wall times on Linux x64: high-arena `E_Kleine` 4.42 s /
+    `StarStrp` 6.04 s vs low-arena 3.99 s / 5.50 s, far inside realtime.
+- CI: added `macos-arm64` nightly job on `macos-15` (Apple Silicon) with
+  configure/build, `ctest`, arm64 Mach-O smoke checks, and archive packaging;
+  `release` now waits for it and lists `sxg_decomp-macos-arm64.tar.gz`.
+  Workflow path filters now include `**/*.c`.
+- Limit: macOS ARM64 execution is verified by the GitHub Actions job, not on
+  this Windows host; the same high-arena code path was exercised natively on
+  Linux x64 with `SXG_FORCE_HIGH_ARENA`.

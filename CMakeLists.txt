@@ -7,7 +7,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # 64-bit macOS executables default to a 4 GiB __PAGEZERO, which leaves no
 # address space below 4 GiB for the PVL/SG low-address arenas.  Intel macOS
-# can shrink it at link time; the arm64 kernel rejects a smaller PAGEZERO.
+# can shrink it at link time; Apple Silicon cannot and uses the high-address
+# guest-base mode instead.
 if(APPLE)
     set(SXG_MACOS_X86_64 OFF)
     if(CMAKE_OSX_ARCHITECTURES)

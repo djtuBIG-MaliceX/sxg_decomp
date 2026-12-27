@@ -48,6 +48,7 @@ set(SXG_CORE_SOURCES
     sxg_pvl_core.c
     sxg_pvl_core_scalar.c
     sxg_plugin_router.cpp
+    sxg_guest_ptr.cpp
 )
 
 # Generate the symbol prefix map for the scalar PVL core fallback.

@@ -1,7 +1,9 @@
-// Low (<4 GiB) arena allocation used by the portable VxD-derived cores.
+// Arena allocation used by the portable VxD-derived cores.
 //
 // The reconstructed PVL/SG C code preserves the original 32-bit pointer
-// fields, so its working image must live below 4 GiB on 64-bit hosts.
+// fields. Low-memory hosts map the image below 4 GiB; Apple Silicon uses
+// SXG_HIGH_ARENA, which maps above 4 GiB and exposes a positive 32-bit guest
+// base through the pointer translation helpers.
 #pragma once
 
 #include <cstddef>
@@ -11,6 +13,8 @@
 #include <mutex>
 #include <utility>
 #include <vector>
+
+#include "sxg_guest_ptr.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -25,7 +29,43 @@
 namespace sxg {
 
 inline void* allocate_low_arena(size_t size, uintptr_t first_hint) {
-#if defined(_WIN32)
+#if SXG_HIGH_ARENA
+    (void)first_hint;
+    // The translated code keeps guest pointers in signed 32-bit locals and
+    // stores function tokens at 0x80000000..0xC0000000. Keep the arena's low
+    // 32 bits in [0x10000000, 0x80000000 - size) so every guest address is
+    // positive, does not wrap past 2 GiB, and cannot collide with tokens.
+    const uintptr_t max_low = 0x80000000u - static_cast<uintptr_t>(size);
+    const auto valid_high_mapping = [&](void* pointer) {
+        if (pointer == MAP_FAILED) return false;
+        const uintptr_t address = reinterpret_cast<uintptr_t>(pointer);
+        const uintptr_t low = address & 0xFFFFFFFFu;
+        if (address >= 0x100000000ull && low >= 0x10000000u &&
+            low <= max_low) {
+            return true;
+        }
+        ::munmap(pointer, size);
+        return false;
+    };
+    for (uintptr_t i = 0; i < 64; ++i) {
+        const uintptr_t hint =
+            0x0000001014000000ull + i * 0x0000000100000000ull;
+        void* pointer = ::mmap(reinterpret_cast<void*>(hint), size,
+                               PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (valid_high_mapping(pointer)) {
+            return pointer;
+        }
+    }
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        void* pointer = ::mmap(nullptr, size, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (valid_high_mapping(pointer)) {
+            return pointer;
+        }
+    }
+    return nullptr;
+#elif defined(_WIN32)
     const uintptr_t hints[] = {first_hint, 0x10000000u, 0x14000000u,
                                0x18000000u, 0x20000000u, 0x28000000u,
                                0x30000000u, 0x38000000u, 0x40000000u,
@@ -87,7 +127,11 @@ inline void* allocate_low_arena(size_t size, uintptr_t first_hint) {
 
 
 inline void* allocate_low_exec(size_t size, uintptr_t first_hint) {
-#if defined(_WIN32)
+#if SXG_HIGH_ARENA
+    (void)size;
+    (void)first_hint;
+    return nullptr;
+#elif defined(_WIN32)
     const uintptr_t hints[] = {first_hint, 0x20000000u, 0x30000000u,
                                0x40000000u, 0x50000000u};
     for (uintptr_t hint : hints) {
@@ -139,7 +183,9 @@ inline void* allocate_low_exec(size_t size, uintptr_t first_hint) {
 // truncating the real 64-bit function address.
 inline uint32_t low_function_thunk(void* target) {
     if (target == nullptr) return 0;
-#if UINTPTR_MAX <= 0xFFFFFFFFu
+#if SXG_HIGH_ARENA
+    return sxg_pointer_token_encode(target);
+#elif UINTPTR_MAX <= 0xFFFFFFFFu
     // On a 32-bit host the function address already fits the VxD's 32-bit
     // pointer table; no low executable trampoline is needed.
     return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(target));
@@ -222,6 +268,9 @@ inline const LowStackRange& low_stack_range() {
     static constexpr size_t kStackSize = 4u << 20;
     static LowStackRange range = []() {
         LowStackRange value;
+#if SXG_HIGH_ARENA
+        return value;
+#else
         uint8_t* base = static_cast<uint8_t*>(
             allocate_low_arena(kStackSize, 0x24000000u));
         if (base != nullptr) {
@@ -231,6 +280,7 @@ inline const LowStackRange& low_stack_range() {
             value.top = reinterpret_cast<uint8_t*>(top);
         }
         return value;
+#endif
     }();
     return range;
 }
@@ -404,7 +454,7 @@ inline uint64_t invoke_on_low_stack(void* fn, uint64_t a1 = 0,
 #endif
     const uint64_t top = low_stack_top();
     const uint64_t stub = low_stack_stub();
-    if (top == 0 || stub == 0) {
+    if (SXG_HIGH_ARENA || top == 0 || stub == 0) {
         using Fallback = uint64_t (*)(uint64_t, uint64_t, uint64_t,
                                       uint64_t, uint64_t, uint64_t);
         return reinterpret_cast<Fallback>(fn)(a1, a2, a3, a4, a5, a6);

@@ -12,6 +12,50 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-28 Native Apple Silicon (macOS ARM64) high-address PVL/SG arena (DONE — native engine)
+
+XNU on arm64 enforces the 4 GiB `__PAGEZERO`, so the low-address arenas used
+by PVL and SG cannot exist on Apple Silicon. Added a portable high-address
+guest-base mode selected automatically on Apple arm64 (and by
+`-DSXG_FORCE_HIGH_ARENA` for local high-arena testing):
+
+- `native/sxg_guest_ptr.h/.cpp`: shared capped pointer-token registry for PVL
+  function pointers and non-arena pointers at `0x80000000..0xC0000000`.
+- `native/sxg_low_arena.hpp`: maps PVL/SG arenas above 4 GiB with a positive
+  low-32 guest base validated to `[0x10000000, 0x80000000 - size)`, rejects
+  unsafe kernel fallback mappings and retries, returns token IDs from
+  `low_function_thunk`, and runs entry points directly rather than switching
+  to a low stack.
+- `native/sxg_pvl_core.c`: dynamic guest base, native context-pointer shadow
+  (`dword_C016CF18`), translated PVL table/function pointers and queue
+  helpers, host render-plane plumbing, and pointer-parameter fixes for long
+  SysEx and drum-note paths.
+- `native/sxg_sg_core.c`: sets its guest base from `sg_set_arena`, translates
+  guest pointers through `sg_host_ptr`, and fixes pointer-argument and
+  pointer-field conversions across the mechanical translation.
+- Added the `macos-arm64` nightly job on `macos-15` (Apple Silicon): configure,
+  build native CLI tools/CLAP/tests, run `ctest`, verify arm64 Mach-O outputs,
+  and publish `sxg_decomp-macos-arm64.tar.gz`; `release` now waits for it and
+  lists the archive. CI path filters now include `**/*.c`.
+- Verification on Linux x64:
+  - `-DSXG_FORCE_HIGH_ARENA=1` and normal low-arena builds both pass
+    `sxg_plugin_tests` (6 test cases, 7005 assertions), including PVL reference
+    hashes and a new SG configured-note test.
+  - 10 s `E_Kleine.MID` and `StarStrp.MID` PVL renders are byte-identical
+    between high- and low-arena builds (`E_Kleine` SHA-256 `b3a84b02...`,
+    `StarStrp` `01a218ed...`); 60 s renders are also byte-identical
+    (`40fb9bc6...`, `bbc76638...`), and 6 s renders of `Dinojung.mid`,
+    `A11.mid`, `BlkHole.mid`, `ForYou.MID`, and `AlienAtk.MID` match
+    low-arena output byte-for-byte.
+  - All four 10 s SG demo renders (`koi`, `mura`, `umi`, `yuki`) are
+    byte-identical between high- and low-arena builds (`koi` `2c02f596...`,
+    `mura` `2d1cc127...`, `umi` `5512e2e0...`, `yuki` `fe19d8f2...`).
+  - 60 s PVL wall times on Linux x64: high-arena `E_Kleine` 4.42 s /
+    `StarStrp` 6.04 s vs low-arena 3.99 s / 5.50 s.
+- Limit: macOS ARM64 execution is verified by the GitHub Actions job, not on
+  this Windows host; the same high-arena code path was exercised natively on
+  Linux x64 with `SXG_FORCE_HIGH_ARENA`. PVL/SG remain fixed to 44.1 kHz.
+
 ## 2026-12-27 CI portability fixes (Linux x86/ARM and macOS x64)
 
 - The root `CMakeLists.txt` now accepts the CMake 4.1+ UNIX/Apple compiler
@@ -105,7 +149,8 @@ underruns in the portable PVL path; details and measurements are in
   first 4 GiB as `__PAGEZERO`, which makes `allocate_low_arena` fail for the
   PVL/SG engines and their tests. The flag is gated to `APPLE` + `x86_64`;
   arm64 macOS rejects reduced `__PAGEZERO` binaries at exec, so ARM64 macOS
-  remains outside the low-arena nightly matrix.
+  remained outside the low-arena nightly matrix until the 2026-12-28
+  high-address arena port above.
 - Updated README and the PVL/SG reconstruction notes for the restored macOS
   build and the arm64 low-address limitation.
 - Verification: workflow YAML and shell syntax validated; local macOS

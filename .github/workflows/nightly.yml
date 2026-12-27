@@ -5,6 +5,7 @@ on:
     branches:
       - master
     paths:
+      - '**/*.c'
       - '**/*.cpp'
       - '**/*.hpp'
       - '**/*.h'
@@ -16,6 +17,7 @@ on:
       - '.gitmodules'
   pull_request:
     paths:
+      - '**/*.c'
       - '**/*.cpp'
       - '**/*.hpp'
       - '**/*.h'
@@ -633,6 +635,51 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  macos-arm64:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure macOS ARM64 Release build with tests
+        run: cmake -S . -B build-macos-arm64 -DCMAKE_BUILD_TYPE=Release -DSXG_BUILD_TESTS=ON
+
+      - name: Build macOS ARM64 native tools, CLAP plugin, and tests
+        run: cmake --build build-macos-arm64 --parallel
+
+      - name: Run macOS ARM64 tests
+        run: ctest --test-dir build-macos-arm64 --output-on-failure
+
+      - name: Smoke-test macOS ARM64 binaries
+        run: |
+          set -e
+          file build-macos-arm64/native/sxg_native_play | grep -q "Mach-O 64-bit executable arm64"
+          file build-macos-arm64/native/sxg_native_tool | grep -q "Mach-O 64-bit executable arm64"
+          ./build-macos-arm64/native/sxg_native_play --help >/dev/null 2>&1
+          ./build-macos-arm64/native/sxg_native_tool --help >/dev/null 2>&1 || test $? -eq 2
+          test -d 'build-macos-arm64/native/SXG-Native.clap'
+          test -f 'build-macos-arm64/native/SXG-Native.clap/Contents/Info.plist'
+          test ! -d build-macos-arm64/original
+
+      - name: Package macOS ARM64 archive
+        run: |
+          set -e
+          stage=stage/sxg_decomp-macos-arm64
+          mkdir -p "$stage" dist
+          cp build-macos-arm64/native/sxg_native_play build-macos-arm64/native/sxg_native_tool "$stage/"
+          cp -R 'build-macos-arm64/native/SXG-Native.clap' "$stage/"
+          cp config.ini LICENSE.md "$stage/"
+          tar -C stage -czf dist/sxg_decomp-macos-arm64.tar.gz sxg_decomp-macos-arm64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sxg_decomp-macos-arm64
+          path: dist/sxg_decomp-macos-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     needs:
@@ -644,6 +691,7 @@ jobs:
       - linux-armv7
       - linux-arm64
       - macos-x64
+      - macos-arm64
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -679,6 +727,7 @@ jobs:
           - \`sxg_decomp-linux-armv7.tar.gz\` — 32-bit ARMv7 (armhf) Linux native CLI tools and CLAP plugin
           - \`sxg_decomp-linux-arm64.tar.gz\` — 64-bit ARM64 (AArch64) Linux native CLI tools and CLAP plugin
           - \`sxg_decomp-macos-x64.tar.gz\` — 64-bit Intel macOS native CLI tools and CLAP plugin (CoreAudio/CoreMIDI)
+          - \`sxg_decomp-macos-arm64.tar.gz\` — 64-bit Apple Silicon macOS native CLI tools and CLAP plugin (CoreAudio/CoreMIDI)
           - \`SHA256SUMS\` — SHA-256 checksums
 
           Archives contain the sample \`config.ini\` and \`LICENSE.md\`. They do **not** include the copyrighted original binaries (such as \`sxgxgwdm.sys\`, \`S-YXG50.dll\`, \`sxgapi32.dll\`) or wavetable ROMs (\`sxgbin*.tbl\`, \`sxgwave*.tbl\`, \`sxgmasys.tbl\`). Supply those files locally alongside the executables or point \`SYXG50_DATA_DIR\` at them.

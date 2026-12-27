@@ -2,6 +2,7 @@
 
 #include "sxg_plugin_router.hpp"
 #include "sxg_pvl_engine.hpp"
+#include "sxg_sg_engine.hpp"
 
 #include <algorithm>
 #include <array>
@@ -78,6 +79,27 @@ TEST_CASE("PVL engine matches reference note sequence", "[pvl]") {
     (void)hash0;
     (void)hash1;
 #endif
+}
+
+TEST_CASE("SG engine renders a configured note", "[sg]") {
+    sxg::SgEngine engine;
+    engine.load("");
+    engine.initialize(44100);
+    engine.send_long(
+        {0xF0, 0x43, 0x10, 0x5D, 0x50, 0x00, 0x42, 0x00, 0xF7});
+    engine.send_short(0x90, 60, 100);
+
+    std::vector<int16_t> planes(4 * 4096);
+    int64_t energy = 0;
+    for (int block = 0; block < 8; ++block) {
+        std::fill(planes.begin(), planes.end(), int16_t{0});
+        engine.render(planes.data(), planes.data() + 4096,
+                      planes.data() + 8192, planes.data() + 12288, 256);
+        for (int s = 0; s < 512; ++s) {
+            energy += std::abs(static_cast<int>(planes[static_cast<size_t>(s)]));
+        }
+    }
+    CHECK(energy > 0);
 }
 
 TEST_CASE("PluginRouter keeps VL parts alive at a non-44.1 kHz host rate",

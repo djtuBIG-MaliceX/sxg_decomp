@@ -17,11 +17,13 @@ split into a thin launcher and an optional 32-bit worker helper:
 | Linux ARMv7 (armhf) | not built (x86-only original/VST hooks) | not built |
 | Linux ARM64 (AArch64) | not built (x86-only original/VST hooks) | not built |
 | macOS x64 (Intel) | not built (no x86 driver/VST hooks on macOS) | not built |
-| macOS ARM64 | not built (low-address PVL/SG arenas unavailable) | not built |
+| macOS ARM64 | not built (no x86 driver/VST hooks on macOS) | not built |
 
 The worker split preserves standalone 32-bit builds: a 32-bit player keeps the
 original in-process engine path and needs no helper. A 64-bit or cross-build
-launcher speaks the same binary protocol to the helper.
+launcher speaks the same binary protocol to the helper. The portable native
+CLI tools and CLAP plugin support both Intel macOS x64 and Apple Silicon macOS
+ARM64; Apple Silicon uses the high-address PVL/SG arena path.
 
 On 32-bit Windows, `sxg_original_play` and `sxg_original_worker` also accept
 the Win9x LE VxD `Sxgxgknl.vxd` through the unchanged `--driver`/worker
