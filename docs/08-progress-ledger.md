@@ -12,6 +12,24 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-27 macOS x64 nightly build re-enabled
+
+- Restored the `macos-x64` nightly job on the current `macos-15-intel`
+  runner (the old `macos-13` label is retired), including configure/build,
+  `ctest`, Mach-O smoke checks, and `sxg_decomp-macos-x64.tar.gz` packaging;
+  the release job now waits for `macos-x64` and lists the archive.
+- Added `-Wl,-pagezero_size,0x1000` to Intel macOS executable link flags in
+  the root `CMakeLists.txt`. 64-bit macOS executables otherwise reserve the
+  first 4 GiB as `__PAGEZERO`, which makes `allocate_low_arena` fail for the
+  PVL/SG engines and their tests. The flag is gated to `APPLE` + `x86_64`;
+  arm64 macOS rejects reduced `__PAGEZERO` binaries at exec, so ARM64 macOS
+  remains outside the low-arena nightly matrix.
+- Updated README and the PVL/SG reconstruction notes for the restored macOS
+  build and the arm64 low-address limitation.
+- Verification: workflow YAML and shell syntax validated; local macOS
+  execution is unavailable on the Windows host, so the restored job is
+  verified by CI configuration and static review rather than a local run.
+
 ## 2026-12-27 Windows ARM64 native nightly build
 
 - Added a `windows-arm64` nightly job on `windows-11-arm`: it configures

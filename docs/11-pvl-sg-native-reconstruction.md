@@ -111,6 +111,13 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
     each call (`pvl_arena_enter`/`pvl_arena_leave`) so multiple PVL voice
     engines can coexist; `off_C00E4230` is kept in a native-width shadow and
     synchronized with the arena field.
+  - On Intel macOS x64, 64-bit Mach-O executables default to a 4 GiB
+    `__PAGEZERO`, leaving no address space below 4 GiB for the arenas. The
+    root `CMakeLists.txt` passes `-Wl,-pagezero_size,0x1000` to Intel macOS
+    executables so the low arena and low stack mappings succeed. Apple
+    Silicon macOS rejects reduced `__PAGEZERO` binaries at exec, so native
+    arm64 macOS cannot host the low-address arenas without a guest-base
+    rewrite.
   - SSE/MMX subset in `native/sxg_pvl_simd.h` uses hardware SSE/MMX/SSE2 on
     x86/x64 and keeps the scalar fallback for other architectures. The
     generated-B wrapper sets MXCSR `0xbfa0` (round-down + FTZ) around the
@@ -328,3 +335,11 @@ Two defects made PVL/SG unusable in the plugin builds; both are fixed.
   compilation produces ARM64 PE binaries for `sxg_native_play.exe`,
   `sxg_native_tool.exe`, and `sxg_plugin_clap.clap` with no `original/`
   targets.
+- Intel macOS x64 is built and packaged by the `macos-x64` nightly job on
+  `macos-15-intel`. 64-bit Mach-O executables default to a 4 GiB
+  `__PAGEZERO`, leaving no space below 4 GiB for the PVL/SG low-address
+  arenas; the root `CMakeLists.txt` passes `-Wl,-pagezero_size,0x1000` to
+  Intel macOS executables so the low arena and low stack mappings succeed.
+  Apple Silicon macOS cannot shrink `__PAGEZERO` (XNU rejects such binaries
+  at exec), so native arm64 macOS cannot run the low-address PVL/SG arenas
+  without a guest-base rewrite and is not part of the nightly matrix.

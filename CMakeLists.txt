@@ -5,6 +5,23 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# 64-bit macOS executables default to a 4 GiB __PAGEZERO, which leaves no
+# address space below 4 GiB for the PVL/SG low-address arenas.  Intel macOS
+# can shrink it at link time; the arm64 kernel rejects a smaller PAGEZERO.
+if(APPLE)
+    set(SXG_MACOS_X86_64 OFF)
+    if(CMAKE_OSX_ARCHITECTURES)
+        if(CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
+            set(SXG_MACOS_X86_64 ON)
+        endif()
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        set(SXG_MACOS_X86_64 ON)
+    endif()
+    if(SXG_MACOS_X86_64)
+        string(APPEND CMAKE_EXE_LINKER_FLAGS " -Wl,-pagezero_size,0x1000")
+    endif()
+endif()
+
 add_subdirectory(native)
 
 option(SXG_BUILD_TESTS "Build Catch2 unit tests" OFF)

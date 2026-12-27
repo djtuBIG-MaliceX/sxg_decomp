@@ -16,7 +16,8 @@ split into a thin launcher and an optional 32-bit worker helper:
 | Linux x64 | 64-bit ELF launchers using the worker protocol | native 32-bit ELF `sxg_original_worker`, `sxg_vst_worker` |
 | Linux ARMv7 (armhf) | not built (x86-only original/VST hooks) | not built |
 | Linux ARM64 (AArch64) | not built (x86-only original/VST hooks) | not built |
-| macOS | native engine/CLAP only | not built |
+| macOS x64 (Intel) | not built (no x86 driver/VST hooks on macOS) | not built |
+| macOS ARM64 | not built (low-address PVL/SG arenas unavailable) | not built |
 
 The worker split preserves standalone 32-bit builds: a 32-bit player keeps the
 original in-process engine path and needs no helper. A 64-bit or cross-build
