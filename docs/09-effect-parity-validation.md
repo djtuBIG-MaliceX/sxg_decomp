@@ -511,3 +511,15 @@ Phaser1 mode 2, not a coefficient difference.
   parsed/ignored because the reference render path is audio-inert for it;
   direct probes of offsets 86–90 and 112–117 confirm zero audio effect in
   `SGP2.OLD`.
+
+## 2026-12-27 plugin-path note: family-3 variation-chain residual
+
+While validating `PluginRouter` into `NativeEngine`, PVL-only MIDI files that
+send PVL plane 3 through an active XG variation type in family 3 (`01 01` =
+family 3 index 2, `02 00` = family 3 index 3) still differ from the original
+driver: Tableaux corr 0.9292 RMS 664.2/584.6, Wiene corr 0.9401 RMS 174.2/144.4.
+The same files with `CC94=0` (plane 3 silent) match at 0.994-0.999, and
+Dinojung (`09 01`, family 2, `kernel_23fa6`) matches at 0.9998, so the plugin
+bus scaling is correct (1.0x for all planes); the remaining delta is in the
+base-engine family-3 variation chain (`render_mode2_var_2ec20`), not the
+PVL/SG integrations.

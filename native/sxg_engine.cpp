@@ -6668,7 +6668,8 @@ void NativeEngine::note_off_part(int channel, int note) {
 bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
                                 int master_l, int master_r,
                                 RenderEventCallback callback,
-                                void* callback_context) {
+                                void* callback_context,
+                                const PluginBus* plugin_bus) {
     if (frames <= 0 || pcm == nullptr) {
         return true;
     }
@@ -6842,7 +6843,7 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
         params_, block_env, frames, ring_.data(), ring_states_,
         out_state_, temp_.data(), pcm, mix_ratio, output_ratio, ml, mr,
         &effects_, &effect_state_, callback, callback_context,
-        mode2_ready_ ? &mode2_chain_ : nullptr);
+        mode2_ready_ ? &mode2_chain_ : nullptr, plugin_bus);
     for (int i = 0; i < 512; ++i) {
         if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
              (1u << (i & 31))) == 0) continue;

@@ -190,6 +190,7 @@ bool load_native_config(const std::filesystem::path& path, NativeConfig& out,
     const auto absolute_path = std::filesystem::absolute(path, ec);
     parsed.base_directory = (ec ? path : absolute_path).parent_path();
 
+    std::string section;
     std::string line;
     int line_number = 0;
     while (std::getline(file, line)) {
@@ -205,6 +206,7 @@ bool load_native_config(const std::filesystem::path& path, NativeConfig& out,
             continue;
         }
         if (line.front() == '[' && line.back() == ']') {
+            section = normalize_key(trim(line.substr(1, line.size() - 2)));
             continue;
         }
         const auto equal = line.find('=');
@@ -266,7 +268,11 @@ bool load_native_config(const std::filesystem::path& path, NativeConfig& out,
                             ": invalid value for '" + key +
                             "' (expected true/false or 1/0)");
             }
-            parsed.pvl = enabled;
+            if (section == "native") {
+                parsed.native_pvl = enabled;
+            } else {
+                parsed.pvl = enabled;
+            }
         } else if (key == "sg" || key == "sg_enabled") {
             bool enabled = false;
             if (!parse_bool(value, enabled)) {
@@ -274,7 +280,11 @@ bool load_native_config(const std::filesystem::path& path, NativeConfig& out,
                             ": invalid value for '" + key +
                             "' (expected true/false or 1/0)");
             }
-            parsed.sg = enabled;
+            if (section == "native") {
+                parsed.native_sg = enabled;
+            } else {
+                parsed.sg = enabled;
+            }
         } else if (key == "pvl_driver") {
             parsed.pvl_driver = value;
         } else if (key == "sg_driver") {

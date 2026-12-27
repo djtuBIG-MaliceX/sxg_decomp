@@ -41,3 +41,14 @@ target_compile_options(sxg_engine_alloc_tests PRIVATE
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -O2>
 )
 add_test(NAME sxg_engine_alloc_tests COMMAND sxg_engine_alloc_tests)
+
+add_executable(sxg_plugin_tests plugin_test.cpp)
+target_link_libraries(sxg_plugin_tests PRIVATE sxg_native_core Catch2::Catch2WithMain)
+target_compile_definitions(sxg_plugin_tests PRIVATE
+    SXG_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+)
+target_compile_options(sxg_plugin_tests PRIVATE
+    $<$<CXX_COMPILER_ID:MSVC>:/W3>
+    $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -O2>
+)
+add_test(NAME sxg_plugin_tests COMMAND sxg_plugin_tests)

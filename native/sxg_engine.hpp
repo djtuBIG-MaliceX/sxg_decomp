@@ -204,10 +204,14 @@ public:
         return drum_setup_extra_[static_cast<size_t>(table - 1)][n];
     }
 
+    // `plugin_bus`, when supplied, carries the summed PVL/SG four-plane bus
+    // at 44.1 kHz for this output block. It is converted to the internal 3/4
+    // rate and added to the effect ring before the effects/output chain.
     bool render_block(int frames, int16_t* pcm, int ratio = 4,
                       int master_l = 4080, int master_r = 4080,
                       RenderEventCallback callback = nullptr,
-                      void* callback_context = nullptr);
+                      void* callback_context = nullptr,
+                      const PluginBus* plugin_bus = nullptr);
 
 private:
     VoiceParamEngine params_{};

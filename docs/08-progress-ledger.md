@@ -12,7 +12,39 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
-## 2026-12-27 PVL/SG VxD playback in `sxg_original_play` (latest)
+## 2026-12-27 Portable PVL/SG native reconstruction (DONE — native engine)
+
+Portable PVL and SG playback is now implemented in `native/` and wired into
+`sxg_native_play`:
+
+- `native/sxg_pvl_core.c` + `sxg_pvl_engine.*` reconstruct `Sxgpvknl.vxd` in
+  portable C/C++ with a low-address arena, low function thunks, a low-stack
+  entry trampoline, per-engine arena rebinding, and a hardware SSE/MMX fast
+  path (scalar fallback for other architectures); the known reference note
+  sequence is bit-exact (hashes in `docs/11-pvl-sg-native-reconstruction.md`).
+- `native/sxg_sg_core.c` + `sxg_sg_engine.*` provide the portable SG facade;
+  lazy SG configuration replay and route-mask suppression are handled by the
+  router.
+- `native/sxg_plugin_router.*` ports the original eight one-voice PVL engine
+  pool, VL voice allocator, explicit `F0 43 10 4C 70 00 vv cc F7` assignment
+  handling, SysEx/short remapping, setup replay, 256-frame warm-up,
+  reset/reassignment, retain-XG release forwarding, SG lazy setup, and route
+  mask.
+- `NativeEngine` and `Sgp2Engine` accept the four-plane `PluginBus` and inject
+  it into their effect chains; the NativeEngine injection scale was calibrated
+  to command-20 output (`kPluginBusToRingScale = 1.0`), and plugin-mode event
+  dispatch now uses the original block-end lookahead.
+- `config.ini` `[native] pvl`/`sg` switches and `sxg_native_play`
+  `--pvl`/`--no-pvl`, `--sg`/`--no-sg` options are wired; the checked-in
+  `config.ini` enables both by default, the built-in fallback when keys are
+  absent is `false`, and the feature is limited to 44.1 kHz.
+- Verified with `tests/plugin_test.cpp`, `tests/config_test.cpp`, single-note
+  and multi-voice PVL comparisons against `sxg_original_play --pvl`
+  (correlation 0.997-0.9997), SG `SG_koi.MID` comparison (correlation 0.991),
+  and an SGP2+PVL smoke render. Full-corpus sweep remains a broader follow-up
+  validation, not a missing engine feature.
+
+## 2026-12-27 PVL/SG VxD playback in `sxg_original_play` (reference player)
 
 ### PolyVL / Speech Generation composition (DONE — original-driver reference player)
 
@@ -2154,3 +2186,53 @@ Required cases before marking each item DONE:
 Prior parity runs over the 54 Yamaha demo files and extra MIDI sequences
 validated the **reference emulator/original-driver renderer**. They did not
 prove native-engine parity. The repository README now states this explicitly.
+
+## 2026-12-27 PVL/SG signed tables and plugin-bus variation-plane calibration
+
+- Root-caused two PVL DIVERGENCES to C signedness transcription errors by
+  extracting IDA global types from `pvl_dec_work.i64` and comparing every
+  generated `char[]`/`__int16[]` macro against IDA:
+  - 66 `char[]` globals in `native/sxg_pvl_core.c` changed from `uint8_t` to
+    `int8_t`; 32 `__int16[]` globals changed from `uint16_t` to `int16_t`.
+  - `word_C00F2FB8`/`word_C00F2FBA` hold signed clamp bounds (`-64..+63`);
+    with `uint16_t`, CC74 clamped every signed-range parameter to `-64`
+    (reference `FCF0 a1=-3 a2=24 lo=65472 hi=63` stored 0). After the fix the
+    channel-param table matches the reference exactly and `E_Kleine.MID`
+    correlation rose from 0.7556 to 0.9965.
+  - `byte_C00EAC68` is a signed LFO waveform table (e.g. byte `0xF5` = -11);
+    with `uint8_t` it became +245, causing modulation divergence at the LFO
+    wrap. After the fix direct PVL engine audio for `CC1=30` is bit-exact
+    against the original VxD for 24 blocks.
+- Plugin bus variation plane investigation:
+  - A global 2x scale for plane 3 was tried and rejected. `plane_peek` on a
+    Dinojung replay reports `peaks 0 0 0 8951` for both the original VxD and
+    native core, i.e. Dinojung's PVL output is entirely in plane 3; global 2x
+    doubled its RMS (4269 -> 8533) and peak (15300 -> 30994). The external bus
+    therefore injects all four planes at 1.0x (`kPluginBusToRingScale = 1.0`).
+  - Tableaux/Wiene (`XG Effect3` type `01 01` / `02 00`, variation family 3)
+    still show lower correlation with the original (0.929 / 0.940) when CC94
+    sends PVL plane 3 into the base variation chain, while their `CC94=0`
+    variants match at 0.994-0.999 and Dinojung (type `09 01`, family 2)
+    matches at 0.9998. This points to a pre-existing base-engine family-3
+    variation-chain parity gap (`render_mode2_var_2ec20`), not plugin bus
+    scaling; see `docs/09-effect-parity-validation.md`.
+- Final targeted verification (44.1 kHz, block 512, poly 512, 10 s unless
+  noted; original reference vs final native):
+  - `E_Kleine.MID` pure PVL: RMS 1848.2/1862.1, peak 16792/16862,
+    corr 0.9965@-2; isolated channels 0..3 corr 0.9961/0.9991/0.9942/0.9967.
+  - `E_Kleine` CC91=0: RMS 1645.9/1634.0, peak 14816/14705, corr 0.9969@-2.
+  - Filtered PVL corpus (8 s): BlkHole 0.9787, ExprWay 0.9994, GRPlayer 0.9969,
+    GrayTide 0.9962, NStrangr 0.9994, Taiga 0.9977, VLTechno 0.9989,
+    Virtual 0.9994.
+  - Filtered VL corpus (8 s): Dinojung 0.9998 (RMS 4271.4/4269.0), A11 0.9984,
+    Kavaller 0.9944, T11 0.9988, VLJzAcid 0.9991, Oxygen 0.9888; residual
+    Tableaux 0.9292, Wiene 0.9401 (family-3 variation chain above).
+  - SG full 10 s (`--no-pvl --sg`): koi 0.9897, mura 0.9653, umi 0.9849,
+    yuki 0.9983 (RMS ratios within ~7%).
+  - Config enable test with `SYXG50_CONFIG=.work/pvl_config_test.ini`
+    (`[native] pvl=true sg=false`) is bit-identical to CLI `--pvl --no-sg`
+    (441008 stereo, no differing sample).
+  - Combined `--pvl --sg` smoke runs on both players (`combined2.mid`):
+    RMS 19.8/20.0, peak 96/108; both engines verified active separately.
+  - `cmake --build .work/build-tests --config Release` then
+    `ctest -C Release --output-on-failure`: 5/5 passed after the final edits.

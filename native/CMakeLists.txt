@@ -1,9 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
-project(sxg_native LANGUAGES CXX)
+project(sxg_native LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
 
 set(SXG_CORE_SOURCES
     sxg_rom.cpp
@@ -35,9 +37,16 @@ set(SXG_CORE_SOURCES
     sxg_effect_mode2_var0_small.cpp
     sxg_effect_mode2_var123.cpp
     sxg_effect_sync.cpp
+    sxg_sg_engine.cpp
+    sxg_sg_core.c
+    sxg_pvl_engine.cpp
+    sxg_pvl_core.c
+    sxg_plugin_router.cpp
 )
 
+set_source_files_properties(sxg_sg_core.c PROPERTIES LANGUAGE C)
 add_library(sxg_native_core STATIC ${SXG_CORE_SOURCES})
+target_compile_options(sxg_native_core PRIVATE $<$<COMPILE_LANGUAGE:C>:$<$<C_COMPILER_ID:MSVC>:/W0>$<$<NOT:$<C_COMPILER_ID:MSVC>>:-w>>)
 set_target_properties(sxg_native_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(sxg_native_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 

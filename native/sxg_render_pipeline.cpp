@@ -6,6 +6,39 @@
 
 namespace sxg {
 
+namespace {
+
+// The original command-20 external bus is injected in S16 units at the
+// internal 3/4 rate; the output kernel applies the host master (4080/1024).
+// Calibrated against original PVL plugin playback: S16/1.0 into the ring
+// matches original RMS/peak (voice samples themselves use S16/4 units).
+constexpr float kPluginBusToRingScale = 1.0f;
+
+void add_plugin_bus_to_ring(float* ring, int output_frames, int mix_ratio,
+                            const PluginBus* plugin_bus) {
+    if (plugin_bus == nullptr || plugin_bus->frames != output_frames ||
+        output_frames <= 0 || mix_ratio != 3 || (output_frames % 4) != 0) {
+        return;
+    }
+    const int internal_frames = (output_frames * 3) / 4;
+    if (internal_frames > 1024) {
+        return;
+    }
+    std::array<int16_t, kPluginBusMaxSamples> tmp{};
+    for (int plane = 0; plane < kPluginBusPlaneCount; ++plane) {
+        downsample_plugin_plane_4_to_3(plugin_bus->plane[static_cast<size_t>(plane)],
+                                       output_frames, tmp.data());
+        float* slice = ring + static_cast<size_t>(plane) * 2048;
+        const int samples = internal_frames * 2;
+        for (int i = 0; i < samples; ++i) {
+            slice[i] += static_cast<float>(tmp[static_cast<size_t>(i)]) *
+                        kPluginBusToRingScale;
+        }
+    }
+}
+
+}  // namespace
+
 uint32_t compute_effect_disable_mask(uint32_t cbba8, uint32_t cbbae,
                                      uint8_t cbbac, uint8_t cbbad,
                                      const bool available[6]) {
@@ -142,7 +175,8 @@ bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
                       int master_l, int master_r,
                       const EffectConfig* effects,
                       dsp::EffectState* effect_state,
-                      mode2::Mode2ChainState* mode2_state) {
+                      mode2::Mode2ChainState* mode2_state,
+                      const PluginBus* plugin_bus) {
     std::memset(ring, 0, 4 * 2048 * sizeof(float));
     VoiceRenderEnv env = voice_env;
     env.output = ring;
@@ -174,6 +208,7 @@ bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
             render_voice_to_ring(voices[i], env, voice_frames);
         }
     }
+    add_plugin_bus_to_ring(ring, frames, mix_ratio, plugin_bus);
     // Effects run on the internal voice clock (33.075 kHz at 44.1 kHz
     // output), matching the original driver: mix kernel direct, optional
     // effect chain, then output conversion resamples to the output rate.
@@ -199,7 +234,8 @@ bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_e
                          dsp::EffectState* effect_state,
                          RenderEventCallback callback,
                          void* callback_context,
-                         mode2::Mode2ChainState* mode2_state) {
+                         mode2::Mode2ChainState* mode2_state,
+                         const PluginBus* plugin_bus) {
     if (voice_env.fast_midi) {
         // Fast MIDI keeps the 512-frame effects/output block and its latch
         // cadence, but renders active voices in 4-internal-frame segments so
@@ -274,6 +310,7 @@ bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_e
                 }
                 internal_done += step_internal;
             }
+            add_plugin_bus_to_ring(ring, frames, mix_ratio, plugin_bus);
             if (effects != nullptr) {
                 dsp::EffectState local_state;
                 process_effect_ring(ring, total_internal, *effects,
@@ -281,7 +318,7 @@ bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_e
                                                             : local_state,
                                     mode2_state);
             }
-            if (pcm_out != nullptr) {
+                    if (pcm_out != nullptr) {
                 std::memset(pcm_out, 0,
                             static_cast<size_t>(frames) * 2 * sizeof(int16_t));
             }
@@ -295,7 +332,8 @@ bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_e
         return render_engine_block(engine, legacy_env, frames, ring, ring_states,
                                    out_state, temp, pcm_out, mix_ratio,
                                    output_ratio, master_l, master_r, effects,
-                                   effect_state, nullptr, nullptr, mode2_state);
+                                   effect_state, nullptr, nullptr, mode2_state,
+                                   plugin_bus);
     }
     std::array<NativeVoiceSlot, 512> slots{};
     std::array<int, 512> indices{};
@@ -323,7 +361,7 @@ bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_e
     const bool result = render_pcm_block(
         slots.data(), count, voice_env, frames, ring, ring_states, out_state,
         temp, pcm_out, mix_ratio, output_ratio, master_l, master_r, effects,
-        effect_state, mode2_state);
+        effect_state, mode2_state, plugin_bus);
     for (size_t i = 0; i < count; ++i) {
         engine.pending_frames[static_cast<size_t>(indices[i])] =
             slots[i].pending_start;

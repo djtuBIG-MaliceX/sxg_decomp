@@ -6,6 +6,7 @@
 // effect. Wave PCM is loaded through the shared canonical bank::WaveBank form.
 #pragma once
 
+#include "sxg_plugin_bus.hpp"
 #include "sxg_sgp2.hpp"
 #include "sxg_sgp2_effect.hpp"
 #include "sxg_wave_bank.hpp"
@@ -102,7 +103,11 @@ public:
 
     // Renders stereo signed 16-bit PCM. `ratio` is accepted for source
     // compatibility with NativeEngine::render_block and ignored.
-    bool render_block(int frames, int16_t* stereo_pcm, int ratio = 4);
+    // `plugin_bus`, when supplied, adds PVL/SG dry/reverb/chorus planes to
+    // the SGP2 Effect1 chain (SGP2 has no variation effect, so plane 3 is
+    // ignored).
+    bool render_block(int frames, int16_t* stereo_pcm, int ratio = 4,
+                      const PluginBus* plugin_bus = nullptr);
 
 private:
     struct Part {

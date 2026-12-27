@@ -3947,7 +3947,8 @@ double Sgp2Engine::sample_at(double frame) const {
     return ((a0 * frac + a1) * frac + a2) * frac + a3;
 }
 
-bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
+bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
+                              const PluginBus* plugin_bus) {
     (void)ratio;
     if (frames <= 0 || stereo_pcm == nullptr) {
         return false;
@@ -4486,6 +4487,31 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio) {
         chunk_dry_l[f] = left;
         chunk_dry_r[f] = right;
         tick_phase_ = (tick_phase_ + 1) & 63;
+        }
+        if (plugin_bus != nullptr && sample_rate_ == 44100 &&
+            rendered + chunk_len <= plugin_bus->frames) {
+            constexpr double kPluginToNormalized = 1.0 / 32768.0;
+            for (int f = 0; f < chunk_len; ++f) {
+                const size_t idx = static_cast<size_t>(rendered + f) * 2;
+                chunk_dry_l[f] +=
+                    static_cast<double>(plugin_bus->plane[0][idx]) *
+                    kPluginToNormalized;
+                chunk_dry_r[f] +=
+                    static_cast<double>(plugin_bus->plane[0][idx + 1]) *
+                    kPluginToNormalized;
+                reverb_in[f] +=
+                    0.5 * (static_cast<double>(plugin_bus->plane[1][idx]) +
+                           static_cast<double>(plugin_bus->plane[1][idx + 1])) *
+                    kPluginToNormalized;
+                chorus_in_l[f] +=
+                    static_cast<double>(plugin_bus->plane[2][idx]) *
+                    kPluginToNormalized;
+                chorus_in_r[f] +=
+                    static_cast<double>(plugin_bus->plane[2][idx + 1]) *
+                    kPluginToNormalized;
+                // Plane 3 is the variation send; SGP2 has no variation
+                // effect chain, matching its native effect1-only engine.
+            }
         }
         effect_.process_chunk(chunk_dry_l, chunk_dry_r, reverb_in,
                               chorus_in_l, chorus_in_r, effect_sample_pos_);

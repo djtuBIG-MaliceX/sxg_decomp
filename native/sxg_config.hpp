@@ -49,8 +49,12 @@ struct NativeConfig {
     // (Windows 32-bit original driver/VxD playback only). These keys are
     // ignored by the portable native engine.
     std::optional<std::string> original_driver;
+    // [original] plugin switches (original 32-bit player) and [native]
+    // plugin switches (portable PVL/SG reconstruction).
     bool pvl = false;
     bool sg = false;
+    bool native_pvl = false;
+    bool native_sg = false;
     std::optional<std::string> pvl_driver;
     std::optional<std::string> sg_driver;
 

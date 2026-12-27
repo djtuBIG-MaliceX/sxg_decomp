@@ -1,0 +1,236 @@
+#include "sxg_pvl_engine.hpp"
+
+#include "sxg_embedded_blob.hpp"
+#include "sxg_low_arena.hpp"
+#include "sxg_pvl_data.inc"
+
+#include <algorithm>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+
+extern "C" {
+void pvl_attach_arena(uint8_t* base);
+void pvl_arena_enter(uint8_t* base);
+void pvl_arena_leave(void);
+void pvl_apply_relocs(void);
+void pvl_patch_function_tables(void);
+int pvl_init_critical(void);
+int pvl_init_device(void);
+int pvl_dispatch(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3);
+int pvl_render_state_init(void);
+int pvl_send_short(uint32_t packed);
+int pvl_send_long(const uint8_t* data, uint32_t size);
+int pvl_render_frames(uint32_t frames, int16_t* out_planes);
+}
+
+extern "C" uint32_t pvl_low_function_thunk(void* fn) {
+    if (fn == nullptr) {
+        return 0;
+    }
+    if (sizeof(void*) <= 4) {
+        return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(fn));
+    }
+    return sxg::low_function_thunk(fn);
+}
+
+namespace sxg {
+namespace {
+
+constexpr size_t kArenaSize = 0x00400000u;
+constexpr uintptr_t kArenaHint = 0x14000000u;
+constexpr int kMaxRenderFrames = 2048;
+
+std::mutex g_pvl_engine_mutex;
+const std::string kVersion = "SVL Ver.0.20d";
+
+uint64_t invoke_pvl(uint8_t* arena, void* fn, uint64_t a1 = 0,
+                    uint64_t a2 = 0, uint64_t a3 = 0, uint64_t a4 = 0,
+                    uint64_t a5 = 0, uint64_t a6 = 0) {
+    if (arena != nullptr) {
+        (void)invoke_on_low_stack((void*)&pvl_arena_enter,
+                                  static_cast<uint64_t>(reinterpret_cast<uintptr_t>(arena)));
+    }
+    const uint64_t result = invoke_on_low_stack(fn, a1, a2, a3, a4, a5, a6);
+    if (arena != nullptr) {
+        (void)invoke_on_low_stack((void*)&pvl_arena_leave);
+    }
+    return result;
+}
+
+}  // namespace
+
+struct PvlEngine::Impl {
+    uint8_t* arena = nullptr;
+    bool loaded = false;
+    bool initialized = false;
+    std::string version_text = kVersion;
+
+    ~Impl() { cleanup(); }
+
+    void cleanup() noexcept {
+        if (initialized && arena != nullptr) {
+            try {
+                (void)invoke_pvl(arena, (void*)&pvl_dispatch, 3, 0, 0, 0);
+            } catch (...) {
+            }
+        }
+        initialized = false;
+        if (arena != nullptr) {
+            release_low_arena(arena, kArenaSize);
+            arena = nullptr;
+        }
+    }
+
+    void load(const std::string&) {
+        if (loaded) {
+            throw std::runtime_error("PVL engine already loaded");
+        }
+        loaded = true;
+    }
+
+    void initialize(int polyphony, int rate_hz) {
+        if (!loaded) {
+            throw std::runtime_error("PVL engine not loaded");
+        }
+        if (initialized) {
+            throw std::runtime_error("PVL engine already initialized");
+        }
+        if (rate_hz != 44100) {
+            throw std::runtime_error("PVL supports only 44100 Hz");
+        }
+        if (polyphony < 1 || polyphony > 8) {
+            throw std::runtime_error("PVL polyphony must be 1..8");
+        }
+        std::lock_guard<std::mutex> lock(g_pvl_engine_mutex);
+        arena = static_cast<uint8_t*>(
+            allocate_low_arena(kArenaSize, kArenaHint));
+        if (arena == nullptr) {
+            throw std::runtime_error(
+                "cannot allocate PVL low-address arena");
+        }
+        std::memset(arena, 0, kArenaSize);
+        if (!embedded_blob::inflate_zlib(
+                embedded::pvl_compressed, sizeof(embedded::pvl_compressed),
+                arena, embedded::pvl_image_size)) {
+            cleanup();
+            throw std::runtime_error("cannot unpack PVL embedded data");
+        }
+        for (const auto& patch : embedded::pvl_data_patches) {
+            if (patch.size <= sizeof(patch.bytes) &&
+                static_cast<size_t>(patch.offset) + patch.size <=
+                    embedded::pvl_image_size) {
+                std::memcpy(arena + patch.offset, patch.bytes, patch.size);
+            }
+        }
+        (void)invoke_on_low_stack((void*)&pvl_attach_arena,
+                                  static_cast<uint64_t>(reinterpret_cast<uintptr_t>(arena)));
+        (void)invoke_on_low_stack((void*)&pvl_apply_relocs);
+        (void)invoke_pvl(arena, (void*)&pvl_patch_function_tables);
+        if (!invoke_pvl(arena, (void*)&pvl_init_critical)) {
+            cleanup();
+            throw std::runtime_error("PVL critical initialization failed");
+        }
+        if (!invoke_pvl(arena, (void*)&pvl_init_device)) {
+            cleanup();
+            throw std::runtime_error("PVL device initialization failed");
+        }
+        (void)invoke_pvl(arena, (void*)&pvl_dispatch, 13,
+                         static_cast<uint64_t>(polyphony), 0, 0);
+        (void)invoke_pvl(arena, (void*)&pvl_render_state_init);
+        (void)invoke_pvl(arena, (void*)&pvl_dispatch, 4, 44100, 44100, 0);
+        initialized = true;
+    }
+
+    void send_short(uint8_t status, uint8_t d1, uint8_t d2) {
+        if (!initialized) {
+            throw std::runtime_error("PVL engine not initialized");
+        }
+        std::lock_guard<std::mutex> lock(g_pvl_engine_mutex);
+        const uint32_t packed = static_cast<uint32_t>(status) |
+                                (static_cast<uint32_t>(d1) << 8) |
+                                (static_cast<uint32_t>(d2) << 16);
+        (void)invoke_pvl(arena, (void*)&pvl_send_short, packed);
+    }
+
+    void send_long(const std::vector<uint8_t>& data) {
+        if (!initialized) {
+            throw std::runtime_error("PVL engine not initialized");
+        }
+        if (data.size() < 2) {
+            return;
+        }
+        if (data.size() > 0x10000u) {
+            throw std::runtime_error("PVL SysEx message too large");
+        }
+        std::lock_guard<std::mutex> lock(g_pvl_engine_mutex);
+        (void)invoke_pvl(arena, (void*)&pvl_send_long,
+                         static_cast<uint64_t>(reinterpret_cast<uintptr_t>(data.data())),
+                         static_cast<uint32_t>(data.size()));
+    }
+
+    void render(int16_t* dry, int16_t* reverb, int16_t* chorus,
+                int16_t* variation, int frames) {
+        if (!initialized) {
+            throw std::runtime_error("PVL engine not initialized");
+        }
+        if (frames < 0 || frames > kMaxRenderFrames) {
+            throw std::runtime_error("PVL render frame count out of range");
+        }
+        if (frames == 0) {
+            return;
+        }
+        std::lock_guard<std::mutex> lock(g_pvl_engine_mutex);
+        static thread_local int16_t planes[4 * 4096];
+        std::memset(planes, 0, sizeof(planes));
+        (void)invoke_pvl(arena, (void*)&pvl_render_frames,
+                         static_cast<uint32_t>(frames),
+                         static_cast<uint64_t>(reinterpret_cast<uintptr_t>(planes)));
+        const size_t samples = static_cast<size_t>(frames) * 2u;
+        if (dry) std::memcpy(dry, planes + 0 * 4096, samples * sizeof(int16_t));
+        if (reverb) std::memcpy(reverb, planes + 1 * 4096, samples * sizeof(int16_t));
+        if (chorus) std::memcpy(chorus, planes + 2 * 4096, samples * sizeof(int16_t));
+        if (variation) std::memcpy(variation, planes + 3 * 4096, samples * sizeof(int16_t));
+    }
+};
+
+PvlEngine::PvlEngine() = default;
+PvlEngine::~PvlEngine() = default;
+
+void PvlEngine::load(const std::string& vxd_path) {
+    if (!impl_) impl_ = std::make_unique<Impl>();
+    impl_->load(vxd_path);
+}
+
+void PvlEngine::initialize(int polyphony, int rate_hz) {
+    if (!impl_) throw std::runtime_error("PVL engine not loaded");
+    impl_->initialize(polyphony, rate_hz);
+}
+
+void PvlEngine::send_short(uint8_t status, uint8_t d1, uint8_t d2) {
+    if (!impl_) throw std::runtime_error("PVL engine not loaded");
+    impl_->send_short(status, d1, d2);
+}
+
+void PvlEngine::send_long(const std::vector<uint8_t>& data) {
+    if (!impl_) throw std::runtime_error("PVL engine not loaded");
+    impl_->send_long(data);
+}
+
+void PvlEngine::render(int16_t* dry, int16_t* reverb, int16_t* chorus,
+                       int16_t* variation, int frames) {
+    if (!impl_) throw std::runtime_error("PVL engine not loaded");
+    impl_->render(dry, reverb, chorus, variation, frames);
+}
+
+void PvlEngine::dispose() { impl_.reset(); }
+
+bool PvlEngine::loaded() const { return impl_ && impl_->loaded; }
+
+const std::string& PvlEngine::version() const {
+    static const std::string empty;
+    return impl_ ? impl_->version_text : empty;
+}
+
+}  // namespace sxg

@@ -1,0 +1,182 @@
+# PVL / SG portable native reconstruction ledger
+
+Status: **DONE** for the portable PVL/SG cores, native router, bus injection,
+config/CLI switches, and reference/plugin parity tests described below.
+The original 32-bit plugin path remains the reference oracle for full-corpus
+differential runs.
+
+The existing 32-bit VxD runtime wrappers in `original/sxg_pvl_engine.*`,
+`original/sxg_sg_engine.*`, and `original/sxg_plugin_engine.*` remain the
+reference oracle path used for differential tests. They are not the portable
+reimplementation.
+
+## Inputs and evidence
+
+| Artifact | SHA-256 | Role |
+|---|---|---|
+| `xg9x/Sxgpvknl.vxd` | `308c43dbc35fc8ae06a4cbf4b76276af1a00121773c43b137c3b433b698abcfd` | PolyVL VxD (`SVL Ver.0.20d`), LE image |
+| `xg9x/sxgsgknl.vxd` | `e096c887c5b0492a0a0e205890933fbf5bcd259b102a8eddcfa3ed1cfe0154fa` | Speech Generation VxD, LE image |
+| `xg9x/Sxgpv.dll` | — | User-mode VL plugin table/editor DLL |
+| `D:/Music/MIDIs/pvl/` | — | `vl_songs/`, `pvl_songs/`, `sg_songs/`, `awm_songs/` test corpus |
+
+IDA 9.5 decompilation exports (local scratch, ignored):
+
+- `.work/ida/pvl_c/` — 770/771 functions decompiled (20 MB). IDA base
+  `0xc0000000`; image offset = `EA - 0xc0000000`.
+- `.work/ida/sg_c/` — 546/546 functions decompiled (387 KB). The SG IDA
+  database loaded LE objects with 4 KiB alignment; map to the real 1 MB
+  object layout:
+  - object 0 (offset `< 0x7fc`): `EA = 0xc0000000 + offset`
+  - object 1 (`0x100000 <= offset < 0x1b0000`):
+    `EA = 0xc0001000 + (offset - 0x100000)`
+  - object 2 (`offset >= 0x200000`): `EA = 0xc0055000 + (offset - 0x200000)`
+
+The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
+`original/sxg_sg_engine.cpp` refer to the true 1 MB-aligned image layout.
+
+## Port architecture (target)
+
+- `native/sxg_pvl_engine.*`: portable PVL engine, mode/state/MIDI/SysEx,
+  render to four stereo S16 planes at 44.1 kHz.
+- `native/sxg_sg_engine.*`: portable SG engine, mode/state/MIDI/SysEx,
+  render to four stereo S16 planes at 44.1 kHz.
+- `native/sxg_plugin_composite.*`: routing/composition layer matching
+  `original/sxg_plugin_engine.cpp` (VL bank MSB 33/81/97, voice assignment,
+  SG model 0x5D route mask, setup history replay, retain-XG release logic).
+- `native/sxg_config.*`: `[native]` enable/disable keys for PVL and SG plus
+  driver/data paths, with CLI overrides in `sxg_native_play`.
+- Bus injection into the selected base engine (`NativeEngine` or
+  `Sgp2Engine`) to reuse its effects chain.
+
+## Deliverable checklist
+
+| Item | State | Notes |
+|---|---|---|
+| IDA decompilation export tooling | DONE (local) | Batch scripts in `.work/ida/export.py` |
+| PVL layout map | DONE | `.work/analysis/pvl_layout.md` |
+| SG layout map | DONE | `.work/analysis/sg_layout.md` |
+| Native integration map | DONE | `.work/analysis/native_integration.md` |
+| Portable PVL engine | DONE | `native/sxg_pvl_core.c`, `sxg_pvl_engine.*`, `sxg_pvl_simd.h`, `sxg_pvl_data.inc`; reference note sequence bit-exact |
+| Portable SG engine | DONE | `native/sxg_sg_core.c`, `sxg_sg_engine.*`, `sxg_sg_data.inc`; previously verified bit-exact |
+| NativeEngine bus injection | DONE | `PluginBus` injected before effects at internal 3/4 rate; scale calibrated to command-20 output |
+| Sgp2Engine bus injection | DONE | dry/reverb/chorus planes mapped to SGP2 Effect1; variation ignored (no variation chain) |
+| Composite routing in `sxg_native_play` | DONE | `sxg_plugin_router.*`: eight one-voice PVL engines, allocator, SysEx voice assignment, setup replay/warm-up, reset, SG lazy setup/route mask, hold/sustain forwarding |
+| `config.ini` native PVL/SG switches | DONE | `[native] pvl/sg` enabled by default in checked-in `config.ini` (built-in fallback `false`) + `--pvl`/`--no-pvl`, `--sg`/`--no-sg`; 44.1 kHz only |
+| Equivalence tests vs `sxg_original_play` | DONE | Catch2 tests plus reference note-sequence hash, simple/chord/multi-channel PVL and SG player comparisons below |
+
+## Findings log
+
+### 2026-12-27 initial mapping
+
+- PVL code segment (`LCOD`) spans `0xc0000000`–`0xc01af000`; 770 analyzed
+  functions totaling about 231 KB of code. PVL has a single LE object
+  (`0x1aee3c` bytes) mapped at image offset 0.
+- SG VxD contains 3 LE objects (`0x7fc`, `0x53dba`, `0x5c`) with 1 MB object
+  alignment in the real loader (`0x20005c` total image). 546 analyzed
+  functions totaling about 72 KB of code.
+- SG strings identify a formant synthesizer API (`ssgSetFormantNumber`,
+  `ssgSetFormantFrequency`, `ssgSetFormantLevel`, `ssgSetFormantBandWidth`,
+  `ssgSetFormantSkirt`, `ssgSetFormantResonance`, `ssgSetWave`,
+  `ssgSetEgInt`, `ssgSetPanInt`, `ssgSetMultiInt`).
+- Initial entrypoint verification (SG):
+  - `_ControlDispatcher` `0xc000021e` (offset `0x21e`)
+  - SG dispatcher `0xc00429f8` (offset `0x1419f8`)
+  - `vfmOpen` `0xc0044699` (offset `0x143699`), `vfmClose` `0xc00447d5`
+  - `processEvents` `0xc0043109` (offset `0x142109`)
+  - `acceptsMidiChannel` `0xc005164e` (offset `0x15064e`)
+  - `sgEnable` `0xc004a11d` (offset `0x14911d`)
+  - render host bridge `0xc00470f9` (offset `0x1460f9`)
+- Initial entrypoint verification (PVL):
+  - critical init `0xc0171860` (offset `0x171860`)
+  - device init `0xc0171870` (offset `0x171870`)
+  - command dispatcher `0xc0171910` (offset `0x171910`)
+  - render-state init `0xc016d121` (offset `0x16d121`, `unkserv_2`)
+
+### 2026-12-27 portable PVL/SG native reconstruction (DONE)
+
+- PVL mechanical C core (`native/sxg_pvl_core.c`) is generated from the
+  validated 32-bit try-core and cleaned of debug hooks/trace counters.
+  Arena-embedded pointer fields remain 32-bit; C function pointers are routed
+  through low executable thunks (`sxg_low_arena.hpp:low_function_thunk`).
+- x64 portability details:
+  - On x86/x64 public core entry points execute on a 4 MiB stack allocated
+    below 4 GiB. On Windows x64 the trampoline also swaps TEB
+    `StackBase`/`StackLimit` while switched because MSVC `__chkstk` probes
+    from the TEB limit; other architectures fall back to direct calls.
+  - Each `PvlEngine` has its own 4 MiB low arena. Core globals are rebound on
+    each call (`pvl_arena_enter`/`pvl_arena_leave`) so multiple PVL voice
+    engines can coexist; `off_C00E4230` is kept in a native-width shadow and
+    synchronized with the arena field.
+  - SSE/MMX subset in `native/sxg_pvl_simd.h` uses hardware SSE/MMX/SSE2 on
+    x86/x64 and keeps the scalar fallback for other architectures. The
+    generated-B wrapper sets MXCSR `0xbfa0` (round-down + FTZ) around the
+    kernel and restores the host MXCSR; scalar A/kernel blocks keep the
+    nearest/53-bit rounding guards that match the original x87 code.
+- Data-only image relocation: the packaged PVL data image intentionally zeroes
+  text/code ranges, but several non-code lookup tables and table metadata live
+  inside those ranges and are read by the reconstructed C. `sxg_pvl_data.inc`
+  now carries `pvl_data_patches` (17 small regions, including
+  `0x18638e`/`0x187698`/`0x18e5bd`, the `0x1a09xx`-`0x1a1axx` parameter
+  tables, and the `0xe8544`/`0xf2088` table metadata) applied after image
+  inflate. These are data constants only, not executable code.
+- Reference note sequence (bank 81/LSB 112/program 21, voice assignment
+  `F0 43 10 4C 70 00 00 02 F7`, note 69 velocity 100, 256-frame warm-up plus
+  8 render quanta) is bit-exact in the portable engine:
+  - note 0 plane0 `peak=2 nz=158 hash=859d8eaf`; plane1 `peak=1 nz=156 hash=249990a9`
+  - note 7 plane0 `peak=317 nz=510 hash=5ad026db`; plane1 `peak=139 nz=510 hash=0fec7545`
+  This is enforced by `tests/plugin_test.cpp`.
+- PVL routing parity: a single polyphony-8 `PvlEngine` is **not** equivalent
+  to the original eight one-voice engines for explicit multi-voice
+  assignments (the original per-engine SysEx remapping makes engine *n* play
+  voice 0 on canonical channel 2). `sxg_plugin_router.*` now ports the
+  original `VlVoiceAllocator`, per-voice engine pool, setup history replay,
+  channel/voice SysEx remapping (`0x08/0x09` part and `0x70/0x00` assignment),
+  reset/reassignment re-arming, CC120/123 release, stale-XG note release
+  forwarding, and silent 256-frame warm-up on engine creation/reassignment.
+- Plugin bus calibration: original command-20 external bus planes enter the
+  base ring at S16 scale, not voice `S16/4` scale. `kPluginBusToRingScale`
+  was corrected from `0.25` to `1.0`; against original plugin playback on a
+  single VL note this matched RMS/peak (333.6 vs 335.3, peak 2741 vs 2752,
+  waveform correlation 0.9968 at -2 sample lag). Multi-voice chord and
+  multi-channel plugin-only tests matched at correlation 0.9975-0.9997.
+  Plugin-mode offline dispatch now applies block events at the block end like
+  the original player, removing an extra 512-frame latency block.
+- SG parity: `SG_koi.MID` 10 s render against `sxg_original_play --sg`
+  matched at RMS 1446 vs 1498, peak 7458 vs 7856, waveform correlation 0.9910
+  at -2 sample lag; SG lazy configuration, setup replay, route mask, and base
+  note suppression are implemented in `sxg_plugin_router.*`.
+- SGP2 composition smoke-tested with `sxg_native_play --pvl` using the
+  S-YXG2006LE metadata/wave pair; PVL dry/reverb/chorus planes enter the
+  SGP2 Effect1 chain (variation plane is intentionally not routed).
+- Catch2 coverage: `tests/plugin_test.cpp` checks the exact PVL reference
+  note hash and `PluginRouter` VL voice assignment/base-note suppression/reset;
+  `tests/config_test.cpp` checks `[native]` vs `[original]` `pvl`/`sg` scoping.
+
+### 2026-12-27 signedness fixes, bus calibration, and final PVL/SG verification
+
+- PVL core signedness is now aligned with the IDA global types: all 66
+  `char[]` tables are `int8_t` and all 32 `__int16[]` tables are `int16_t`
+  (including `word_C00F2FB8`/`word_C00F2FBA` clamp bounds and `byte_C00EAC68`
+  LFO waveform). This fixed the CC74 signed-range clamp and CC1 LFO wrap;
+  `CC1=30` direct core audio is bit-exact for 24 blocks.
+- The external bus enters all four planes at `kPluginBusToRingScale = 1.0`.
+  A uniform 2x variation-plane multiplier was tested and removed after
+  `Dinojung` (whose PVL output is legitimately all plane 3: both original and
+  native `plane_peek` report `peaks 0 0 0 8951`) doubled in RMS/peak.
+- Final parity evidence:
+  - Pure PVL `E_Kleine.MID`: corr 0.9965@-2 (RMS 1848.2/1862.1); CC91=0
+    0.9969@-2; isolated channels 0..3 0.9961-0.9991.
+  - Filtered PVL/VL corpus (8 s): 0.9944-0.9998 for Dinojung, A11, Kavaller,
+    T11, VLJzAcid, ExprWay, GRPlayer, GrayTide, NStrangr, Taiga, VLTechno,
+    Virtual; BlkHole 0.9787, Oxygen 0.9888.
+  - Residual: Tableaux 0.9292 and Wiene 0.9401 (both XG variation family 3,
+    `render_mode2_var_2ec20` base chain); `CC94=0` variants match at
+    0.994-0.999, and family-2 Dinojung matches at 0.9998.
+  - SG full render: koi 0.9897, mura 0.9653, umi 0.9849, yuki 0.9983.
+  - Config-driven enable (`[native] pvl=true sg=false`) is bit-identical to
+    CLI `--pvl --no-sg`; combined `--pvl --sg` smoke is non-silent with RMS
+    19.8 vs 20.0.
+- Catch2 after final edits: 5/5 test binaries pass (`ctest -C Release`).
+- Root `config.ini` now defaults `[native] pvl = true` and `sg = true`
+  (documented in `README.md` and `docs/07-emulator-cli.md`); explicit
+  `--no-pvl`/`--no-sg` continue to override the file.

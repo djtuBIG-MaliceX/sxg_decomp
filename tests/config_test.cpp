@@ -19,6 +19,8 @@ TEST_CASE("repository config.ini loads", "[config]") {
     CHECK(*config.meta_bank == "sxgbin41.tbl");
     CHECK(*config.wave_bank == "sxgwave4.tbl");
     CHECK_FALSE(config.original_driver.has_value());
+    CHECK(config.native_pvl);
+    CHECK(config.native_sg);
 }
 
 TEST_CASE("NativeConfig defaults", "[config]") {
@@ -43,6 +45,8 @@ TEST_CASE("config values can be overridden", "[config]") {
                "fast_midi = true\n"
                "allow_extended_pitch_bend = true\n"
                "fix_broken_legato_porta = false\n"
+               "pvl = true\n"
+               "sg = true\n"
                "[original]\n"
                "driver = Sxgxgknl.vxd\n";
     }
@@ -64,4 +68,8 @@ TEST_CASE("config values can be overridden", "[config]") {
     CHECK_FALSE(config.fix_broken_legato_porta);
     REQUIRE(config.original_driver.has_value());
     CHECK(*config.original_driver == "Sxgxgknl.vxd");
+    CHECK(config.native_pvl);
+    CHECK(config.native_sg);
+    CHECK_FALSE(config.pvl);
+    CHECK_FALSE(config.sg);
 }

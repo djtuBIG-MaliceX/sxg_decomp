@@ -9,6 +9,7 @@
 #include "sxg_embedded_tables.hpp"
 #include "sxg_engine.hpp"
 #include "sxg_midi_in.hpp"
+#include "sxg_plugin_router.hpp"
 #include "sxg_rom.hpp"
 #include "sxg_sgp2_engine.hpp"
 #include "sxg_smf.hpp"
@@ -48,6 +49,10 @@ struct Options {
     bool start_logging = false;
     bool offline = false;
     bool fast_midi_argument = false;
+    bool pvl_option = false;
+    bool pvl_option_set = false;
+    bool sg_option = false;
+    bool sg_option_set = false;
     bool quiet = false;
     bool list_midi = false;
     bool list_devices = false;
@@ -71,6 +76,8 @@ int usage() {
         << "  --midi-device N    live MIDI input device index (default: first)\n"
         << "  --fast-midi        force fine-grained SMF event dispatch for this run\n"
         << "                     (offline playback only; overrides config.ini)\n"
+        << "  --pvl / --no-pvl   enable/disable portable PVL (PolyVL) playback\n"
+        << "  --sg / --no-sg     enable/disable portable SG (Speech Generation) playback\n"
         << "  --offline          render as fast as possible to WAV (no realtime audio)\n"
         << "  --config PATH      config.ini path (default: search near executable,\n"
         << "                     ancestors, then working directory; SYXG50_CONFIG\n"
@@ -138,6 +145,18 @@ bool parse_args(int argc, char** argv, Options& opt) {
             std::exit(0);
         } else if (arg == "--fast-midi") {
             opt.fast_midi_argument = true;
+        } else if (arg == "--pvl") {
+            opt.pvl_option = true;
+            opt.pvl_option_set = true;
+        } else if (arg == "--no-pvl") {
+            opt.pvl_option = false;
+            opt.pvl_option_set = true;
+        } else if (arg == "--sg") {
+            opt.sg_option = true;
+            opt.sg_option_set = true;
+        } else if (arg == "--no-sg") {
+            opt.sg_option = false;
+            opt.sg_option_set = true;
         } else if (arg == "--offline") {
             opt.offline = true;
         } else if (arg == "--config") {
@@ -302,6 +321,12 @@ bool load_native_playback_config(Options& opt) {
     if (opt.fast_midi_argument) {
         opt.native_config.fast_midi = true;
     }
+    if (!opt.pvl_option_set) {
+        opt.pvl_option = opt.native_config.native_pvl;
+    }
+    if (!opt.sg_option_set) {
+        opt.sg_option = opt.native_config.native_sg;
+    }
     if (!opt.polyphony_set && opt.native_config.polyphony) {
         opt.polyphony = *opt.native_config.polyphony;
     }
@@ -353,6 +378,7 @@ public:
     bool is_sgp2 = false;
     sxg::NativeEngine native;
     sxg::Sgp2Engine sgp2;
+    std::unique_ptr<sxg::PluginRouter> plugins;
 
     void active_sensing() {
         if (is_sgp2) sgp2.active_sensing(); else native.active_sensing();
@@ -387,20 +413,60 @@ public:
         if (is_sgp2) sgp2.channel_pressure(ch, value);
         else native.channel_pressure(ch, value);
     }
-    bool render_block(int frames, int16_t* pcm, int ratio) {
-        return is_sgp2 ? sgp2.render_block(frames, pcm, ratio)
-                       : native.render_block(frames, pcm, ratio);
+    bool render_block(int frames, int16_t* pcm, int ratio,
+                      const sxg::PluginBus* bus = nullptr) {
+        if (is_sgp2) {
+            return sgp2.render_block(frames, pcm, ratio, bus);
+        }
+        return native.render_block(frames, pcm, ratio, 4080, 4080, nullptr,
+                                   nullptr, bus);
     }
     bool render_block(int frames, int16_t* pcm, int ratio,
                       int master_l, int master_r,
-                      sxg::RenderEventCallback callback, void* context) {
+                      sxg::RenderEventCallback callback, void* context,
+                      const sxg::PluginBus* bus = nullptr) {
         if (is_sgp2) {
-            return sgp2.render_block(frames, pcm, ratio);
+            return sgp2.render_block(frames, pcm, ratio, bus);
         }
         return native.render_block(frames, pcm, ratio, master_l, master_r,
-                                   callback, context);
+                                   callback, context, bus);
     }
 };
+
+void dispatch_base_short(PlaybackEngine& engine, PlaybackState& st,
+                         uint8_t status, uint8_t d1, uint8_t d2) {
+    if (status < 0x80 || status >= 0xF0) {
+        return;
+    }
+    const int ch = status & 0x0F;
+    const uint8_t op = status & 0xF0u;
+    if (op == 0x90) {
+        if (d2 == 0) {
+            engine.note_off(ch, d1);
+        } else {
+            engine.note_on(ch, d1, d2, st.bank_msb[ch], st.bank_lsb[ch],
+                           st.program[ch]);
+        }
+    } else if (op == 0x80) {
+        engine.note_off(ch, d1);
+    } else if (op == 0xC0) {
+        st.program[ch] = d1 & 0x7F;
+        engine.program_change(ch, d1);
+    } else if (op == 0xB0) {
+        engine.control_change(ch, d1, d2);
+        if (d1 == 0) {
+            st.bank_msb[ch] = d2 & 0x7F;
+        } else if (d1 == 32) {
+            st.bank_lsb[ch] = d2 & 0x7F;
+        }
+    } else if (op == 0xA0) {
+        engine.poly_aftertouch(ch, d1, d2);
+    } else if (op == 0xD0) {
+        engine.channel_pressure(ch, d1);
+    } else if (op == 0xE0) {
+        engine.pitch_bend(ch, d1, d2);
+    }
+}
 
 void dispatch_midi_message(PlaybackEngine& engine, PlaybackState& st,
                            const std::vector<uint8_t>& data) {
@@ -413,52 +479,39 @@ void dispatch_midi_message(PlaybackEngine& engine, PlaybackState& st,
     }
     if (data[0] == 0xF0 || data[0] == 0xF7) {
         const auto info = sxg::classify_sysex(data);
-        engine.sysex(data);
-        if (sxg::is_reset_sysex(info)) {
-            reset_state(st);
-            if (info.kind == sxg::SysExKind::Gm2Reset) {
-                // GM2 On selects bank 121 melodic / 120 drum.
-                for (auto& x : st.bank_msb) x = 121;
-                st.bank_msb[9] = 120;
-            } else if (info.kind == sxg::SysExKind::GsReset ||
-                       info.kind == sxg::SysExKind::Tg300bOn) {
-                // SGP2 banks GS drums at 120; Native keeps the original
-                // GS reset drum bank 127 until a tone selects a kit.
-                st.bank_msb[9] = engine.is_sgp2 ? 120 : 0x7F;
+        auto base_long = [&]() {
+            engine.sysex(data);
+            if (sxg::is_reset_sysex(info)) {
+                reset_state(st);
+                if (info.kind == sxg::SysExKind::Gm2Reset) {
+                    for (auto& x : st.bank_msb) x = 121;
+                    st.bank_msb[9] = 120;
+                } else if (info.kind == sxg::SysExKind::GsReset ||
+                           info.kind == sxg::SysExKind::Tg300bOn) {
+                    st.bank_msb[9] = engine.is_sgp2 ? 120 : 0x7F;
+                }
             }
+        };
+        if (engine.plugins) {
+            engine.plugins->process_long(
+                data, [&](const std::vector<uint8_t>&) { base_long(); });
+        } else {
+            base_long();
         }
         return;
     }
-    const uint8_t status = data[0] & 0xF0u;
-    const int ch = data[0] & 0x0F;
-    if (status == 0x90 && data.size() >= 3) {
-        if (data[2] == 0) {
-            engine.note_off(ch, data[1]);
-        } else {
-            engine.note_on(ch, data[1], data[2],
-                           st.bank_msb[ch], st.bank_lsb[ch], st.program[ch]);
-        }
-    } else if (status == 0x80 && data.size() >= 2) {
-        engine.note_off(ch, data[1]);
-    } else if (status == 0xC0 && data.size() >= 2) {
-        st.program[ch] = data[1] & 0x7F;
-        engine.program_change(ch, data[1]);
-    } else if (status == 0xB0 && data.size() >= 3) {
-        engine.control_change(ch, data[1], data[2]);
-        if (data[1] == 0) {
-            st.bank_msb[ch] = data[2] & 0x7F;
-        } else if (data[1] == 32) {
-            st.bank_lsb[ch] = data[2] & 0x7F;
-        }
-    } else if (status == 0xA0 && data.size() >= 3) {
-        engine.poly_aftertouch(ch, data[1], data[2]);
-    } else if (status == 0xD0 && data.size() >= 2) {
-        engine.channel_pressure(ch, data[1]);
-    } else if (status == 0xE0 && data.size() >= 3) {
-        engine.pitch_bend(ch, data[1], data[2]);
+    const uint8_t d1 = data.size() >= 2 ? data[1] : 0;
+    const uint8_t d2 = data.size() >= 3 ? data[2] : 0;
+    if (engine.plugins) {
+        engine.plugins->process_short(
+            data[0], d1, d2,
+            [&](uint8_t s, uint8_t a, uint8_t b) {
+                dispatch_base_short(engine, st, s, a, b);
+            });
+    } else {
+        dispatch_base_short(engine, st, data[0], d1, d2);
     }
 }
-
 void dispatch_event(PlaybackEngine& engine, PlaybackState& st,
                     const sxg::SmfEvent& ev) {
     if (ev.kind == sxg::SmfEventKind::Midi ||
@@ -486,6 +539,7 @@ int run_playback(const Options& opt) {
     PlaybackEngine engine;
     engine.is_sgp2 = sxg::sgp2::is_metadata(meta_bytes);
     bool fast_midi_offline = false;
+    bool plugin_mode = false;
     // Both backends keep non-owning pointers/references into their loaded
     // metadata/tables/stage-1 storage; keep those buffers alive for playback.
     std::unique_ptr<sxg::Metadata> native_meta;
@@ -530,6 +584,21 @@ int run_playback(const Options& opt) {
         fast_midi_offline = !live && opt.native_config.fast_midi;
         engine.native.set_fast_midi(fast_midi_offline);
     }
+    if (opt.pvl_option || opt.sg_option) {
+        sxg::PluginRouter::Options plugin_options;
+        plugin_options.pvl_enabled = opt.pvl_option;
+        plugin_options.sg_enabled = opt.sg_option;
+        plugin_options.rate_hz = opt.rate;
+        plugin_options.verbose = !opt.quiet;
+        plugin_options.pvl_polyphony = 8;
+        engine.plugins = std::make_unique<sxg::PluginRouter>(plugin_options);
+        engine.plugins->initialize();
+        plugin_mode = engine.plugins && engine.plugins->any_active();
+        if (plugin_mode) {
+            fast_midi_offline = false;
+            engine.native.set_fast_midi(false);
+        }
+    }
 
     sxg::SmfFile smf;
     std::vector<int64_t> event_frames;
@@ -556,6 +625,19 @@ int run_playback(const Options& opt) {
         }
         total_frames = std::max<int64_t>(
             1, static_cast<int64_t>(std::llround(total_seconds * opt.rate)));
+    }
+
+    int render_block_frames = opt.block_frames;
+    if (plugin_mode) {
+        render_block_frames = std::min(opt.block_frames, 1024) & ~15;
+        if (render_block_frames < 16) {
+            render_block_frames = 16;
+        }
+        if (!live) {
+            total_frames = (total_frames + 15) & ~int64_t(15);
+        } else if (live_limit_frames >= 0) {
+            live_limit_frames = (live_limit_frames + 15) & ~int64_t(15);
+        }
     }
 
     std::string audio_error;
@@ -587,6 +669,7 @@ int run_playback(const Options& opt) {
 
     sxg::ConsoleKeyToggle keys;
     sxg::WavLogger logger;
+    sxg::PluginBus plugin_bus;
     bool logging = false;
     bool logged_any = false;
     auto start_logging = [&]() -> bool {
@@ -688,7 +771,7 @@ int run_playback(const Options& opt) {
             continue;
         }
 
-        int n = opt.block_frames;
+        int n = render_block_frames;
         if (fast_midi_offline) {
             const int64_t remaining = total_frames - rendered;
             const int64_t step = std::max<int64_t>(
@@ -714,34 +797,59 @@ int run_playback(const Options& opt) {
                     ->dispatch(local_offset);
             };
             engine.render_block(n_render, block.data(), 4, 4080, 4080,
-                                callback, &ctx);
+                                callback, &ctx, nullptr);
         } else {
             if (!live) {
-                while (event_index < smf.events.size() &&
-                       event_index < event_frames.size() &&
-                       event_frames[event_index] <= rendered) {
-                    dispatch_event(engine, state, smf.events[event_index]);
-                    ++event_index;
+                if (plugin_mode) {
+                    const int64_t remaining = total_frames - rendered;
+                    const int64_t n64 = std::min<int64_t>(
+                        static_cast<int64_t>(render_block_frames), remaining);
+                    n = static_cast<int>(std::max<int64_t>(16, n64));
+                    // Match the original plugin player: dispatch events whose
+                    // block-end time has been reached at the block start.
+                    while (event_index < smf.events.size() &&
+                           event_index < event_frames.size() &&
+                           event_frames[event_index] < rendered + n) {
+                        dispatch_event(engine, state, smf.events[event_index]);
+                        ++event_index;
+                    }
+                } else {
+                    while (event_index < smf.events.size() &&
+                           event_index < event_frames.size() &&
+                           event_frames[event_index] <= rendered) {
+                        dispatch_event(engine, state, smf.events[event_index]);
+                        ++event_index;
+                    }
+                    int64_t next_event_frame = total_frames;
+                    if (event_index < event_frames.size()) {
+                        next_event_frame = std::min(next_event_frame,
+                                                    event_frames[event_index]);
+                    }
+                    const int64_t until_event = next_event_frame - rendered;
+                    const int64_t remaining = total_frames - rendered;
+                    const int64_t n64 = std::min<int64_t>(
+                        {static_cast<int64_t>(render_block_frames), remaining,
+                         until_event > 0 ? until_event
+                                         : static_cast<int64_t>(render_block_frames)});
+                    n = static_cast<int>(std::max<int64_t>(1, n64));
                 }
-            }
-            if (!live) {
-                int64_t next_event_frame = total_frames;
-                if (event_index < event_frames.size()) {
-                    next_event_frame = std::min(next_event_frame,
-                                                event_frames[event_index]);
-                }
-                const int64_t until_event = next_event_frame - rendered;
-                const int64_t remaining = total_frames - rendered;
-                const int64_t n64 = std::min<int64_t>(
-                    {static_cast<int64_t>(opt.block_frames), remaining,
-                     until_event > 0 ? until_event : static_cast<int64_t>(opt.block_frames)});
-                n = static_cast<int>(std::max<int64_t>(1, n64));
             } else if (live_limit_frames >= 0 &&
                        rendered + n > live_limit_frames) {
-                n = static_cast<int>(std::max<int64_t>(1, live_limit_frames - rendered));
+                const int64_t remaining = live_limit_frames - rendered;
+                if (plugin_mode) {
+                    n = static_cast<int>(std::max<int64_t>(
+                        16, std::min<int64_t>(render_block_frames, remaining)));
+                } else {
+                    n = static_cast<int>(std::max<int64_t>(1, remaining));
+                }
             }
 
-            engine.render_block(n, block.data(), 4);
+            if (engine.plugins && engine.plugins->any_active()) {
+                engine.plugins->render_bus(plugin_bus, n);
+                engine.render_block(n, block.data(), 4, &plugin_bus);
+            } else {
+                engine.render_block(n, block.data(), 4);
+            }
         }
         if (audio) {
             while (!audio->submit(block.data(), n)) {

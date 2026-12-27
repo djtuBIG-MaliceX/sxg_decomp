@@ -6,6 +6,7 @@
 #pragma once
 
 #include "sxg_dsp.hpp"
+#include "sxg_plugin_bus.hpp"
 #include "sxg_tables.hpp"
 #include "sxg_voice_param.hpp"
 #include "sxg_voice_render.hpp"
@@ -110,7 +111,8 @@ bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
                       int master_l, int master_r,
                       const EffectConfig* effects = nullptr,
                       dsp::EffectState* effect_state = nullptr,
-                      mode2::Mode2ChainState* mode2_state = nullptr);
+                      mode2::Mode2ChainState* mode2_state = nullptr,
+                      const PluginBus* plugin_bus = nullptr);
 
 // Render all active primary voices in a VoiceParamEngine, syncing the
 // engine's pending_frames scheduler fields to/from NativeVoiceSlot.
@@ -124,6 +126,7 @@ bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_e
                          dsp::EffectState* effect_state = nullptr,
                          RenderEventCallback callback = nullptr,
                          void* callback_context = nullptr,
-                         mode2::Mode2ChainState* mode2_state = nullptr);
+                         mode2::Mode2ChainState* mode2_state = nullptr,
+                         const PluginBus* plugin_bus = nullptr);
 
 }  // namespace sxg
