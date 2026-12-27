@@ -196,3 +196,18 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
   `sxg_native_play --no-pvl --no-sg` (RMS 3235.1, peak 22852) and
   `sxg_original_play --no-pvl --no-sg` (RMS 3526.9, peak 24120). Default
   enabled plugin output used the PVL path (RMS 2051.0, peak 17363).
+
+### 2026-12-27 plugin-host cadence and Linux portability
+
+- `PluginRouter::render_bus` buffers PVL output in its 256-frame render
+  cadence and slices it to arbitrary host block sizes; `PluginInstance` keeps
+  NativeEngine in fast-MIDI host mode so arbitrary CLAP/VST2 host blocks do
+  not hit NativeEngine's 512-frame legacy block alignment. Standalone
+  `sxg_native_play` still defaults to `fast_midi=false` plugin-mode blocks.
+- With a 512 host block, CLAP/VST2 `PluginInstance` now matches standalone
+  plugin-mode output bit-identically (`E_Kleine.MID` correlation 1.0 at lag 0);
+  Dinojung matches at 0.995, and AWM-only `AlienAtk.MID` plugin-on/off aligned
+  correlation is 0.99955.
+- Linux portability: added `native/sxg_msvc_compat.h`, scalar SIMD MXCSR
+  stubs, PVL prototype/cast fixes, and CMake non-MSVC C compatibility flags;
+  Debian Linux x86 Release builds and Linux x64 tests (5/5) pass in WSL.

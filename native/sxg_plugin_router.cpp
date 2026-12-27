@@ -324,6 +324,7 @@ void PluginRouter::initialize() {
         sg_active_ = false;
         return;
     }
+    clear_pvl_pending();
     if (options_.pvl_enabled && !pvl_disabled_) {
         pvl_active_ = true;
         explicit_assignments_ = false;
@@ -359,6 +360,7 @@ void PluginRouter::reset_routing() {
 void PluginRouter::disable_pvl() {
     pvl_disabled_ = true;
     pvl_active_ = false;
+    clear_pvl_pending();
     for (auto& voice : voices_) {
         if (voice.engine) {
             voice.engine->dispose();
@@ -710,6 +712,7 @@ bool PluginRouter::process_vl_short(uint32_t packed) {
 }
 
 void PluginRouter::reset_pvl_playback() {
+    clear_pvl_pending();
     for (auto& voice : voices_) {
         if (voice.engine) {
             if (voice.channel != kUnassignedChannel) {
@@ -948,6 +951,63 @@ void PluginRouter::process_long(const std::vector<uint8_t>& bytes,
     }
 }
 
+void PluginRouter::clear_pvl_pending() {
+    pvl_pending_pos_ = 0;
+    pvl_pending_remaining_ = 0;
+}
+
+void PluginRouter::render_pvl_cadence() {
+    for (auto& plane : pvl_pending_) {
+        plane.fill(0);
+    }
+    bool any_started = false;
+    int16_t* const p0 = scratch_.data() + 0 * 2048 * 2;
+    int16_t* const p1 = scratch_.data() + 1 * 2048 * 2;
+    int16_t* const p2 = scratch_.data() + 2 * 2048 * 2;
+    int16_t* const p3 = scratch_.data() + 3 * 2048 * 2;
+    if (pvl_active_) {
+        for (auto& voice : voices_) {
+            if (!voice.engine || !voice.started) {
+                continue;
+            }
+            any_started = true;
+            try {
+                std::memset(p0, 0,
+                            static_cast<size_t>(kPvlRenderCadence) * 2 *
+                                sizeof(int16_t));
+                std::memset(p1, 0,
+                            static_cast<size_t>(kPvlRenderCadence) * 2 *
+                                sizeof(int16_t));
+                std::memset(p2, 0,
+                            static_cast<size_t>(kPvlRenderCadence) * 2 *
+                                sizeof(int16_t));
+                std::memset(p3, 0,
+                            static_cast<size_t>(kPvlRenderCadence) * 2 *
+                                sizeof(int16_t));
+                voice.engine->render(p0, p1, p2, p3, kPvlRenderCadence);
+                const int16_t* const planes[4] = {p0, p1, p2, p3};
+                for (int plane = 0; plane < 4; ++plane) {
+                    for (int i = 0; i < kPvlRenderCadence * 2; ++i) {
+                        pvl_pending_[static_cast<size_t>(plane)]
+                                    [static_cast<size_t>(i)] +=
+                            planes[plane][i];
+                    }
+                }
+            } catch (const std::exception& error) {
+                if (options_.verbose) {
+                    std::fprintf(stderr,
+                                 "PVL disabled after render failure: %s\n",
+                                 error.what());
+                }
+                disable_pvl();
+                break;
+            }
+        }
+    }
+    pvl_pending_pos_ = 0;
+    pvl_pending_remaining_ = any_started ? kPvlRenderCadence : 0;
+}
+
 void PluginRouter::add_engine_planes(const int16_t* dry,
                                      const int16_t* reverb,
                                      const int16_t* chorus,
@@ -978,6 +1038,37 @@ void PluginRouter::render_bus(PluginBus& bus, int frames) {
     }
     bus.frames = frames;
 
+    // PVL stores a 256-frame render cadence internally; host plugins may
+    // request much smaller blocks. Render PVL in its native cadence and slice
+    // the buffered planes so the engine state never advances in tiny pieces.
+    if (pvl_active_) {
+        int offset = 0;
+        while (offset < frames) {
+            if (pvl_pending_remaining_ <= 0) {
+                render_pvl_cadence();
+                if (pvl_pending_remaining_ <= 0) {
+                    break;
+                }
+            }
+            const int take =
+                std::min(frames - offset, pvl_pending_remaining_);
+            for (int plane = 0; plane < 4; ++plane) {
+                int32_t* destination =
+                    bus.plane[static_cast<size_t>(plane)].data() +
+                    static_cast<size_t>(offset) * 2u;
+                const int32_t* source =
+                    pvl_pending_[static_cast<size_t>(plane)].data() +
+                    static_cast<size_t>(pvl_pending_pos_) * 2u;
+                for (int i = 0; i < take * 2; ++i) {
+                    destination[i] += source[i];
+                }
+            }
+            pvl_pending_pos_ += take;
+            pvl_pending_remaining_ -= take;
+            offset += take;
+        }
+    }
+
     int offset = 0;
     while (offset < frames) {
         const int chunk = std::min(frames - offset, kMaxPluginRenderFrames);
@@ -985,29 +1076,6 @@ void PluginRouter::render_bus(PluginBus& bus, int frames) {
         int16_t* p1 = scratch_.data() + 1 * 2048 * 2;
         int16_t* p2 = scratch_.data() + 2 * 2048 * 2;
         int16_t* p3 = scratch_.data() + 3 * 2048 * 2;
-        if (pvl_active_) {
-            for (auto& voice : voices_) {
-                if (!voice.engine || !voice.started) {
-                    continue;
-                }
-                try {
-                    std::memset(p0, 0, static_cast<size_t>(chunk) * 2 * sizeof(int16_t));
-                    std::memset(p1, 0, static_cast<size_t>(chunk) * 2 * sizeof(int16_t));
-                    std::memset(p2, 0, static_cast<size_t>(chunk) * 2 * sizeof(int16_t));
-                    std::memset(p3, 0, static_cast<size_t>(chunk) * 2 * sizeof(int16_t));
-                    voice.engine->render(p0, p1, p2, p3, chunk);
-                    add_engine_planes(p0, p1, p2, p3, chunk, offset, bus);
-                } catch (const std::exception& error) {
-                    if (options_.verbose) {
-                        std::fprintf(stderr,
-                                     "PVL disabled after render failure: %s\n",
-                                     error.what());
-                    }
-                    disable_pvl();
-                    break;
-                }
-            }
-        }
         if (sg_active_ && sg_started_ && sg_) {
             try {
                 std::memset(p0, 0, static_cast<size_t>(chunk) * 2 * sizeof(int16_t));
@@ -1018,7 +1086,8 @@ void PluginRouter::render_bus(PluginBus& bus, int frames) {
                 add_engine_planes(p0, p1, p2, p3, chunk, offset, bus);
             } catch (const std::exception& error) {
                 if (options_.verbose) {
-                    std::fprintf(stderr, "SG disabled after render failure: %s\n",
+                    std::fprintf(stderr,
+                                 "SG disabled after render failure: %s\n",
                                  error.what());
                 }
                 disable_sg();

@@ -186,9 +186,11 @@ void PluginInstance::configure_plugins() {
         plugins_->initialize();
     }
     if (!sgp2_mode_) {
-        // Plugin-mode events are dispatched at the start of each render
-        // quantum so router state and plugin bus render stay aligned.
-        engine_.set_fast_midi(plugins_ == nullptr);
+        // The plugin host feeds arbitrary block sizes in 16-frame aligned
+        // chunks. fast_midi preserves NativeEngine's 128-frame voice control
+        // cadence while dispatching scheduled events inside each block; the
+        // plugin router buffers PVL's 256-frame render cadence separately.
+        engine_.set_fast_midi(true);
     }
 }
 

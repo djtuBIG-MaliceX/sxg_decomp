@@ -46,7 +46,20 @@ set(SXG_CORE_SOURCES
 
 set_source_files_properties(sxg_sg_core.c PROPERTIES LANGUAGE C)
 add_library(sxg_native_core STATIC ${SXG_CORE_SOURCES})
-target_compile_options(sxg_native_core PRIVATE $<$<COMPILE_LANGUAGE:C>:$<$<C_COMPILER_ID:MSVC>:/W0>$<$<NOT:$<C_COMPILER_ID:MSVC>>:-w>>)
+# The mechanically translated Win9x PVL/SG cores retain 32-bit MSVC C
+# idioms (implicit pointer/integer conversions, old-style prototypes and
+# non-void returns without a value).  Keep them non-fatal for GCC/Clang.
+target_compile_options(sxg_native_core PRIVATE
+    $<$<COMPILE_LANGUAGE:C>:$<$<C_COMPILER_ID:MSVC>:/W0>>
+    $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-w>>
+    $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wno-error=int-conversion>>
+    $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wno-error=incompatible-pointer-types>>
+    $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wno-error=implicit-function-declaration>>
+    $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wno-error=implicit-int>>
+    $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wno-error=declaration-missing-parameter-type>>
+    $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-Wno-error=return-mismatch>>
+    $<$<COMPILE_LANGUAGE:C>:$<$<NOT:$<C_COMPILER_ID:MSVC>>:-fno-strict-aliasing>>
+)
 set_target_properties(sxg_native_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(sxg_native_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 

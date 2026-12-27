@@ -2275,3 +2275,50 @@ prove native-engine parity. The repository README now states this explicitly.
   (SG_koi RMS 911.1 vs 962.5).
 - Added `tests/sgp2_test.cpp` regression: SGP2 renders a constant plane-3 bus
   into non-silent dry output. Catch2 remains 5/5 passing after the change.
+
+## 2026-12-27 Linux 32/64-bit CI and plugin-host playback fixes
+
+- Linux x86 CI configure failure reproduced in Debian 14/GCC: enabling the C
+  language in `native/CMakeLists.txt` without `CMAKE_C_FLAGS=-m32` compiled
+  the C compiler probe as x86-64 and linked it with `-m32`, producing
+  `i386:x86-64 architecture ... incompatible with i386 output`.
+  `.github/workflows/nightly.yml` now passes `-DCMAKE_C_FLAGS=-m32` for
+  `linux-x86`.
+- Made the mechanically translated PVL/SG cores build with GCC/Clang:
+  - `native/sxg_pvl_core.c`: replaced 48 MSVC `unsigned __int8` casts with
+    `uint8_t`; gave conflicting no-prototype declarations exact definition
+    signatures and made the few functions called with extra cdecl arguments
+    variadic (extra args remain ignored as before).
+  - Added `native/sxg_msvc_compat.h` providing `_controlfp` and `_PC_24`/
+    `_MCW_PC`/`_RC_CHOP`/`_MCW_RC` compatibility for the SG FPU shim.
+  - Added scalar-fallback `_mm_getcsr`/`_mm_setcsr` stubs in
+    `native/sxg_pvl_simd.h`.
+  - Non-MSVC C builds now use `-fno-strict-aliasing` plus non-fatal flags for
+    the generated cores' legacy C idioms. Strict aliasing was required for
+    the Linux x64 PVL note-hash test to pass.
+- Verified in WSL Debian: 32-bit Linux Release build (`-m32`) completes and
+  all three smoke binaries (`sxg_native_play`, `sxg_original_play`,
+  `sxg_vst_play`) exit 0 for `--help`; 64-bit Linux Release build with tests
+  passes `ctest` 5/5 (`sxg_tests`, `sxg_sgp2_tests`, `sxg_effect_tests`,
+  `sxg_engine_alloc_tests`, `sxg_plugin_tests`).
+- Plugin-host regression in CLAP/VST2:
+  - Root cause: when plugins were enabled, `PluginInstance` set
+    NativeEngine `fast_midi=false` but rendered host requests in arbitrary
+    16-frame-aligned quanta; NativeEngine's legacy renderer rounds voice work
+    to 128 internal frames (512 output frames), so host buffers not aligned
+    to 512 skipped/smeared audio (crackle/distortion). Restored `fast_midi`
+    for NativeEngine host rendering.
+  - PVL requires its 256-frame command-7 cadence; PluginInstance now keeps
+    host-block quantum dispatch while `PluginRouter::render_bus` renders PVL
+    voices in buffered 256-frame cadences and slices them to the requested
+    block. Small host blocks no longer change PVL state progression.
+  - Standalone `sxg_native_play` default (`fast_midi=false`, plugin-mode
+    512-frame blocks) is unchanged and remains the reference. With a 512
+    host block, CLAP/VST2 output matches standalone plugin-mode output
+    bit-identically: `E_Kleine.MID` RMS/peak 1865.6/16862 and correlation
+    1.0 at lag 0; normal AWM `AlienAtk.MID` plugin-on matches standalone
+    plugin-on at correlation 1.0 (RMS 49.41 vs 49.41), and plugin-on vs
+    plugin-off aligned correlation is 0.99955. Dinojung PVL host output
+    matches standalone at correlation 0.995 (RMS 4526.8 vs 4532.0).
+  - The earlier big-bank PVL distortion report was not bank-specific; it
+    reproduces with the normal bank and is resolved by the plugin-host fix.

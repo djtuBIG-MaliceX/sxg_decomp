@@ -231,6 +231,11 @@ static inline __m128 pvl_mm_loadu_i32x4(const int32_t* lanes) {
 
 #else  /* scalar fallback */
 
+static inline unsigned int pvl_mm_getcsr(void) { return 0u; }
+static inline void pvl_mm_setcsr(unsigned int value) { (void)value; }
+#define _mm_getcsr pvl_mm_getcsr
+#define _mm_setcsr pvl_mm_setcsr
+
 static inline __m64 pvl_m_from_int(int value) {
     __m64 r;
     r.m64_u64 = (uint64_t)(uint32_t)value;

@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include "sxg_msvc_compat.h"
 
 static uint8_t* g_arena;
 #define A(off) (g_arena + (uint32_t)(off))

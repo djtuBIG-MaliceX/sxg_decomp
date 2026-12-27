@@ -133,6 +133,8 @@ private:
     void send_vl_short(PvlEngine& engine, uint32_t packed,
                        uint8_t native_channel);
     void warmup_pvl_engine(PvlEngine& engine);
+    void render_pvl_cadence();
+    void clear_pvl_pending();
     void replay_vl_setup(VlVoiceRuntime& voice, uint8_t native_channel);
     void reset_vl_voice(VlVoiceRuntime& voice,
                         uint8_t previous_native_channel,
@@ -170,7 +172,12 @@ private:
     size_t sg_setup_sysex_bytes_ = 0;
     bool sg_setup_frozen_ = false;
 
+    static constexpr int kPvlRenderCadence = 256;
     std::array<int16_t, 4 * 2048 * 2> scratch_{};
+    std::array<std::array<int32_t, kPvlRenderCadence * 2>, 4>
+        pvl_pending_{};
+    int pvl_pending_pos_ = 0;
+    int pvl_pending_remaining_ = 0;
 };
 
 }  // namespace sxg
