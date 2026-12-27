@@ -724,9 +724,9 @@ int sub_C0173880();
 int sub_C0173B20(uintptr_t *a1, int a2, int a3, int a4);
 uint64_t sub_C0173C00();
 int sub_C0173C10(uint16_t a1, uint8_t *a2);
-int sub_C0173FA0();
+int sub_C0173FA0(uint8_t *a1);
 int sub_C0174060();
-int sub_C0174110();
+int sub_C0174110(uint8_t *a1);
 unsigned int sub_C0174160();
 int sub_C01741B0();
 int sub_C0174210();
@@ -811,9 +811,9 @@ char sub_C017EB30(int16_t a1, int a2, char a3);
 char sub_C017EC10(int16_t a1, int a2, int a3, char a4);
 char sub_C017ED10(char a1, int16_t a2, uint8_t a3, ...);
 char sub_C017ED80(char a1, int16_t a2, uint8_t a3, ...);
-int sub_C017EDF0(int a1, uint8_t a2, uint8_t a3);
+int sub_C017EDF0(uint8_t *a1, uint8_t a2, uint8_t a3);
 int sub_C017EE80();
-int sub_C017EEC0(int a1, uint8_t a2, uint8_t a3);
+int sub_C017EEC0(uint8_t *a1, uint8_t a2, uint8_t a3);
 int * sub_C017EF40();
 int * sub_C017EF70();
 int * sub_C017EFA0();
@@ -891,7 +891,7 @@ int sub_C01838E0(uint8_t *a1, char a2);
 int sub_C0183940(uint8_t *a1, char a2);
 int sub_C01839A0(uint8_t *a1, char a2);
 int16_t sub_C01839F0(uint8_t *a1, int16_t a2);
-int16_t sub_C0183AC0(int a1, int16_t a2);
+int16_t sub_C0183AC0(uint8_t *a1, int16_t a2);
 char sub_C0183B90();
 int * sub_C0183BC0();
 int sub_C0183C60(uint8_t a1, char a2);
@@ -1072,7 +1072,7 @@ int * sub_C018F220(int16_t a1);
 int sub_C018F290(int16_t a1);
 int sub_C018FF10(int16_t a1);
 int16_t sub_C01902F0(char a1, int16_t a2, int16_t a3);
-int sub_C0190340();
+int sub_C0190340(uint8_t *a1);
 int16_t sub_C01909D0(int16_t a1);
 int16_t sub_C0190AF0(int16_t a1);
 int sub_C0190C10(int16_t a1, uint8_t a2);
@@ -3125,7 +3125,7 @@ int sub_C0173C10(uint16_t a1, uint8_t *a2)
     }
   }
 }
-int sub_C0173FA0(int a1)
+int sub_C0173FA0(uint8_t *a1)
 {
   int v2; 
   uint32_t *v3; 
@@ -3168,7 +3168,7 @@ int sub_C0174060(int a1)
   }
   return -1;
 }
-int sub_C0174110(int a1)
+int sub_C0174110(uint8_t *a1)
 {
   int i; 
 
@@ -3466,14 +3466,14 @@ int *sub_C0174B00(int a1)
           if ( *((uint16_t *)&(*off_C00E4230)[9827] + (uint16_t)a1 + 1) == 7 )
           {
             sub_C017EDF0(
-              (int)&(*off_C00E4230)[16 * (uint16_t)a1 + 9835] + 1,
+              (uint8_t *)&(*off_C00E4230)[16 * (uint16_t)a1 + 9835] + 1,
               *((uint8_t *)&(*off_C00E4230)[9827] + 2 * (uint16_t)a1 + 2) - 7,
               v4);
           }
           else if ( *((int16_t *)&(*off_C00E4230)[9827] + (uint16_t)a1 + 1) < SLOWORD((*off_C00E4230)[9916]) )
           {
             sub_C017EE80();
-            sub_C017EDF0((int)(v6 + 7), *((uint8_t *)&(*off_C00E4230)[9827] + 2 * (uint16_t)a1 + 2) - 7, v4);
+            sub_C017EDF0((uint8_t *)(v6 + 7), *((uint8_t *)&(*off_C00E4230)[9827] + 2 * (uint16_t)a1 + 2) - 7, v4);
           }
         }
         else if ( *((uint8_t *)&(*off_C00E4230)[9904] + (uint16_t)a1 + 2) == 7 )
@@ -3482,14 +3482,14 @@ int *sub_C0174B00(int a1)
           if ( *((uint16_t *)&(*off_C00E4230)[9827] + (uint16_t)a1 + 1) == 7 )
           {
             sub_C017EEC0(
-              (int)&(*off_C00E4230)[16 * (uint16_t)a1 + 9835] + 1,
+              (uint8_t *)&(*off_C00E4230)[16 * (uint16_t)a1 + 9835] + 1,
               *((uint8_t *)&(*off_C00E4230)[9827] + 2 * (uint16_t)a1 + 2) - 7,
               v5);
           }
           else if ( *((int16_t *)&(*off_C00E4230)[9827] + (uint16_t)a1 + 1) < SLOWORD((*off_C00E4230)[9916]) )
           {
             sub_C017EEC0(
-              (int)&(*off_C00E4230)[16 * (uint16_t)a1 + 9835] + 1,
+              (uint8_t *)&(*off_C00E4230)[16 * (uint16_t)a1 + 9835] + 1,
               *((uint8_t *)&(*off_C00E4230)[9827] + 2 * (uint16_t)a1 + 2) - 7,
               v5);
           }
@@ -4389,10 +4389,10 @@ int sub_C01766E0(uint16_t a1)
         break;
       case 6:
         sub_C017EE80();
-        result = sub_C017EDF0((int)(v45 + 7), *((uint8_t *)&(*off_C00E4230)[9827] + 2 * a1 + 2) - 7, v45[6]);
+        result = sub_C017EDF0((uint8_t *)(v45 + 7), *((uint8_t *)&(*off_C00E4230)[9827] + 2 * a1 + 2) - 7, v45[6]);
         break;
       case 7:
-        result = sub_C017EEC0((int)(v45 + 7), *((uint8_t *)&(*off_C00E4230)[9827] + 2 * a1 + 2) - 7, v45[6]);
+        result = sub_C017EEC0((uint8_t *)(v45 + 7), *((uint8_t *)&(*off_C00E4230)[9827] + 2 * a1 + 2) - 7, v45[6]);
         break;
       case 8:
         v7 = a1;
@@ -7682,7 +7682,7 @@ char sub_C017ED80(char a1, int16_t a2, uint8_t a3, ...)
   *((uint8_t *)&(*off_C00E4230)[2616] + 1550 * a3 + a2) = a1 & 0x7F;
   return a1 & 0x7F;
 }
-int sub_C017EDF0(int a1, uint8_t a2, uint8_t a3)
+int sub_C017EDF0(uint8_t *a1, uint8_t a2, uint8_t a3)
 {
   unsigned int v3; 
   uint8_t i; 
@@ -7713,7 +7713,7 @@ int sub_C017EE80()
   }
   return result;
 }
-int sub_C017EEC0(int a1, uint8_t a2, uint8_t a3)
+int sub_C017EEC0(uint8_t *a1, uint8_t a2, uint8_t a3)
 {
   uint8_t i; 
 
@@ -9910,7 +9910,7 @@ int16_t sub_C01839F0(uint8_t *a1, int16_t a2)
   }
   return 255;
 }
-int16_t sub_C0183AC0(int a1, int16_t a2)
+int16_t sub_C0183AC0(uint8_t *a1, int16_t a2)
 {
   int16_t v3; 
   int16_t v4; 
@@ -15747,7 +15747,7 @@ int16_t sub_C01902F0(char a1, int16_t a2, int16_t a3)
   LOWORD((*off_C00E4230)[9676]) = a3;
   return a3;
 }
-int sub_C0190340(int a1)
+int sub_C0190340(uint8_t *a1)
 {
   int result; 
   int16_t i; 

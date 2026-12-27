@@ -46,6 +46,20 @@ guest-base mode selected automatically on Apple arm64 (and by
   (Apple Silicon): `ctest` passes 5/5, including all 6 `sxg_plugin_tests`
   cases (PVL reference hashes, SG note render, router cases), plus the
   workflow's arm64 Mach-O/`--help` smoke checks.
+- macOS ARM64 high-arena PVL crash fix: several mechanically translated PVL
+  helpers passed host pointers through decompiler `int` parameters
+  (`sub_C0173FA0`, `sub_C0174110`, `sub_C0183AC0`, `sub_C017EDF0`,
+  `sub_C017EEC0`, `sub_C0190340`). Their 32-bit truncation produced unmapped
+  low guest addresses on Apple Silicon, so `demos/pvl_songs/BlkHole.mid`
+  SIGSEGV'd at ~38 s (exit 139, incomplete WAV) while `--no-pvl` rendered
+  fine. Changed those parameters and call sites to typed `uint8_t *` pointers.
+- Verification on macOS 26.6.2 (Apple Silicon): all 32 `demos/pvl_songs` and
+  16 `demos/vl_songs` full offline renders exit 0 at their expected
+  `smf-info` duration + tail with no `PVL disabled`/failure messages
+  (`Ricrcare.mid` 487.5 s audio also completes); all 4 `demos/sg_songs`
+  renders exit 0; `ctest` passes 5/5. SG uses the same high-address arena
+  mechanism as PVL, but its translation keeps pointer arguments typed and the
+  SG demos pass.
 - Verification on Linux x64:
   - `-DSXG_FORCE_HIGH_ARENA=1` and normal low-arena builds both pass
     `sxg_plugin_tests` (6 test cases, 7005 assertions), including PVL reference

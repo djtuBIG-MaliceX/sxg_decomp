@@ -432,6 +432,13 @@ the Win32 Release build compiles and renders cleanly.
   context pointer shadow, guest/context queue helpers, translated PVL table
   pointers and function tokens, host/guest render-plane plumbing, and pointer
   parameter fixes for long SysEx and drum-note paths.
+- Additional macOS high-arena pointer fixes (2026-12-28): several PVL helper
+  entry points still took host pointers via decompiler `int` parameters
+  (`sub_C0173FA0`, `sub_C0174110`, `sub_C0183AC0`, `sub_C017EDF0`,
+  `sub_C017EEC0`, `sub_C0190340`). On Apple Silicon those 32-bit truncations
+  produced unmapped low guest addresses, causing `BlkHole.mid` to SIGSEGV at
+  ~38 s; they now take typed `uint8_t *` pointers (and callers pass pointers
+  directly).
 - `native/sxg_sg_core.c` now sets its guest base from `sg_set_arena`, translates
   guest pointers through `sg_host_ptr` (including explicit pointer arguments
   and pointer-field conversions across the mechanical translation), and keeps
@@ -456,6 +463,10 @@ the Win32 Release build compiles and renders cleanly.
   configure/build, `ctest`, arm64 Mach-O smoke checks, and archive packaging;
   `release` now waits for it and lists `sxg_decomp-macos-arm64.tar.gz`.
   Workflow path filters now include `**/*.c`.
-- Limit: macOS ARM64 execution is verified by the GitHub Actions job, not on
-  this Windows host; the same high-arena code path was exercised natively on
-  Linux x64 with `SXG_FORCE_HIGH_ARENA`.
+- macOS ARM64 verification (macOS 26.6.2, Apple Silicon): all 32
+  `demos/pvl_songs` and 16 `demos/vl_songs` offline renders complete to their
+  full song duration + tail with exit 0 and no PVL disable/failure messages,
+  and all 4 `demos/sg_songs` renders also exit 0. `ctest` passes 5/5.
+- Limit: initial macOS ARM64 execution was verified by the GitHub Actions job
+  rather than locally; the same high-arena code path was exercised natively on
+  Linux x64 with `SXG_FORCE_HIGH_ARENA` before the local macOS 26.6.2 sweep.
