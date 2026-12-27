@@ -95,11 +95,12 @@ There are most certainly going to be inaccuracies with this reverse-engineered a
 
 Of course, this repository only exists thanks to significant advancements in AI-assisted development, as well as other resources available over the years:
 
-- omp and opencode console
-- DeepSeek v4.1 Flash 1214
-- REA + IDA MCP
-- DB50XG Owner's Manual
-- The Beggar's DB-50XG SysEx Guide
+- [omp](https://github.com/can1357/oh-my-pi) and [opencode console](https://opencode.ai/console/models)
+- DeepSeek v4.1 Flash 1214 and Qwen3.8-Flash-Next-oQ6e-Uncensored-mtp
+- [REA](https://github.com/morluto/rea) + IDA MCP
+- Yamaha Owner's Manuals for DB50XG, PLG100/150-VL, PLG100-SG (English translated)
+- [The Beggar's DB-50XG SysEx Guide](http://www.jososoft.dk/yamaha//pdf/Beggar_SysExGuide.pdf)
+- Studio4All Yamaha XG Programming [Webpage](https://www.studio4all.de/htmle/frameset090.html)
 
 Special thanks:
 
