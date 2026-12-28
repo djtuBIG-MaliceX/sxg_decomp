@@ -678,7 +678,13 @@ MelodicFilter compute_melodic_filter(const uint8_t* elem, const PartState& p,
     const int part_cutoff = 16 * (static_cast<int>(p.brightness) - 64);
     const int part_aftertouch = part_aftertouch_filter_units(p, note);
     const int dynamic_offset = has_filter_eg ? filter_eg_offset : sound28;
-    int cutoff = part_cutoff + part_aftertouch + sound26 + dynamic_offset;
+    // sub_35D9D clamps the base+dynamic cutoff (sound26 + filter-EG/velocity
+    // offset) to 4095 before adding the part brightness/controller offset.
+    // Clamping only the final sum lets a low CC74 offset pull a saturated
+    // base cutoff down instead of leaving it closed by the part offset.
+    int base_cutoff = sound26 + dynamic_offset;
+    if (base_cutoff > 4095) base_cutoff = 4095;
+    int cutoff = part_cutoff + part_aftertouch + base_cutoff;
     if (cutoff <= 2048) cutoff = 1;
     if (cutoff > 4095) cutoff = 4095;
     result.part_offset = part_cutoff + part_aftertouch;
