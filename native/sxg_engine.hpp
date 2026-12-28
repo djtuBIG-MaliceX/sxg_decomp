@@ -306,23 +306,6 @@ private:
     std::array<int8_t, 16> part_last_pressed_note_{};
     std::array<uint8_t, 16> part_reserve_custom_{};
     std::array<uint8_t, 16> part_last_velocity_{};
-    // XG Level 1 voices use at most 2 layers/voice slots per note; newer
-    // XG devices can use more layers, so keep a little headroom here.
-    std::array<std::array<int8_t, 4>, 16> mono_voice_slots_{};
-    // Mono respawn in original/VST mode carries the current amplitude-EG
-    // runtime state across the replaced zone voice (matching the original
-    // slot reuse and SGP2's MonoEgState carry).
-    struct MonoEgCarry {
-        bool valid = false;
-        int32_t level = 0;
-        int32_t target = 0;
-        int32_t rate = 0;
-        int32_t stage = 0;
-        uint32_t flags = 0;
-        uint8_t velocity = 0;
-    };
-    std::array<std::array<MonoEgCarry, 4>, 16> mono_eg_carry_{};
-    std::array<uint8_t, 16> mono_eg_carry_valid_{};
     std::array<std::array<uint8_t, 8>, 16> mono_notes_{};
     std::array<std::array<uint8_t, 8>, 16> mono_notes_vel_{};
     std::array<uint8_t, 16> mono_note_count_{};
@@ -340,6 +323,13 @@ private:
     std::array<float, 512> voice_lfo_delay_{};
     std::array<FilterEgState, 512> filter_eg_{};
     std::array<PitchEgState, 512> pitch_eg_{};
+    // Driver sub_35AB7/sub_35D9D per-voice cutoff smoothing state
+    // (work-item +30/+32/+81/+82). The queued command-12 parameter 0x440
+    // converts the selected rate index through dword_47CC0 * dword_6E0DC.
+    std::array<int16_t, 512> filter_smooth_part_cutoff_{};
+    std::array<int16_t, 512> filter_smooth_total_cutoff_{};
+    std::array<int8_t, 512> filter_smooth_counter_{};
+    std::array<uint8_t, 512> filter_smooth_rate_{};
     // AWM amplitude envelope: once the initial stage-1 target (element
     // bytes 73/70) is reached, the driver switches to the delayed decay
     // derived from bytes 71/74 and part CC75. Drum voices use descriptor
@@ -398,7 +388,6 @@ private:
     void release_voice(int index, int channel);
     void release_voice_mono(int index, int channel);
     void retune_mono_voice(int index, int channel, int new_note, int velocity);
-    void capture_mono_eg(int channel);
     void advance_portamento_tick();
     void refresh_voice_pitch(int channel);
     void apply_rpn_nrpn(int channel);
@@ -435,8 +424,11 @@ private:
     void init_filter_eg(int index, int channel, int note, int velocity);
     void init_pitch_eg(int index, int channel, int note, int velocity);
     void release_eg(int index, int channel);
+    void update_voice_filter_smoothing(int index, int channel,
+                                       int part_offset, int cutoff_code,
+                                       bool drum);
     void advance_eg_tick();
-    void apply_voice_eg(int index, int channel);
+    void apply_voice_eg(int index, int channel, bool update_smoothing = true);
     void refresh_voice_eg_rates(int channel);
     int variation_control_param_index() const;
     uint8_t variation_f4542() const;

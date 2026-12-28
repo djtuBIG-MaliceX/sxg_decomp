@@ -12,6 +12,23 @@ if(NOT MSVC)
     add_compile_options(-fsigned-char)
 endif()
 
+if(EMSCRIPTEN)
+    # Emscripten's wasm32 target keeps the portable engines intact. The
+    # exceptions flag is required by the original source; the stack/memory
+    # settings accommodate the embedded AWM/SGP2 decoding and DSP buffers.
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fexceptions>)
+    add_link_options(
+        -fexceptions
+        -sSTACK_SIZE=8388608
+        -sALLOW_MEMORY_GROWTH=1
+        -sINITIAL_MEMORY=67108864
+        -sEMULATE_FUNCTION_POINTER_CASTS=1
+        # Binaryen 6.0's fpcast-emu pass crashes/misvalidates at -O2/-O3 on
+        # the PVL/SG function-pointer casts; -O1 links cleanly.
+        -O1
+    )
+endif()
+
 set(SXG_CORE_SOURCES
     sxg_rom.cpp
     sxg_sgp2.cpp
@@ -135,6 +152,9 @@ target_compile_options(sxg_plugin_core PRIVATE
 
 add_executable(sxg_native_tool sxg_native_tool.cpp)
 target_link_libraries(sxg_native_tool PRIVATE sxg_native_core)
+if(EMSCRIPTEN)
+    target_link_options(sxg_native_tool PRIVATE -sNODERAWFS=1)
+endif()
 target_compile_options(sxg_native_tool PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/W3>
     $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -O2>
@@ -150,6 +170,11 @@ add_executable(sxg_native_play
     sxg_wav.cpp
 )
 target_link_libraries(sxg_native_play PRIVATE sxg_native_core)
+if(EMSCRIPTEN)
+    # The Node/Browser CLI build uses Node's raw filesystem for --offline
+    # table lookup; the browser page uses sxg_native_wasm's memory ABI.
+    target_link_options(sxg_native_play PRIVATE -sNODERAWFS=1)
+endif()
 if(WIN32)
     target_link_libraries(sxg_native_play PRIVATE winmm)
 elseif(APPLE)
@@ -170,6 +195,9 @@ target_compile_options(sxg_native_play PRIVATE
 )
 
 option(SXG_BUILD_CLAP "Build the CLAP synthesizer plugin" ON)
+if(EMSCRIPTEN)
+    set(SXG_BUILD_CLAP OFF CACHE BOOL "CLAP plugin is not built in the wasm browser target" FORCE)
+endif()
 if(SXG_BUILD_CLAP AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../extern/clap/include/clap/clap.h")
     add_library(sxg_plugin_clap MODULE clap/sxg_clap_plugin.cpp)
     target_include_directories(sxg_plugin_clap PRIVATE
@@ -232,5 +260,30 @@ if(SXG_BUILD_VST2 AND WIN32)
     target_compile_options(sxg_vst2_probe PRIVATE
         $<$<CXX_COMPILER_ID:MSVC>:/W3>
         $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Wall -Wextra -O2>
+    )
+endif()
+
+if(EMSCRIPTEN)
+    add_executable(sxg_native_wasm sxg_wasm.cpp)
+    target_link_libraries(sxg_native_wasm PRIVATE sxg_native_core)
+    target_compile_options(sxg_native_wasm PRIVATE
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2 -Wall -Wextra>
+    )
+    target_link_options(sxg_native_wasm PRIVATE
+        -fexceptions
+        -sSTACK_SIZE=8388608
+        -sALLOW_MEMORY_GROWTH=1
+        -sINITIAL_MEMORY=67108864
+        -sEMULATE_FUNCTION_POINTER_CASTS=1
+        -sMODULARIZE=1
+        -sEXPORT_NAME=createSxgModule
+        -sFILESYSTEM=0
+        -sENVIRONMENT=web,node,worker
+        -sEXPORTED_FUNCTIONS=_malloc,_free,_sxg_wasm_last_error,_sxg_wasm_create,_sxg_wasm_dispose,_sxg_wasm_midi_duration,_sxg_wasm_render,_sxg_wasm_is_sgp2
+        -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,HEAPU8,HEAPU16,HEAPU32,HEAP32,getValue,setValue
+    )
+    set_target_properties(sxg_native_wasm PROPERTIES
+        OUTPUT_NAME "sxg_native_wasm"
+        SUFFIX ".js"
     )
 endif()

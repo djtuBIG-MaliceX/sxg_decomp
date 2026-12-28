@@ -470,9 +470,11 @@ inline uint64_t invoke_on_low_stack(void* fn, uint64_t a1 = 0,
                                     uint64_t a4 = 0, uint64_t a5 = 0,
                                     uint64_t a6 = 0) {
     if (fn == nullptr) return 0;
-#if defined(_M_IX86) || defined(__i386__) || defined(_M_ARM) || defined(__arm__)
+#if UINTPTR_MAX <= 0xFFFFFFFFu
     // 32-bit calling convention: pass low-32-bit arena/stack arguments as
     // 32-bit values instead of widening them to 64-bit stack slots.
+    // wasm32 pointers are 32-bit linear-memory addresses, so no low stack or
+    // trampolines are needed either.
     using Fallback32 = uint32_t (*)(uint32_t, uint32_t, uint32_t,
                                     uint32_t, uint32_t, uint32_t);
     return static_cast<uint64_t>(reinterpret_cast<Fallback32>(fn)(

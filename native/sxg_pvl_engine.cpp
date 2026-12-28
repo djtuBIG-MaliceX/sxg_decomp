@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #if defined(__aarch64__) && defined(__ELF__)
@@ -198,19 +199,37 @@ const PvlImageTemplate& pvl_image_template() {
     return image;
 }
 
-uint64_t invoke_pvl(uint8_t* arena, void* fn, uint64_t a1 = 0,
-                    uint64_t a2 = 0, uint64_t a3 = 0, uint64_t a4 = 0,
-                    uint64_t a5 = 0, uint64_t a6 = 0) {
+static inline uint64_t pvl_arg(uint64_t value) { return value; }
+template <typename T>
+static inline uint64_t pvl_arg(T* pointer) {
+    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(pointer));
+}
+
+template <typename Fn, typename... Args>
+uint64_t invoke_pvl(uint8_t* arena, Fn fn, Args... args) {
+#if defined(__wasm32__)
+    if (arena != nullptr) pvl_api().arena_enter(arena);
+    uint64_t result = 0;
+    if constexpr (std::is_void_v<decltype(fn(args...))>) {
+        fn(args...);
+    } else {
+        result = static_cast<uint64_t>(fn(args...));
+    }
+    if (arena != nullptr) pvl_api().arena_leave();
+    return result;
+#else
     if (arena != nullptr) {
         (void)invoke_on_low_stack(
             (void*)pvl_api().arena_enter,
             static_cast<uint64_t>(reinterpret_cast<uintptr_t>(arena)));
     }
-    const uint64_t result = invoke_on_low_stack(fn, a1, a2, a3, a4, a5, a6);
+    const uint64_t result =
+        invoke_on_low_stack((void*)fn, pvl_arg(args)...);
     if (arena != nullptr) {
         (void)invoke_on_low_stack((void*)pvl_api().arena_leave);
     }
     return result;
+#endif
 }
 
 }  // namespace
@@ -226,7 +245,7 @@ struct PvlEngine::Impl {
     void cleanup() noexcept {
         if (initialized && arena != nullptr) {
             try {
-                (void)invoke_pvl(arena, (void*)pvl_api().dispatch, 3, 0, 0, 0);
+                (void)invoke_pvl(arena, pvl_api().dispatch, 3, 0, 0, 0);
             } catch (...) {
             }
         }
@@ -271,23 +290,21 @@ struct PvlEngine::Impl {
         // Fresh low-arena mappings are zero-filled; copy the shared
         // inflated/patched image and leave the unused tail zeroed.
         std::memcpy(arena, image.bytes.data(), image.bytes.size());
-        (void)invoke_on_low_stack(
-            (void*)pvl_api().attach_arena,
-            static_cast<uint64_t>(reinterpret_cast<uintptr_t>(arena)));
-        (void)invoke_on_low_stack((void*)pvl_api().apply_relocs);
-        (void)invoke_pvl(arena, (void*)pvl_api().patch_function_tables);
-        if (!invoke_pvl(arena, (void*)pvl_api().init_critical)) {
+        (void)invoke_pvl(nullptr, pvl_api().attach_arena, arena);
+        (void)invoke_pvl(nullptr, pvl_api().apply_relocs);
+        (void)invoke_pvl(arena, pvl_api().patch_function_tables);
+        if (!invoke_pvl(arena, pvl_api().init_critical)) {
             cleanup();
             throw std::runtime_error("PVL critical initialization failed");
         }
-        if (!invoke_pvl(arena, (void*)pvl_api().init_device)) {
+        if (!invoke_pvl(arena, pvl_api().init_device)) {
             cleanup();
             throw std::runtime_error("PVL device initialization failed");
         }
-        (void)invoke_pvl(arena, (void*)pvl_api().dispatch, 13,
-                         static_cast<uint64_t>(polyphony), 0, 0);
-        (void)invoke_pvl(arena, (void*)pvl_api().render_state_init);
-        (void)invoke_pvl(arena, (void*)pvl_api().dispatch, 4, 44100, 44100, 0);
+        (void)invoke_pvl(arena, pvl_api().dispatch, 13,
+                         static_cast<uint32_t>(polyphony), 0, 0);
+        (void)invoke_pvl(arena, pvl_api().render_state_init);
+        (void)invoke_pvl(arena, pvl_api().dispatch, 4, 44100, 44100, 0);
         initialized = true;
     }
 
@@ -299,7 +316,7 @@ struct PvlEngine::Impl {
         const uint32_t packed = static_cast<uint32_t>(status) |
                                 (static_cast<uint32_t>(d1) << 8) |
                                 (static_cast<uint32_t>(d2) << 16);
-        (void)invoke_pvl(arena, (void*)pvl_api().send_short, packed);
+        (void)invoke_pvl(arena, pvl_api().send_short, packed);
     }
 
     void send_long(const std::vector<uint8_t>& data) {
@@ -313,8 +330,7 @@ struct PvlEngine::Impl {
             throw std::runtime_error("PVL SysEx message too large");
         }
         std::lock_guard<std::mutex> lock(g_pvl_engine_mutex);
-        (void)invoke_pvl(arena, (void*)pvl_api().send_long,
-                         static_cast<uint64_t>(reinterpret_cast<uintptr_t>(data.data())),
+        (void)invoke_pvl(arena, pvl_api().send_long, data.data(),
                          static_cast<uint32_t>(data.size()));
     }
 
@@ -332,9 +348,8 @@ struct PvlEngine::Impl {
         std::lock_guard<std::mutex> lock(g_pvl_engine_mutex);
         static thread_local int16_t planes[4 * 4096];
         std::memset(planes, 0, sizeof(planes));
-        (void)invoke_pvl(arena, (void*)pvl_api().render_frames,
-                         static_cast<uint32_t>(frames),
-                         static_cast<uint64_t>(reinterpret_cast<uintptr_t>(planes)));
+        (void)invoke_pvl(arena, pvl_api().render_frames,
+                         static_cast<uint32_t>(frames), planes);
         const size_t samples = static_cast<size_t>(frames) * 2u;
         if (dry) std::memcpy(dry, planes + 0 * 4096, samples * sizeof(int16_t));
         if (reverb) std::memcpy(reverb, planes + 1 * 4096, samples * sizeof(int16_t));

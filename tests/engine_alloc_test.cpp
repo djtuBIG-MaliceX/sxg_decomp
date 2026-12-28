@@ -691,3 +691,57 @@ TEST_CASE("Released or one-shot-off voices are stolen before reserved active voi
     CHECK(sxg::select_steal_candidate_reserved(
               voice_engine, 32, channels, counts, reserves, &low_priority) == 0);
 }
+
+TEST_CASE("NativeEngine XG velocity sense follows driver depth/offset formula") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto meta = sxg::Metadata::parse(make_native_big_ext_drum_metadata(127));
+    std::vector<uint8_t> wave(4096, 0);
+    for (size_t i = 0; i < wave.size(); i += 2) {
+        wave[i] = 0xDC;
+        wave[i + 1] = ((i / 2) & 1) ? 0x2C : 0xCC;
+    }
+    auto render_note = [&](bool sense, int depth, int offset, int velocity) {
+        sxg::NativeEngine engine;
+        engine.configure(params, render, wave, &meta);
+        engine.set_sample_rate(44100);
+        engine.control_change(9, 91, 0);
+        engine.control_change(9, 93, 0);
+        if (sense) {
+            engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x08, 9, 0x0C,
+                          static_cast<uint8_t>(depth), 0xF7});
+            engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x08, 9, 0x0D,
+                          static_cast<uint8_t>(offset), 0xF7});
+        }
+        const bool started = engine.note_on(9, 60, velocity, 0x7F, 0, 0);
+        std::vector<int16_t> pcm(2048 * 2, 0);
+        if (started) {
+            for (int block = 0; block < 4; ++block) {
+                engine.render_block(512, pcm.data() + block * 512 * 2);
+            }
+        }
+        return std::make_pair(started, pcm);
+    };
+
+    // Driver sub_3CA24: velocity*depth/64 + 2*offset - 128.
+    // depth=127, offset=50, velocity=64 -> 127 + 100 - 128 = 99.
+    const auto sensed99 = render_note(true, 127, 50, 64);
+    const auto direct99 = render_note(false, 127, 50, 99);
+    const auto direct113 = render_note(false, 127, 50, 113);
+    REQUIRE(sensed99.first);
+    REQUIRE(direct99.first);
+    REQUIRE(std::any_of(sensed99.second.begin(), sensed99.second.end(),
+                        [](int16_t v) { return v != 0; }));
+    REQUIRE(sensed99.second == direct99.second);
+    REQUIRE(direct99.second != direct113.second);
+
+    // depth=0, offset=64 clamps the result to velocity 1 (the reference
+    // minimum) instead of rejecting the Note On.
+    const auto sensed1 = render_note(true, 0, 64, 100);
+    const auto direct1 = render_note(false, 0, 64, 1);
+    REQUIRE(sensed1.first);
+    REQUIRE(direct1.first);
+    REQUIRE(sensed1.second == direct1.second);
+}

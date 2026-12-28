@@ -449,7 +449,10 @@ a 12-byte header (`+1` = entry count) followed by 16-byte zones. Zone bytes
 `+0/+1` are key high/low, `+2/+3` velocity high/low, `+6` layer flags, and
 `+12` is the section-3 parameter record index. Group key transposition uses
 signed-7-bit `group[2]` and the SGP2 group key-scaling table
-(`{100,50,20,10,5}` percent, mode `group[4] & 7`).
+(`{100,50,20,10,5}` percent, mode `group[4] & 7`). `group[7]` is the
+group pan position and `group[5]` is a signed-7-bit fine-pitch offset in
+units of `25/32` cent (`sub_10014D20`; stereo/layered pairs commonly carry
+opposite signed values).
 
 Sample record fields verified from `sub_10017050`/`sub_10034590`:
 
@@ -494,10 +497,14 @@ For example, the analog kit bank 127/0 program 25 open hi-hat (key 46, voice
 fine +4, and parameter base-block coarse +4. Its reference element+268 is
 `-2400 + 3 + 400 + 1400 = -597` cents; native previously used only the
 sample offset (-2397 cents) and played an octave and a half flat. The same
-formula matches reference probes for notes 36/38/40/42/46. Playback ratio is
-`2^(cents/1200)` (scaled by output rate / 44.1 kHz). Credited loops use the
-stored post-anchor region (`record+16` frames); `byte6 bit 7` selects the
-one-shot stop-at-end generator. Percussion Note Off follows section-8 byte
+formula matches reference probes for notes 36/38/40/42/46. The reference
+playback ratio quantizes the fixed pitch word to the 1024-entry-per-octave
+table (`sub_100349b0`): `fixed = (cents * 4096) / 75`,
+`index = fixed >> 6`, effective cents `= index * 75 / 64` (1.171875-cent
+steps), then `2^(effective_cents / 1200)` scaled by output rate / 44.1 kHz.
+Credited loops use the stored post-anchor region (`record+16` frames);
+`byte6 bit 7` selects the one-shot stop-at-end generator. Percussion Note
+Off follows section-8 byte
 `+9`: entries with the bit clear are one-shot drums whose preset envelope
 decays them naturally (or Alt Group choke ends them), so MIDI Note Off is
 ignored; entries with byte `+9` set (e.g. standard-kit notes 26/28/29/71/72,
@@ -588,8 +595,8 @@ spread (for example, voice 84's two layers) comes from layered zone entries
 with independent setup pan attenuation. The reference pitch computation uses
 the setup pitch module (`sub_10014D20`/`sub_10014F80`/`sub_10034310`), with
 sample `signed7(byte1)*100 + (signed7(byte2)*25)/32`, parameter base-block
-`signed7(byte26)*100 + (signed7(byte27)*25)/32`, and `100 * (key - root)`
-for melodic parts. Percussion voices (`voice.field1 != 0`) are selected by
+`signed7(byte26)*100 + (signed7(byte27)*25)/32`, group `signed7(byte5)*25/32`
+fine pitch, and `100 * (key - root)` for melodic parts. Percussion voices (`voice.field1 != 0`) are selected by
 patch, not channel (bank 127/120 kits and SFX kits play identically on
 channels 0/9/15; section-8 byte `+9` selects Note Off receive: one-shot
 percussion with the bit clear ignores Note Off, while sustaining roll/whistle
@@ -652,12 +659,11 @@ portamento glides from the sounding key. With `fix_broken_legato_porta=false`
 the original/VST portamento path bypasses mono voice allocation while
 portamento is active: gliding notes allocate new voices like polyphonic
 portamento, the previous voice enters its normal release path, and Note Off
-releases by key. Without portamento, the original mono slot-reinitialization
-path remains: each mono Note On stops the previous layer voice(s) and
-initializes the new note's zone/sample/layer selection into those saved
-slots; the previous slot runtime's velocity-curve setup and current
-amplitude-EG state are carried over (SGP2.OLD element+524 and
-element+468/+478 match this). Releasing the current key restores the highest
+releases by key. Without portamento, each mono Note On stops the previous
+layer voice(s) and initializes the new note's zone/sample/layer selection and
+fresh envelope/velocity state through the normal voice pool/slot handling;
+the previous slot runtime's velocity-curve setup and amplitude-EG state are
+not carried over. Releasing the current key restores the highest
 still-held key by reinitializing the same slots (gliding from the released
 key, using the last real Note On velocity), releasing an older held key
 leaves the current key sounding, and releasing the last key puts the mono
@@ -771,8 +777,9 @@ are populated. This prevents data entry intended for an NRPN effect from
 updating a stale RPN 0/0 pitch-bend range. Reference verification: RPN=12
 with max bend gave C5 (523 Hz) in both engines, and RPN 0/2 MSB 76 gave
 523 Hz, MSB 100 gave 1045 Hz (reference clamps to +24 semitones; native
-default matches). NRPN parameter dispatch itself is not implemented in
-`Sgp2Engine` yet. The config flag is wired into `Sgp2Engine` from
+default matches). NRPN part/drum parameter dispatch, CC6/38 data entry, and
+CC96/97 increment/decrement are implemented in `Sgp2Engine`; GM1 ignores
+NRPN as in the reference. The config flag is wired into `Sgp2Engine` from
 `sxg_native_play`, `PluginInstance`, and `sxg_native_tool`.
 
 Filter setup ports the normal low-pass cutoff (`sub_10011530` /
@@ -808,7 +815,21 @@ slope/intercept correction in attack and high-index release states, and the
 30 ms start gate. CC73's mapped attack index (before the final 0..126 clamp)
 also selects the initial level via `sub_1000BC10`: >127 uses sub-block [8],
 otherwise [7], so a raw 128 attack rate switches from a silent start at
-CC73=64 to a slow [7]-start attack at CC73=80. Element amplitude LFO is
+CC73=64 to a slow [7]-start attack at CC73=80. Amplitude rate indices include
+the reference key/velocity scaling before the controller limits: sub-block
+word `+14` is the key rate curve with scale `(sub[30] & 0x0f) + 1` (key
+position direct); words `+18/+20/+22` are the attack/decay1/decay2 velocity
+rate curves with scales `(sub[31] & 0x0f)+1`, `(sub[32] >> 4)+1`, and
+`(sub[32] & 0x0f)+1` (curve position `velocity - 1`); decay1 also includes
+the key curve. Each offset is `level_curve_value(curve_value) * scale / 16`
+(truncating toward zero); drum setup fields 13..15 add signed rate offsets
+before CC73/CC75 limits. `sub_1001CD20` applies XG velocity sense as
+`(velocity * depth >> 6) + 2 * offset - 127`, clamped to 2..128; the WDM
+`sub_3CA24` formula for NativeEngine is `velocity*depth/64 + 2*offset - 128`,
+clamped to 1..127; a zero/minimum result is still a valid Note On rather than
+a dropped event. CC73 decay1 uses limit `((127 - cc) >> 1) + 4`, and CC75
+uses arithmetic-shift rounding for negative controller offsets. Element
+amplitude LFO is
 applied as the reference multiplicative attenuation factor
 `level_to_gain(static_base + lfo_amp) / level_to_gain(static_base)`; it must
 not replace the EG gain, because doing so destroyed the linearized attack

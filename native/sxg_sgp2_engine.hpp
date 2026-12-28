@@ -213,7 +213,6 @@ private:
         int velocity = 0;
         uint32_t age = 0;
         int sample_index = -1;
-        int gs_level_override = -1;
         int gs_pan_override = -1;
         int gs_reverb_override = -1;
         int gs_chorus_override = -1;
@@ -251,8 +250,11 @@ private:
         int eg_decay1_index = 0;
         int eg_decay2_index = 0;
         bool eg_attack_slope_flag = true;
-        int attack_time_override = -1;
-        int decay_time_override = -1;
+        // Drum setup EG rate offsets (reference drum entry fields 13..15,
+        // centered at 64) added to the mapped attack/decay rate indices.
+        int drum_attack_offset = 0;
+        int drum_decay1_offset = 0;
+        int drum_decay2_offset = 0;
         bool eg_release_high = false;
         bool eg_release_slope_flag = false;
         double eg_attack_slope = 0.0;
@@ -264,6 +266,9 @@ private:
         bool filter_key_follow = false;   // element+328
         bool filter_vel_follow = false;   // element+329
         double filter_cutoff_hz = 0.0;    // setup element+316
+        int filter_base_hz = 0;           // descriptor base + key/vel follows
+        int filter_matrix_offset = 0;     // MW/AT/AC filter matrix term
+        int filter_override_cutoff = -1;  // GS/XG drum cutoff override
         int filter_eg_state = 7;          // voice+500
         int filter_eg_level = 0;          // voice+504 (fixed cutoff modulation)
         int filter_eg_target[4] = {};     // voice+528/+532/+536/+540
@@ -321,6 +326,7 @@ private:
         int pitch_eg_delay_counter = 0;
         int pitch_eg_delay_target = 0;
         double base_ratio = 1.0;
+        double base_cents = 0.0;
         double bend_range_cents = 200.0;
         double setup_gain_l = 0.0;
         double setup_gain_r = 0.0;
@@ -347,16 +353,21 @@ private:
     int clamp_note(int note) const;
     bool normalize_channel10_bank(int channel, int* bank_msb,
                                    int* bank_lsb) const;
+    const sgp2::DrumSetupEntry* drum_factory_entry(
+        const sgp2::Voice& voice_meta, int note) const;
     int drum_alt_group(const sgp2::Voice& voice_meta, int note) const;
     bool drum_receives_note_off(const sgp2::Voice& voice_meta,
                                 int note) const;
     struct GsDrumOverride {
+        // Reference drum-setup entry fields (0..24).  Pitch/level/pan and
+        // the EG/filter/send parameters use the reference centered-at-64
+        // values; level uses the XG attenuation curve (factory default 127).
         bool pitch_set = false;
-        int pitch_coarse = 60;
+        int pitch_coarse = 64;
         bool pitch_fine_set = false;
         int pitch_fine = 64;
         bool level_set = false;
-        int level = 100;
+        int level = 127;
         bool alt_group_set = false;
         int alt_group = 0;
         bool pan_set = false;
@@ -402,6 +413,8 @@ private:
     static int apply_cc72_release_index(int base, int cc, bool drum);
     void refresh_voice_amp_rates(Voice& voice) const;
     void refresh_part_amp_rates(int channel);
+    void refresh_active_filter_cutoff(int channel);
+    void apply_nrpn_parameter(int channel);
     Part make_default_part(int channel) const;
     bool try_resolve_voice(int bank_msb, int bank_lsb, int program,
                            uint16_t* voice_index) const;

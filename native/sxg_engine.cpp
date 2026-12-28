@@ -565,10 +565,24 @@ int melodic_sound118(const uint8_t* elem, int velocity) {
 void put_u32(VoiceParamState& v, int off, uint32_t value);
 uint32_t get_u32(const VoiceParamState& v, int off);
 
+// byte_4F018: filter cutoff smoothing rate-index curve (driver .rdata).
+constexpr uint8_t kFilterSmoothDelta[128] = {
+    34, 42, 47, 50, 52, 55, 57, 58, 59, 60, 61, 63, 64, 65, 65, 66,
+    66, 67, 68, 68, 69, 69, 70, 71, 71, 72, 72, 73, 73, 73, 74, 74,
+    74, 74, 75, 75, 75, 76, 76, 76, 77, 77, 77, 77, 78, 78, 78, 79,
+    79, 79, 79, 80, 80, 80, 81, 81, 81, 81, 81, 81, 81, 82, 82, 82,
+    82, 82, 82, 82, 83, 83, 83, 83, 83, 83, 84, 84, 84, 84, 84, 84,
+    84, 85, 85, 85, 85, 85, 85, 85, 86, 86, 86, 86, 86, 86, 86, 87,
+    87, 87, 87, 87, 87, 87, 88, 88, 88, 88, 88, 88, 89, 89, 89, 89,
+    89, 89, 89, 89, 89, 89, 89, 89, 89, 89, 89, 89, 89, 89, 89, 89,
+};
+
 struct MelodicFilter {
     uint32_t cutoff_field = 0x07C00000u;
     uint32_t coefficient_bits = 0x3FB00000u;
     int filter_type = 1;
+    int part_offset = 0;
+    int cutoff_code = 1;
 };
 
 int part_aftertouch_filter_units(const PartState& p, int note);
@@ -662,10 +676,13 @@ MelodicFilter compute_melodic_filter(const uint8_t* elem, const PartState& p,
     }
 
     const int part_cutoff = 16 * (static_cast<int>(p.brightness) - 64);
+    const int part_aftertouch = part_aftertouch_filter_units(p, note);
     const int dynamic_offset = has_filter_eg ? filter_eg_offset : sound28;
-    int cutoff = part_cutoff + part_aftertouch_filter_units(p, note) + sound26 + dynamic_offset;
+    int cutoff = part_cutoff + part_aftertouch + sound26 + dynamic_offset;
     if (cutoff <= 2048) cutoff = 1;
     if (cutoff > 4095) cutoff = 4095;
+    result.part_offset = part_cutoff + part_aftertouch;
+    result.cutoff_code = cutoff;
     const int word_cutoff = cutoff & 0x7FF;
 
     const int v3b = static_cast<int>(elem[77]) - 64;
@@ -725,6 +742,9 @@ MelodicFilter compute_drum_filter(const PartState& p, int note,
                  part_aftertouch_filter_units(p, note);
     if (cutoff <= 2048) cutoff = 1;
     if (cutoff > 4095) cutoff = 4095;
+    result.part_offset = 16 * (static_cast<int>(p.brightness) - 64) +
+                         part_aftertouch_filter_units(p, note);
+    result.cutoff_code = cutoff;
     const int word_cutoff = cutoff & 0x7FF;
 
     const int desc12 = desc != nullptr ? static_cast<int>(desc[12]) : 16;
@@ -813,12 +833,13 @@ void part_pan_levels(int pan, const uint8_t* elem,
             element_pan = kElementPanOffset[code];
         }
     }
-    int combined = pan + element_pan - 64;
-    combined = combined < 0 ? 0 : (combined > 127 ? 127 : combined);
-    int l = static_cast<int>(kPanLeftTable[combined]) +
-            static_cast<int>(kPanNibble[pan]);
-    int r = static_cast<int>(kPanRightTable[combined]) +
-            static_cast<int>(kPanNibble[127 - pan]);
+    // sub_35503 stores the element pan position in voice+122; sub_35D37
+    // adds the part-pan nibble (byte_50C98 / byte_50D17) to the element pan
+    // tables (byte_4EF10 / byte_4EF8F) indexed by element pan only.
+    int l = static_cast<int>(kPanNibble[pan]) +
+            static_cast<int>(kPanLeftTable[element_pan]);
+    int r = static_cast<int>(kPanNibble[127 - pan]) +
+            static_cast<int>(kPanRightTable[element_pan]);
     if (l > 15) l = 15;
     if (r > 15) r = 15;
     left = 32u * static_cast<uint32_t>(l);
@@ -4004,8 +4025,6 @@ void NativeEngine::configure(const ParamTables& param_tables,
     voice_held_sustain_.fill(0);
     voice_held_sostenuto_.fill(0);
     voice_sostenuto_captured_.fill(0);
-    for (auto& slots : mono_voice_slots_) slots.fill(-1);
-    mono_eg_carry_valid_.fill(0);
     voice_base_pitch_cents_.fill(0);
     voice_element_.fill(nullptr);
     voice_drum_desc_.fill(nullptr);
@@ -4084,8 +4103,6 @@ void NativeEngine::reset_voices() {
     voice_held_sustain_.fill(0);
     voice_held_sostenuto_.fill(0);
     voice_sostenuto_captured_.fill(0);
-    for (auto& slots : mono_voice_slots_) slots.fill(-1);
-    mono_eg_carry_valid_.fill(0);
     voice_base_pitch_cents_.fill(0);
     voice_element_.fill(nullptr);
     voice_drum_desc_.fill(nullptr);
@@ -4217,36 +4234,6 @@ void NativeEngine::release_voice_mono(int index, int channel) {
     // replacement note. Mono Note Off still uses release_voice() below.
     (void)channel;
     deactivate_index(index);
-}
-
-void NativeEngine::capture_mono_eg(int channel) {
-    if (channel < 0 || channel >= 16) return;
-    auto& carry = mono_eg_carry_[static_cast<size_t>(channel)];
-    for (auto& c : carry) c = MonoEgCarry{};
-    mono_eg_carry_valid_[static_cast<size_t>(channel)] = 0;
-    bool any = false;
-    for (int layer = 0; layer < 4; ++layer) {
-        const int slot = static_cast<int>(
-            mono_voice_slots_[static_cast<size_t>(channel)][static_cast<size_t>(layer)]);
-        if (slot < 0 || slot >= polyphony_) continue;
-        if ((params_.active_mask[static_cast<size_t>(slot >> 5)] &
-             (1u << (slot & 31))) == 0) continue;
-        if (voice_channel_[static_cast<size_t>(slot)] != channel) continue;
-        if (voice_note_[static_cast<size_t>(slot)] < 0) continue;
-        if (voice_is_drum_[static_cast<size_t>(slot)] != 0) continue;
-        VoiceParamState* voice = params_.voices[static_cast<size_t>(slot)];
-        if (voice == nullptr) continue;
-        MonoEgCarry& c = carry[static_cast<size_t>(layer)];
-        c.valid = true;
-        c.level = static_cast<int32_t>(get_u32(*voice, 64));
-        c.target = static_cast<int32_t>(get_u32(*voice, 264));
-        c.rate = static_cast<int32_t>(get_u32(*voice, 268));
-        c.stage = static_cast<int32_t>(get_u32(*voice, 272));
-        c.flags = get_u32(*voice, 24);
-        c.velocity = voice_velocity_[static_cast<size_t>(slot)];
-        any = true;
-    }
-    mono_eg_carry_valid_[static_cast<size_t>(channel)] = any ? 1 : 0;
 }
 
 void NativeEngine::retune_mono_voice(int index, int channel, int new_note,
@@ -4445,7 +4432,6 @@ void NativeEngine::all_notes_off_part(int channel) {
     mono_note_count_[static_cast<size_t>(channel)] = 0;
     part_last_note_[static_cast<size_t>(channel)] = -1;
     part_last_velocity_[static_cast<size_t>(channel)] = 0;
-    mono_voice_slots_[static_cast<size_t>(channel)].fill(-1);
     const PartState& p = parts_[static_cast<size_t>(channel)];
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] != channel ||
@@ -4502,7 +4488,6 @@ void NativeEngine::all_sound_off_part(int channel) {
     mono_note_count_[static_cast<size_t>(channel)] = 0;
     part_last_note_[static_cast<size_t>(channel)] = -1;
     part_last_velocity_[static_cast<size_t>(channel)] = 0;
-    mono_voice_slots_[static_cast<size_t>(channel)].fill(-1);
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] == channel) {
             deactivate_index(i);
@@ -4531,7 +4516,6 @@ void NativeEngine::flush_mode_change_notes(int channel) {
     mono_note_count_[static_cast<size_t>(channel)] = 0;
     part_last_note_[static_cast<size_t>(channel)] = 60;
     part_last_pressed_note_[static_cast<size_t>(channel)] = 60;
-    mono_eg_carry_valid_[static_cast<size_t>(channel)] = 0;
 }
 
 void NativeEngine::reset_all_parts() {
@@ -4561,7 +4545,6 @@ void NativeEngine::reset_all_parts() {
     }
     part_last_note_.fill(-1);
     part_last_pressed_note_.fill(-1);
-    for (auto& slots : mono_voice_slots_) slots.fill(-1);
 }
 
 void NativeEngine::reset_controllers() {
@@ -4618,7 +4601,72 @@ void NativeEngine::init_pitch_eg(int index, int channel, int note, int velocity)
         make_pitch_eg(elem, parts_[static_cast<size_t>(channel)], note, velocity);
 }
 
-void NativeEngine::apply_voice_eg(int index, int channel) {
+void NativeEngine::update_voice_filter_smoothing(int index, int channel,
+                                                 int part_offset,
+                                                 int cutoff_code, bool drum) {
+    if (index < 0 || index >= 512 || channel < 0 || channel >= 16) return;
+    VoiceParamState* voice = params_.voices[static_cast<size_t>(index)];
+    if (voice == nullptr) return;
+    const uint32_t scale = envelope_rate_scale(params_.rate_hz);
+    if (drum) {
+        // sub_328A7 drum path: sub_35B55 fixes the smoothing index at 65.
+        filter_smooth_part_cutoff_[static_cast<size_t>(index)] =
+            static_cast<int16_t>(part_offset);
+        filter_smooth_total_cutoff_[static_cast<size_t>(index)] =
+            static_cast<int16_t>(cutoff_code);
+        filter_smooth_rate_[static_cast<size_t>(index)] = 65;
+        put_u32(*voice, 260, scale * kEnvRateTable[65]);
+        return;
+    }
+    const uint8_t v4 = static_cast<uint8_t>(
+        filter_smooth_counter_[static_cast<size_t>(index)]);
+    uint8_t v5 = v4;
+    uint8_t rate = 0;
+    if (v4 == static_cast<uint8_t>(-16)) {
+        // sub_35AB7 initial branch (sub_35474 spawn setup).
+        rate = 127;
+        filter_smooth_part_cutoff_[static_cast<size_t>(index)] =
+            static_cast<int16_t>(part_offset);
+        filter_smooth_rate_[static_cast<size_t>(index)] = 127;
+        filter_smooth_total_cutoff_[static_cast<size_t>(index)] =
+            static_cast<int16_t>(cutoff_code);
+    } else {
+        if (part_offset !=
+            static_cast<int>(
+                filter_smooth_part_cutoff_[static_cast<size_t>(index)])) {
+            filter_smooth_part_cutoff_[static_cast<size_t>(index)] =
+                static_cast<int16_t>(part_offset);
+            v5 = 0x80;
+        }
+        if (v5 >= 0xC0) {
+            const int delta = std::abs(
+                cutoff_code -
+                static_cast<int>(
+                    filter_smooth_total_cutoff_[static_cast<size_t>(index)]));
+            const int half = delta >> 1;
+            uint8_t v6 = half >= 128 ? 96 : kFilterSmoothDelta[half];
+            if (v5 >= 0xC1) {
+                if (v6 < filter_smooth_rate_[static_cast<size_t>(index)]) {
+                    v6 = filter_smooth_rate_[static_cast<size_t>(index)];
+                }
+                filter_smooth_counter_[static_cast<size_t>(index)] =
+                    static_cast<int8_t>(v4 - 1);
+            }
+            rate = v6;
+        } else {
+            filter_smooth_counter_[static_cast<size_t>(index)] =
+                static_cast<int8_t>(v5 + 1);
+            rate = 65;
+        }
+        filter_smooth_rate_[static_cast<size_t>(index)] = rate;
+        filter_smooth_total_cutoff_[static_cast<size_t>(index)] =
+            static_cast<int16_t>(cutoff_code);
+    }
+    put_u32(*voice, 260, scale * kEnvRateTable[rate & 127]);
+}
+
+void NativeEngine::apply_voice_eg(int index, int channel,
+                                  bool update_smoothing) {
     if (index < 0 || index >= 512 || channel < 0 || channel >= 16) return;
     if ((params_.active_mask[static_cast<size_t>(index >> 5)] &
          (1u << (index & 31))) == 0) return;
@@ -4642,6 +4690,10 @@ void NativeEngine::apply_voice_eg(int index, int channel) {
         if (filter.filter_type == 4) vf |= 0x4000u;
         else vf &= ~0x4000u;
         put_u32(*voice, 24, vf);
+        if (update_smoothing) {
+            update_voice_filter_smoothing(index, channel, filter.part_offset,
+                                          filter.cutoff_code, false);
+        }
     }
     const int base = static_cast<int>(voice_base_pitch_cents_[static_cast<size_t>(index)]) +
                      (static_cast<int>(pitch_eg_[static_cast<size_t>(index)].level) >> 2) +
@@ -4666,7 +4718,7 @@ void NativeEngine::release_eg(int index, int channel) {
     const PartState& part = parts_[static_cast<size_t>(channel)];
     filter_eg_release(filter_eg_[static_cast<size_t>(index)], part);
     pitch_eg_release(pitch_eg_[static_cast<size_t>(index)], part);
-    apply_voice_eg(index, channel);
+    apply_voice_eg(index, channel, false);
 }
 
 int NativeEngine::variation_control_param_index() const {
@@ -4757,9 +4809,12 @@ void NativeEngine::advance_eg_tick() {
         if (ch < 0 || ch >= 16) continue;
         if (voice_is_drum_[static_cast<size_t>(i)] != 0) continue;
         const PartState& part = parts_[static_cast<size_t>(ch)];
+        const bool filter_active =
+            filter_eg_[static_cast<size_t>(i)].stage != 3 &&
+            filter_eg_[static_cast<size_t>(i)].stage != 5;
         filter_eg_advance(filter_eg_[static_cast<size_t>(i)], part);
         pitch_eg_advance(pitch_eg_[static_cast<size_t>(i)], part);
-        apply_voice_eg(i, ch);
+        apply_voice_eg(i, ch, filter_active);
     }
     advance_portamento_tick();
     advance_variation_control();
@@ -4817,7 +4872,7 @@ void NativeEngine::refresh_voice_eg_rates(int channel) {
                 pe.rate = static_cast<int16_t>(-pe.rate);
             }
         }
-        apply_voice_eg(i, channel);
+        apply_voice_eg(i, channel, false);
     }
 }
 
@@ -4944,6 +4999,8 @@ void NativeEngine::refresh_voice_filter(int channel) {
             if (filter.filter_type == 4) vf |= 0x4000u;
             else vf &= ~0x4000u;
             put_u32(*voice, 24, vf);
+            update_voice_filter_smoothing(i, channel, filter.part_offset,
+                                          filter.cutoff_code, true);
             continue;
         }
         const uint8_t* elem = voice_element_[static_cast<size_t>(i)];
@@ -4961,6 +5018,8 @@ void NativeEngine::refresh_voice_filter(int channel) {
         if (filter.filter_type == 4) vf |= 0x4000u;
         else vf &= ~0x4000u;
         put_u32(*voice, 24, vf);
+        update_voice_filter_smoothing(i, channel, filter.part_offset,
+                                      filter.cutoff_code, false);
     }
 }
 
@@ -5036,7 +5095,7 @@ void NativeEngine::refresh_voice_pan(int channel) {
         if (voice_is_drum_[static_cast<size_t>(i)] != 0 &&
             voice_ext_drum_[static_cast<size_t>(i)] == 0 &&
             desc != nullptr &&
-            (d == nullptr || d->mask == 0)) {
+            (d == nullptr || (d->mask & (1u << 7)) == 0)) {
             const int dp = desc[4];
             if (dp != 0) {
                 int l = kDrumPanOffset[dp & 0x7F] + kPanNibble[pan];
@@ -5673,8 +5732,10 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         const int depth = static_cast<int>(part.velocity_sense_depth);
         const int offset = static_cast<int>(part.velocity_sense_offset);
         if (depth != 64 || offset != 64) {
-            int adjusted = ((velocity * depth) >> 6) + offset - 64;
-            if (adjusted <= 0) return false;
+            // Driver sub_3CA24: velocity*depth/64 + 2*offset - 128,
+            // clamped to MIDI velocity 1..127.
+            int adjusted = (velocity * depth) / 64 + 2 * offset - 128;
+            if (adjusted <= 0) adjusted = 1;
             if (adjusted > 127) adjusted = 127;
             velocity = adjusted;
         }
@@ -5707,6 +5768,11 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         !fix_broken_legato_porta_;
     const bool mono_effective =
         !is_drum && part.mono_poly == 0 && !broken_mono_porta;
+    // The preferred legato fix retunes in place only while portamento is
+    // active. Without portamento both the driver and VST reinitialize the
+    // saved mono slots with the new note's zone/sample and a fresh envelope.
+    const bool mono_retune_fix =
+        fix_broken_legato_porta_ && part.portamento != 0;
     SampleRecord drum_record{};
     int drum_pitch_cents = 0;
     int drum_release_base = 0;
@@ -5863,10 +5929,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         // its pitch in place (portamento only decides whether the retune
         // glides or jumps). The original/VST bug stops the old voice and
         // starts the target note's zone in the saved mono slots instead.
-        if (!fix_broken_legato_porta_ && !mono_retriggering_) {
-            capture_mono_eg(channel);
-        }
-        if (fix_broken_legato_porta_ && !mono_retriggering_ &&
+        if (mono_retune_fix && !mono_retriggering_ &&
             active_layers == element_count) {
             for (int i = 0; i < polyphony_; ++i) {
                 if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
@@ -5878,7 +5941,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             part_last_note_[static_cast<size_t>(channel)] = static_cast<int8_t>(note);
             return true;
         }
-        if (!mono_retriggering_ && active_layers > 0) {
+        if (active_layers > 0) {
             for (int i = 0; i < polyphony_; ++i) {
                 if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
                      (1u << (i & 31))) == 0) continue;
@@ -5886,13 +5949,6 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                 if (voice_note_[static_cast<size_t>(i)] < 0) continue;
                 release_voice_mono(i, channel);
             }
-        }
-        for (int i = 0; i < polyphony_; ++i) {
-            if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
-                 (1u << (i & 31))) == 0) continue;
-            if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
-            if (voice_note_[static_cast<size_t>(i)] < 0) continue;
-            release_voice_mono(i, channel);
         }
     }
 
@@ -5917,30 +5973,16 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
     }
 
     const uint32_t note_instance = next_note_instance_++;
-    int mono_spawn_index = 0;
     auto spawn_voice = [&](const uint8_t* elem, const SampleRecord* rec) -> bool {
         int voice_index = -1;
-        const bool mono_mode = mono_effective;
-        if (mono_mode && mono_spawn_index < 4) {
-            const int preferred =
-                mono_voice_slots_[static_cast<size_t>(channel)][static_cast<size_t>(mono_spawn_index)];
-            if (preferred >= 0 && preferred < polyphony_) {
-                voice_index = preferred;
-                if ((params_.active_mask[static_cast<size_t>(voice_index >> 5)] &
-                     (1u << (voice_index & 31))) != 0) {
-                    steal_voice(params_, voice_index);
-                    voice_note_[static_cast<size_t>(voice_index)] = -1;
-                    voice_channel_[static_cast<size_t>(voice_index)] = -1;
-                }
-            }
-        }
-        if (voice_index < 0) {
-            for (int i = 0; i < polyphony_; ++i) {
-                const uint32_t mask = params_.active_mask[static_cast<size_t>(i >> 5)];
-                if ((mask & (1u << (i & 31))) == 0) {
-                    voice_index = i;
-                    break;
-                }
+        // The driver's mono Note On allocates fresh voices through the
+        // shared pool (sub_3C901) after stopping the previous part voices;
+        // it never steals a saved slot if another channel now owns it.
+        for (int i = 0; i < polyphony_; ++i) {
+            const uint32_t mask = params_.active_mask[static_cast<size_t>(i >> 5)];
+            if ((mask & (1u << (i & 31))) == 0) {
+                voice_index = i;
+                break;
             }
         }
         if (voice_index < 0) {
@@ -5985,34 +6027,15 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         if (voice == nullptr) {
             return false;
         }
-        const int mono_layer = mono_mode ? mono_spawn_index : -1;
-        const MonoEgCarry* mono_carry = nullptr;
-        if (mono_layer >= 0 && mono_layer < 4 &&
-            !fix_broken_legato_porta_ &&
-            mono_eg_carry_valid_[static_cast<size_t>(channel)] != 0) {
-            const MonoEgCarry& c =
-                mono_eg_carry_[static_cast<size_t>(channel)]
-                              [static_cast<size_t>(mono_layer)];
-            if (c.valid) mono_carry = &c;
-        }
-        const int spawn_velocity =
-            (mono_carry != nullptr && mono_carry->velocity > 0)
-                ? static_cast<int>(mono_carry->velocity)
-                : velocity;
-        if (mono_mode && mono_layer >= 0 && mono_layer < 4) {
-            mono_voice_slots_[static_cast<size_t>(channel)][static_cast<size_t>(mono_layer)] =
-                static_cast<int8_t>(voice_index);
-        }
-        if (mono_mode) ++mono_spawn_index;
         init_note_template(*voice, envelope_rate_scale(params_.rate_hz), elem,
-                           note, part, spawn_velocity, *params_.tables,
+                           note, part, velocity, *params_.tables,
                            voice_mode_ != 0, is_drum && !ext_drum_voice);
         const bool legacy_drum_voice = is_drum && !ext_drum_voice;
         if ((!is_drum || ext_drum_voice) && elem != nullptr) {
             filter_eg_[static_cast<size_t>(voice_index)] =
-                make_filter_eg(elem, part, note, spawn_velocity);
+                make_filter_eg(elem, part, note, velocity);
             pitch_eg_[static_cast<size_t>(voice_index)] =
-                make_pitch_eg(elem, part, note, spawn_velocity);
+                make_pitch_eg(elem, part, note, velocity);
         } else {
             filter_eg_[static_cast<size_t>(voice_index)] = FilterEgState{};
             pitch_eg_[static_cast<size_t>(voice_index)] = PitchEgState{};
@@ -6041,6 +6064,13 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             } else {
                 vf &= ~0x4000u;
             }
+            filter_smooth_part_cutoff_[static_cast<size_t>(voice_index)] =
+                static_cast<int16_t>(drum_filter.part_offset);
+            filter_smooth_total_cutoff_[static_cast<size_t>(voice_index)] =
+                static_cast<int16_t>(drum_filter.cutoff_code);
+            filter_smooth_rate_[static_cast<size_t>(voice_index)] = 127;
+            filter_smooth_counter_[static_cast<size_t>(voice_index)] =
+                static_cast<int8_t>(0x80);
             // sub_3C187/sub_3C52C: convert the descriptor attack byte and
             // part CC73 into the drum envelope attack value. Values above
             // 64 use kAttackCurve and are capped by descriptor/2+33; lower
@@ -6209,7 +6239,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         }
         int sound117 = legacy_drum_voice
             ? 128 : melodic_sound117(pre_info, elem, pitch_note);
-        int sound118 = legacy_drum_voice ? 0 : melodic_sound118(elem, spawn_velocity);
+        int sound118 = legacy_drum_voice ? 0 : melodic_sound118(elem, velocity);
         if (is_drum && drum_descriptor != nullptr) {
             // sub_377B6: in XG drum mode the per-key drum descriptor level
             // byte scales the voice volume for internal and ext drum voices
@@ -6263,7 +6293,8 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             right = right > 64 ? right - 64 : 0;
         }
         if (legacy_drum_voice && drum_descriptor != nullptr &&
-            (drum_override == nullptr || drum_override->mask == 0)) {
+            (drum_override == nullptr ||
+             (drum_override->mask & (1u << 7)) == 0)) {
             const int dp = drum_descriptor[4];
             if (dp != 0) {
                 int l = kDrumPanOffset[dp & 0x7F] + kPanNibble[pan];
@@ -6341,7 +6372,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         if ((!is_drum || ext_drum_voice) && elem != nullptr && params_.tables != nullptr) {
             const FilterEgState& fe = filter_eg_[static_cast<size_t>(voice_index)];
             const MelodicFilter filter =
-                compute_melodic_filter(elem, part, note, spawn_velocity, *params_.tables,
+                compute_melodic_filter(elem, part, note, velocity, *params_.tables,
                                        static_cast<int>(fe.level) >> 2, fe.initialized);
             put_u32(*voice, 72, filter.cutoff_field);
             put_u32(*voice, 124, filter.coefficient_bits);
@@ -6352,6 +6383,13 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                 voice_flags &= ~0x4000u;
             }
             put_u32(*voice, 24, voice_flags);
+            filter_smooth_part_cutoff_[static_cast<size_t>(voice_index)] =
+                static_cast<int16_t>(filter.part_offset);
+            filter_smooth_total_cutoff_[static_cast<size_t>(voice_index)] =
+                static_cast<int16_t>(filter.cutoff_code);
+            filter_smooth_rate_[static_cast<size_t>(voice_index)] = 127;
+            filter_smooth_counter_[static_cast<size_t>(voice_index)] =
+                static_cast<int8_t>(-63);
         }
         const int peg_cents =
             legacy_drum_voice ? 0
@@ -6411,16 +6449,6 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             }
         }
         start_voice(params_, voice_index);
-        if (!is_drum && part.mono_poly == 0 &&
-            !fix_broken_legato_porta_ && mono_carry != nullptr) {
-            put_u32(*voice, 272, static_cast<uint32_t>(mono_carry->stage));
-            put_u32(*voice, 268, static_cast<uint32_t>(mono_carry->rate));
-            put_u32(*voice, 264, static_cast<uint32_t>(mono_carry->target));
-            put_u32(*voice, 64, static_cast<uint32_t>(mono_carry->level));
-            uint32_t flags = get_u32(*voice, 24);
-            flags = (flags & ~0x33u) | (mono_carry->flags & 0x33u);
-            put_u32(*voice, 24, flags);
-        }
         if (is_drum && drum_zero_start) {
             // Negative attack path starts the one-shot drum envelope at zero;
             // positive CC73 paths seed field64 from field332 (0x07f80000).
@@ -6493,7 +6521,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         voice_alt_group_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(alt_group);
         voice_instance_[static_cast<size_t>(voice_index)] = note_instance;
         voice_low_priority_[static_cast<size_t>(voice_index)] = 0;
-        voice_velocity_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(spawn_velocity & 0x7F);
+        voice_velocity_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(velocity & 0x7F);
         voice_lfo_phase_[static_cast<size_t>(voice_index)] = 0.0f;
         voice_lfo_delay_[static_cast<size_t>(voice_index)] =
             (part.vibrato_delay == 64)
@@ -6524,9 +6552,6 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             started = true;
         }
     }
-    if (!fix_broken_legato_porta_) {
-        mono_eg_carry_valid_[static_cast<size_t>(channel)] = 0;
-    }
     return started;
 }
 
@@ -6546,6 +6571,8 @@ void NativeEngine::note_off_part(int channel, int note) {
         part.portamento != 0 && !fix_broken_legato_porta_;
     const bool mono_effective =
         part.part_mode == 0 && part.mono_poly == 0 && !broken_mono_porta;
+    const bool mono_retune_fix =
+        fix_broken_legato_porta_ && part.portamento != 0;
     bool mono_resume_current = false;
     int mono_resume_note = -1;
     int mono_resume_velocity = 0;
@@ -6610,13 +6637,7 @@ void NativeEngine::note_off_part(int channel, int note) {
             oldest_instance = id;
         }
     }
-    if (!fix_broken_legato_porta_ && mono_resume_current &&
-        mono_resume_note >= 0) {
-        // Capture the released voice's amplitude-EG runtime before the
-        // original/VST respawn path deactivates its slots.
-        capture_mono_eg(channel);
-    }
-    if (fix_broken_legato_porta_ && mono_resume_current &&
+    if (mono_retune_fix && mono_resume_current &&
         mono_resume_note >= 0) {
         bool retuned = false;
         for (int i = 0; i < 512; ++i) {
@@ -6640,7 +6661,7 @@ void NativeEngine::note_off_part(int channel, int note) {
             note_on_part(channel, mono_resume_note, mono_resume_velocity,
                          part.bank_msb, part.bank_lsb, part.program);
             mono_retriggering_ = false;
-            if (!fix_broken_legato_porta_) {
+            if (!mono_retune_fix) {
                 part_last_pressed_note_[static_cast<size_t>(channel)] =
                     static_cast<int8_t>(mono_resume_note);
             }
@@ -6687,7 +6708,7 @@ void NativeEngine::note_off_part(int channel, int note) {
         note_on_part(channel, mono_resume_note, mono_resume_velocity,
                      part.bank_msb, part.bank_lsb, part.program);
         mono_retriggering_ = false;
-        if (!fix_broken_legato_porta_) {
+        if (!mono_retune_fix) {
             part_last_pressed_note_[static_cast<size_t>(channel)] =
                 static_cast<int8_t>(mono_resume_note);
         }

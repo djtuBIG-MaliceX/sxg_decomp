@@ -41,9 +41,33 @@ cmake --build build-win64 --config Release
 
 -# Note: 32-bit Windows/Linux builds link the original/VST hosts directly. 64-bit Windows/Linux builds produce launchers that spawn the 32-bit worker helper (`sxg_original_worker` / `sxg_vst_worker`); place the workers beside the executable, under `worker/`, or point `SYXG50_WORKER` at them. See [`docs/10-platform-workers.md`](docs/10-platform-workers.md).
 
+## WebAssembly / browser build
+
+The native engines also build with Emscripten as a memory-only WebAssembly
+module for browser rendering (AWM2 and SGP2; no copyrighted ROM files are
+included). With the Emscripten SDK active:
+
+```bash
+emcmake cmake -S . -B build-emscripten -G Ninja -DCMAKE_BUILD_TYPE=Release -DSXG_BUILD_TESTS=OFF -DSXG_BUILD_CLAP=OFF
+cmake --build build-emscripten --parallel
+# Serve web/index.html with the generated module beside it:
+cp web/index.html build-emscripten/native/
+cp build-emscripten/native/sxg_native_wasm.js build-emscripten/native/sxg_native_wasm.wasm build-emscripten/native/
+# smoke test the exported ABI without ROM files:
+node web/smoke_test.js build-emscripten/native/sxg_native_wasm.js
+```
+
+Open the page over HTTP(S) (for example `python -m http.server` in that
+directory), select your local metadata/wave-bank `.tbl` files and a MIDI file,
+then render and audition or download the WAV. The Node CLI targets
+(`sxg_native_play.js`, `sxg_native_tool.js`) also build with raw filesystem
+access for offline smoke tests. The browser build currently exposes the core
+AWM2/SGP2 engines; PVL/SG plugin cores remain available to the native desktop
+targets.
+
 ## CI builds
 
-[`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) builds and tests the portable native targets on Windows, Linux x86/x64, and macOS x64/ARM64; the Linux ARMv7/ARM64 jobs cross-compile the portable native CLI tools and CLAP plugin only. All nightly builds made available as they're committed. Nightly archives are published as `sxg_decomp-*` (`sxg_decomp-windows-x86.zip`, `sxg_decomp-windows-x64.zip`, `sxg_decomp-windows-arm64.zip`, `sxg_decomp-linux-x86.tar.gz`, `sxg_decomp-linux-x64.tar.gz`, `sxg_decomp-linux-armv7.tar.gz`, `sxg_decomp-linux-arm64.tar.gz`, `sxg_decomp-macos-x64.tar.gz`, `sxg_decomp-macos-arm64.tar.gz`). The Windows ARM64, Linux ARM, macOS x64, and macOS ARM64 archives contain the portable native CLI tools and CLAP plugin; the original-driver/VST players and workers are x86-only and omitted (Windows ARM64 also omits the VST2 wrapper).
+[`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) builds and tests the portable native targets on Windows, Linux x86/x64, macOS x64/ARM64, and Emscripten/WebAssembly; the Linux ARMv7/ARM64 jobs cross-compile the portable native CLI tools and CLAP plugin only, and the Emscripten job runs the Node WASM smoke test and publishes `sxg_decomp-web-wasm.tar.gz`. All nightly builds made available as they're committed. Nightly archives are published as `sxg_decomp-*` (`sxg_decomp-windows-x86.zip`, `sxg_decomp-windows-x64.zip`, `sxg_decomp-windows-arm64.zip`, `sxg_decomp-linux-x86.tar.gz`, `sxg_decomp-linux-x64.tar.gz`, `sxg_decomp-linux-armv7.tar.gz`, `sxg_decomp-linux-arm64.tar.gz`, `sxg_decomp-macos-x64.tar.gz`, `sxg_decomp-macos-arm64.tar.gz`, `sxg_decomp-web-wasm.tar.gz`). The Windows ARM64, Linux ARM, macOS x64, and macOS ARM64 archives contain the portable native CLI tools and CLAP plugin; the original-driver/VST players and workers are x86-only and omitted (Windows ARM64 also omits the VST2 wrapper).
 
 ### Linux and macOS support
 
@@ -219,7 +243,7 @@ The root example [`config.ini`](config.ini) carries these `[native]` keys:
 | `sg` | `true` | Enable portable Speech Generation (`sxgsgknl.vxd`) reconstruction in `sxg_native_play`, CLAP, and VST2; activates on SG SysEx model `0x5D` configuration and routes accepted channels into the base effect bus. Like PVL the core clocks at 44.1 kHz and its planes are resampled to the output rate; set `false` to disable |
 | `fast_midi` | `false` | Opt in to fine-grained event dispatch in `sxg_native_tool native-render`: apply events between 4-internal-frame voice segments inside 512-frame blocks instead of at block boundaries; partial `F0...F7` SysEx is queued until the terminating `F7` or explicit flush |
 | `allow_extended_pitch_bend` | `false` | Allow RPN 0/0 pitch-bend sensitivity and RPN 0/2 coarse tuning outside the default 24-semitone limits (`0..127` and `-64..+63`) |
-| `fix_broken_legato_porta` | `true` | Retune the active shared mono voice in place on mono Note On and Note Off held-key restores (preferred); set `false` for the original/VST (S-YXG50 and S-YXG2006LE) behavior where mono voice allocation is bypassed while portamento is active, so gliding notes allocate new voices like polyphonic portamento (applies to NativeEngine and Sgp2Engine; poly mode is unaffected) |
+| `fix_broken_legato_porta` | `true` | Retune the active shared mono voice in place on mono Note On and Note Off held-key restores only while portamento is active; without portamento mono note changes release the previous layer voices and initialize fresh voice/slot state (fresh EG and velocity). Set `false` for the original/VST fallback where mono voice allocation is bypassed while portamento is active so gliding notes allocate new voices like polyphonic portamento (applies to NativeEngine and Sgp2Engine; poly mode is unaffected) |
 
 GM mode always keeps MIDI channel 10 on drums; GS uses the SysEx
 drum-channel/part-mode setting (default channel 10). XG normally keeps the
@@ -423,12 +447,11 @@ sxg_native_play --offline --meta "D:/Apps/Audio/Vstplugins/ROMpler/S-YXG2006LE/s
   --wav out.sgp2.native.wav song.mid
 ```
 
-Remaining gaps: the SGP2 filter resonance/filter EG (cutoff and a fixed-Q
-lowpass are ported), exact part key-scaling curve `sub_10019CB0` at extreme
-keys, LFO/modulation, and the exact chorus/effect modules are not yet ported.
-The backend currently uses the SGP2 amplitude EG plus the setup filter cutoff
-with a fixed-Q biquad lowpass and a compact feedback-delay reverb
-approximation, so detailed parity still requires `sxg_vst_play --vst ...` as
-the oracle.
+The SGP2 backend includes the amplitude/filter/pitch EG state machines,
+reference key/velocity amplitude-rate scaling, 1024-entry-per-octave pitch
+quantization, LFO/modulation, and the Effect1 reverb/chorus chains; detailed
+verification against `sxg_vst_play --vst ...` remains the oracle, with
+remaining residuals concentrated in a few layered/effect-heavy songs
+(e.g. CHORALO, CYBRGATE, CAROUSEL, DARKNESS).
 
 </details>

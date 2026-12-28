@@ -166,6 +166,21 @@ int floor_div_pow2(int value, int shift) {
                                            denom - 1) / denom);
 }
 
+// Reference pitch conversion quantizes the fixed pitch word to the
+// 1024-entry-per-octave table: fixed = (cents << 12) / 75, table index =
+// fixed >> 6, effective cents = index * 75 / 64.
+double quantize_sgp2_pitch_ratio(double cents) {
+    const int64_t fixed_wide =
+        static_cast<int64_t>(cents * 4096.0 / 75.0);
+    const int fixed = static_cast<int>(
+        fixed_wide > 2147483647LL ? 2147483647LL
+        : (fixed_wide < -2147483648LL ? -2147483648LL : fixed_wide));
+    const int idx = floor_div_pow2(fixed, 6);
+    const double effective_cents =
+        static_cast<double>(idx) * 75.0 / 64.0;
+    return std::pow(2.0, effective_cents / 1200.0);
+}
+
 // SGP2 amplitude levels are Q12 attenuation values; 0 is full scale and
 // values approaching 0xFFFFF silence. Mirrors sub_10031A60.
 double level_to_gain(int level) {
@@ -299,38 +314,43 @@ int Sgp2Engine::clamp_note(int note) const {
     return note < 0 ? 0 : (note > 127 ? 127 : note);
 }
 
-int Sgp2Engine::drum_alt_group(const sgp2::Voice& voice_meta,
-                               int note) const {
+const sgp2::DrumSetupEntry* Sgp2Engine::drum_factory_entry(
+    const sgp2::Voice& voice_meta, int note) const {
     if (voice_meta.field1 == 0) {
-        return 0;
+        return nullptr;
     }
     // SGP2 metadata section 8 stores 79 drum-setup entries (notes 13..91)
-    // per kit; voice header byte +6 selects the kit row. Byte +3 is the
-    // XG/GM2 Alt Group (0 = no exclusive group).
+    // per kit; voice header byte +6 selects the kit row.
     constexpr int kFirstDrumNote = 13;
     constexpr int kDrumNoteCount = 79;
     const int kit = static_cast<int>(voice_meta.header[6]);
     const int note_index = clamp_note(note) - kFirstDrumNote;
     if (kit < 0 || note_index < 0 || note_index >= kDrumNoteCount) {
-        return 0;
+        return nullptr;
     }
     const size_t slot = static_cast<size_t>(kit) * kDrumNoteCount +
                         static_cast<size_t>(note_index);
     if (slot >= metadata_.drum_setup.size()) {
-        return 0;
+        return nullptr;
     }
-    return static_cast<int>(metadata_.drum_setup[slot].raw[3] & 0x7Fu);
+    return &metadata_.drum_setup[slot];
+}
+
+int Sgp2Engine::drum_alt_group(const sgp2::Voice& voice_meta,
+                               int note) const {
+    const sgp2::DrumSetupEntry* entry = drum_factory_entry(voice_meta, note);
+    return entry != nullptr ? static_cast<int>(entry->raw[3] & 0x7Fu) : 0;
 }
 
 int Sgp2Engine::cc73_attack_index_unclamped(int base, int cc) {
-    base = clamp_int(base, 0, 255);
     cc = clamp_int(cc, 0, 127);
     if (cc < 64) {
         return base + (64 - cc);
     }
     if (cc > 64) {
-        return std::min(base,
-                        static_cast<int>(kSgp2Cc73AttackLimit[cc - 64]));
+        const int limit =
+            static_cast<int>(kSgp2Cc73AttackLimit[cc - 64]);
+        return std::min(base, limit);
     }
     return base;
 }
@@ -340,10 +360,10 @@ int Sgp2Engine::apply_cc73_attack_index(int base, int cc) {
 }
 
 int Sgp2Engine::apply_cc73_decay1_index(int base, int cc, bool drum) {
-    base = clamp_int(base, 1, 127);
     cc = clamp_int(cc, 0, 127);
     if (!drum && cc > 64) {
-        const int limit = ((128 - cc) / 2) + 4;
+        // sub_1000BEE0: ((127 - cc) >> 1) + 4 (arithmetic floor).
+        const int limit = ((127 - cc) >> 1) + 4;
         base = std::min(base, limit);
     }
     return std::clamp(base, 1, 127);
@@ -353,16 +373,17 @@ int Sgp2Engine::apply_cc75_index(int base, int cc, bool allow_zero) {
     if (allow_zero && base == 0) {
         return 0;
     }
-    if (cc == 64) {
-        return base;
-    }
     const int c = clamp_int(cc, 0, 127) - 64;
+    if (c == 0) {
+        return clamp_int(base, allow_zero ? 0 : 1, 127);
+    }
     int result;
     if (c < 0) {
-        // C++ truncation toward zero: c=-1 -> 0, c=-2 -> -1, ...
-        result = base - (c / 2);
+        // sub_1000BF30 uses an arithmetic right shift (floor).
+        const int floor_half = -((-c + 1) / 2);
+        result = base - floor_half;
     } else {
-        result = base - ((c * 112) / 128);
+        result = base - ((c * 112) >> 7);
     }
     return clamp_int(result, allow_zero ? 0 : 1, 127);
 }
@@ -394,10 +415,10 @@ void Sgp2Engine::refresh_voice_amp_rates(Voice& voice) const {
     }
     const int ch = clamp_channel(voice.channel);
     const Part& p = parts_[static_cast<size_t>(ch)];
-    const int attack_time = voice.attack_time_override >= 0
-        ? voice.attack_time_override : p.attack_time;
-    const int decay_time = voice.decay_time_override >= 0
-        ? voice.decay_time_override : p.decay_time;
+    const int attack_time = p.attack_time;
+    const int decay_time = p.decay_time;
+    // The key/velocity/drum rate offsets are folded into the base indices
+    // at note start (sub_1000B5F0..sub_1000B8D0), before CC73/CC75 map them.
     const int attack_index =
         apply_cc73_attack_index(voice.base_attack_index, attack_time);
     const int decay1_index = apply_cc73_decay1_index(
@@ -438,21 +459,35 @@ void Sgp2Engine::refresh_part_amp_rates(int channel) {
     }
 }
 
+void Sgp2Engine::refresh_active_filter_cutoff(int channel) {
+    const int ch = clamp_channel(channel);
+    const Part& part = parts_[static_cast<size_t>(ch)];
+    const int cc74 = clamp_int(part.filter_cutoff, 0, 127);
+    const int cc74_eff = cc74 == 127 ? 128 : cc74;
+    for (auto& voice : voices_) {
+        if (!voice.active || voice.channel != ch || !voice.filter_active) {
+            continue;
+        }
+        if (voice.filter_override_cutoff >= 0) {
+            continue;
+        }
+        const int cutoff_offset = clamp_int(
+            (cc74_eff - 64) * 75 + voice.filter_matrix_offset, -4800, 4800);
+        const int cutoff_hz = clamp_int(
+            voice.filter_base_hz + cutoff_offset, 4800, 19200);
+        voice.filter_cutoff_hz = static_cast<double>(cutoff_hz);
+        voice.filter_target_cutoff = static_cast<int>(
+            static_cast<double>(cutoff_hz) * 4096.0 / 75.0);
+    }
+}
+
 bool Sgp2Engine::drum_receives_note_off(const sgp2::Voice& voice_meta,
                                         int note) const {
     if (voice_meta.field1 == 0) {
         return true;
     }
-    constexpr int kFirstDrumNote = 13;
-    constexpr int kDrumNoteCount = 79;
-    const int kit = static_cast<int>(voice_meta.header[6]);
-    const int note_index = clamp_note(note) - kFirstDrumNote;
-    if (kit < 0 || note_index < 0 || note_index >= kDrumNoteCount) {
-        return false;
-    }
-    const size_t slot = static_cast<size_t>(kit) * kDrumNoteCount +
-                        static_cast<size_t>(note_index);
-    if (slot >= metadata_.drum_setup.size()) {
+    const sgp2::DrumSetupEntry* entry = drum_factory_entry(voice_meta, note);
+    if (entry == nullptr) {
         return false;
     }
     // Section-8 byte +9 is the drum-setup Note Off receive flag. One-shot
@@ -460,7 +495,7 @@ bool Sgp2Engine::drum_receives_note_off(const sgp2::Voice& voice_meta,
     // built-in envelope decays them naturally); sustaining drum voices such
     // as roll/whistle set it and release on Note Off, matching the S-YXG50
     // descriptor bytes 14/15 rule.
-    return metadata_.drum_setup[slot].raw[9] != 0;
+    return entry->raw[9] != 0;
 }
 
 // Default XG/GM channel-10 drum policy. Explicit drum/SFX banks (127 XG,
@@ -694,7 +729,30 @@ void Sgp2Engine::commit_part_patch(Part& part, int bank_msb, int bank_lsb,
                                    int program) {
     part.bank_msb = bank_msb & 0x7F;
     part.bank_lsb = bank_lsb & 0x7F;
+    const int old_mode = part.gs_part_mode;
     resolve_part_patch(part, part.bank_msb, part.bank_lsb, program & 0x7F);
+    if (!part.active_voice_valid) {
+        return;
+    }
+    const bool drum_patch =
+        metadata_.voices[part.active_voice].field1 != 0;
+    if (drum_patch) {
+        // Reference sub_10026AA0/sub_1001B350: a drum patch commit resets
+        // the active drum-setup table selected by the current part mode;
+        // drum patches on a normal/drum-mode part switch to setup table 0
+        // (part mode 2), which is why default XG drum parts accept the
+        // drum-setup NRPNs.
+        if (old_mode >= 2) {
+            const int table = clamp_int(old_mode - 2, 0, 7);
+            gs_drum_setup_[static_cast<size_t>(table)]
+                .fill(GsDrumOverride{});
+        } else {
+            part.gs_part_mode = 2;
+        }
+    } else {
+        // Melodic/other voice commits return the part to normal mode.
+        part.gs_part_mode = 0;
+    }
 }
 
 void Sgp2Engine::reset_all_parts() {
@@ -812,19 +870,26 @@ void Sgp2Engine::apply_part_gains(int channel) {
         if (!voice.active || voice.channel != ch) {
             continue;
         }
-        const int volume = voice.gs_level_override >= 0
-            ? voice.gs_level_override : p.volume;
-        const int part_curve = gain_curve(volume, p.expression);
+        const int part_curve = gain_curve(p.volume, p.expression);
         const int base_level = clamp_int(
             voice.setup_level_base + part_curve, 0, 255);
         voice.dry_base_level = base_level;
-        // CC10 shifts the setup pan position by (value - 64), saturating at
-        // the outer endpoints; the pan attenuation table then replaces the
-        // equal-power mix used by the old approximation.
-        const int pan_value = voice.gs_pan_override >= 0
-            ? voice.gs_pan_override : p.pan;
-        const int pan_position = clamp_int(
-            voice.base_pan_position + (pan_value - 64), 1, 127);
+        // CC10 shifts the setup pan position by (value - 64), and a drum
+        // setup panorama override (reference entry field 4) adds its own
+        // centered offset (sub_10014AF0) on top.  A drum pan value of 0
+        // takes the reference zero-pan pan class, which ignores both the
+        // part pan and the tone pan position and uses a fixed pan position.
+        int pan_position;
+        if (voice.gs_pan_override == 0) {
+            pan_position = 17;
+        } else {
+            int pan_offset = p.pan - 64;
+            if (voice.gs_pan_override > 0) {
+                pan_offset += voice.gs_pan_override - 64;
+            }
+            pan_position = clamp_int(
+                voice.base_pan_position + pan_offset, 1, 127);
+        }
         int pan_left = 8 +
             static_cast<int>(sgp2::kSgp2PanAttenuation[pan_position]) +
             static_cast<int>(sgp2::kSgp2PanAttenuation[64]);
@@ -906,8 +971,8 @@ void Sgp2Engine::update_voice_pitch(Voice& voice, double bend_semitones) {
             static_cast<double>(voice.pitch_eg_level) * 75.0 / 4096.0;
         semitones += pe_cents / 100.0;
     }
-    voice.pitch_ratio = voice.base_ratio *
-        std::pow(2.0, semitones / 12.0) *
+    const double total_cents = voice.base_cents + semitones * 100.0;
+    voice.pitch_ratio = quantize_sgp2_pitch_ratio(total_cents) *
         (static_cast<double>(sample_rate_) / 44100.0);
 }
 
@@ -1429,6 +1494,7 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
         return false;
     }
     const sgp2::Voice& voice_meta = metadata_.voices[match.voice_index];
+    const bool drum_voice = voice_meta.field1 != 0;
     if (match.group_index >= voice_meta.groups.size()) {
         return false;
     }
@@ -1439,6 +1505,21 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     const sgp2::ZoneEntry& entry_meta = group_meta.entries[match.entry_index];
     const uint32_t param_index = entry_meta.param_index;
     const uint8_t key = match.key;
+    const sgp2::DrumSetupEntry* drum_factory =
+        drum_voice ? drum_factory_entry(voice_meta, note) : nullptr;
+    if (drum_voice) {
+        // Section-8 byte +10 is the drum Note On receive flag; entries with
+        // it clear are unused/disabled kit keys.
+        const GsDrumOverride* initial_override =
+            gs_drum_override(channel, note);
+        const bool rcv_note_on =
+            (initial_override != nullptr && initial_override->rcv_note_on_set)
+                ? initial_override->rcv_note_on
+                : (drum_factory == nullptr || drum_factory->raw[10] != 0);
+        if (!rcv_note_on) {
+            return false;
+        }
+    }
     if (param_index >= metadata_.params.size()) {
         return false;
     }
@@ -1459,10 +1540,8 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     }
     Voice* voice = nullptr;
     if (preferred_slot >= 0 &&
-        preferred_slot < static_cast<int>(voices_.size())) {
-        // Mono mode reinitializes the part's saved slot even if another
-        // channel has since occupied it, matching the reference's
-        // last-allocated mono voice reuse.
+        preferred_slot < static_cast<int>(voices_.size()) &&
+        !voices_[static_cast<size_t>(preferred_slot)].active) {
         voice = &voices_[static_cast<size_t>(preferred_slot)];
     } else {
         voice = allocate_voice();
@@ -1481,11 +1560,6 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     voice->key = key;
     voice->start_frame = start_frame;
     voice->end_frame = end_frame;
-    // Voice header +1 selects the percussion/drum playback path. It is a
-    // property of the resolved voice (bank 127/120 kits, SFX kits), not of
-    // the MIDI channel: reference SGP2 plays bank 127 kits identically on
-    // every channel, and bank 0 on channel 10 as a melodic voice.
-    const bool drum_voice = voice_meta.field1 != 0;
     const bool one_shot = rec.one_shot;
     if (out_slot != nullptr) {
         *out_slot = voice_slot;
@@ -1537,6 +1611,11 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                              pitch_key - static_cast<int>(rec.root_key)) +
                 static_cast<double>(sample_pitch + base_pitch);
     }
+    // sub_10014D20: group byte 5 is a signed-7-bit fine pitch offset in
+    // 25/32-cent units (stereo pairs typically carry opposite +/- values).
+    const int group_fine_cents =
+        (25 * signed7(group_meta.raw[5] & 0x7Fu)) / 32;
+    cents += static_cast<double>(group_fine_cents);
     // element+260/voice+316: sample byte3 contributes a small pitch term.
     cents += static_cast<double>(signed7(rec.pitch_byte3)) * 1.171875;
     // Drum Note Off follows the section-8 receive flag, not the sample's
@@ -1553,23 +1632,27 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
         if (gs_override->alt_group_set) {
             choke_group = gs_override->alt_group;
         }
-        if (gs_override->pitch_set) {
-            cents +=
-                static_cast<double>((gs_override->pitch_coarse - 60) * 100);
-        }
-        if (gs_override->pitch_fine_set) {
-            cents += static_cast<double>(gs_override->pitch_fine - 64);
-        }
         if (gs_override->attack_set) {
-            voice->attack_time_override = gs_override->attack;
+            voice->drum_attack_offset = gs_override->attack - 64;
         }
         if (gs_override->decay_set) {
-            voice->decay_time_override = gs_override->decay;
-        } else if (gs_override->decay2_set) {
-            voice->decay_time_override = gs_override->decay2;
+            voice->drum_decay1_offset = gs_override->decay - 64;
+        }
+        if (gs_override->decay2_set) {
+            voice->drum_decay2_offset = gs_override->decay2 - 64;
         }
     }
-    voice->base_ratio = std::pow(2.0, cents / 1200.0);
+    if (drum_voice) {
+        const int coarse = (gs_override != nullptr && gs_override->pitch_set)
+            ? gs_override->pitch_coarse
+            : (drum_factory != nullptr ? static_cast<int>(drum_factory->raw[0]) : 64);
+        const int fine = (gs_override != nullptr && gs_override->pitch_fine_set)
+            ? gs_override->pitch_fine
+            : (drum_factory != nullptr ? static_cast<int>(drum_factory->raw[1]) : 64);
+        cents += static_cast<double>((coarse - 64) * 100 + (fine - 64));
+    }
+    voice->base_cents = cents;
+    voice->base_ratio = quantize_sgp2_pitch_ratio(cents);
     voice->pitch_ratio = voice->base_ratio;
     voice->portamento_active = false;
     voice->portamento_remaining_cents = 0.0;
@@ -1721,10 +1804,66 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     const uint32_t sub_off = metadata_.param_sub_block(param_index);
     if (sub_off > 0 && sub_off + 11 <= metadata_.bytes.size()) {
         const uint8_t* sub = metadata_.bytes.data() + sub_off;
+        const bool has_rate_curves =
+            sub_off + 33 <= metadata_.bytes.size();
+        int key_rate_offset = 0;
+        int vel_attack_offset = 0;
+        int vel_decay1_offset = 0;
+        int vel_decay2_offset = 0;
+        if (has_rate_curves) {
+            // sub_1000BC30/BCA0: key and velocity rate-scaling curves.
+            const uint16_t key_curve = static_cast<uint16_t>(
+                sub[14] | (sub[15] << 8));
+            if (key_curve != 0xFFFFu) {
+                const uint8_t cv = metadata_.curve_byte(
+                    key_curve,
+                    static_cast<uint8_t>(clamp_int(key, 0, 127)));
+                if (cv != 0) {
+                    const int mult =
+                        (static_cast<int>(sub[30]) & 0x0F) + 1;
+                    key_rate_offset =
+                        (level_curve_value(cv) * mult) / 16;
+                }
+            }
+            auto velocity_rate_offset =
+                [&](int word_off, int nibble_byte,
+                    bool high_nibble) -> int {
+                const uint16_t curve = static_cast<uint16_t>(
+                    sub[word_off] |
+                    (sub[word_off + 1] << 8));
+                if (curve == 0xFFFFu) {
+                    return 0;
+                }
+                const int pos = clamp_int(velocity - 1, 0, 127);
+                const uint8_t cv = metadata_.curve_byte(
+                    curve, static_cast<uint8_t>(pos));
+                if (cv == 0) {
+                    return 0;
+                }
+                const int mult =
+                    (high_nibble
+                         ? static_cast<int>(sub[nibble_byte]) >> 4
+                         : static_cast<int>(sub[nibble_byte]) & 0x0F) +
+                    1;
+                return (level_curve_value(cv) * mult) / 16;
+            };
+            // sub_1000BD10 (attack: word+18, sub+31 low nibble),
+            // sub_1000BD80 (decay1: word+20, sub+32 high nibble),
+            // sub_1000BCA0 (decay2: word+22, sub+32 low nibble).
+            vel_attack_offset =
+                velocity_rate_offset(18, 31, false);
+            vel_decay1_offset =
+                velocity_rate_offset(20, 32, true);
+            vel_decay2_offset =
+                velocity_rate_offset(22, 32, false);
+        }
         const int attack_time =
             parts_[static_cast<size_t>(voice->channel)].attack_time;
+        const int attack_base =
+            static_cast<int>(sub[1]) + vel_attack_offset +
+            voice->drum_attack_offset;
         const int mapped_attack =
-            cc73_attack_index_unclamped(sub[1], attack_time);
+            cc73_attack_index_unclamped(attack_base, attack_time);
         // sub_1000A910 chooses the start level from sub_1000BC10(v24,
         // mapped attack index): >127 uses [8], otherwise [7].  The same
         // CC73 mapping that produces element+468 therefore also decides
@@ -1739,11 +1878,19 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
         voice->eg_available = true;
         voice->eg_state = (initial_level == sub[8]) ? 0 : 1;
         voice->drum_voice = drum_voice;
-        voice->base_attack_index = clamp_int(sub[1], 0, 255);
-        voice->base_decay1_index = clamp_int(sub[2], 1, 127);
-        voice->base_decay2_index = clamp_int(sub[3], 1, 127);
+        voice->base_attack_index = attack_base;
+        voice->base_decay1_index =
+            static_cast<int>(sub[2]) + key_rate_offset +
+            vel_decay1_offset + voice->drum_decay1_offset;
+        voice->base_decay2_index =
+            static_cast<int>(sub[3]) + key_rate_offset +
+            vel_decay2_offset + voice->drum_decay2_offset;
+        const int release_base = (sub[4] != 0)
+            ? static_cast<int>(sub[4]) + key_rate_offset +
+                  vel_decay2_offset
+            : 0;
         voice->base_release_index = clamp_int(sub[5], 1, 127);
-        voice->base_release2_index = clamp_int(sub[4], 0, 127);
+        voice->base_release2_index = clamp_int(release_base, 0, 127);
         voice->eg_level = initial_level << 12;
         voice->eg_delay = 0x80000;
         voice->eg_attack_target = static_cast<int>(sub[8]) << 12;
@@ -1907,6 +2054,25 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     const int c290 = base_level + level_add;
     int c310 = c290 + static_cast<int>(voice_meta.header[14]) +
                static_cast<int>(group_meta.raw[6]);
+    if (drum_voice) {
+        // Reference drum entry field 2 adds
+        // word_1005D150[byte_10063460[level]] to the setup level
+        // (sub_1000C6E0); the factory default is 127 (zero attenuation).
+        int drum_level = 127;
+        bool has_level = false;
+        if (gs_override != nullptr && gs_override->level_set) {
+            drum_level = gs_override->level;
+            has_level = true;
+        } else if (drum_factory != nullptr) {
+            drum_level = drum_factory->raw[2];
+            has_level = true;
+        }
+        if (has_level) {
+            drum_level = clamp_int(drum_level, 0, 127);
+            const int atten_index = std::min(2 * drum_level, 255);
+            c310 += static_cast<int>(sgp2::kSgp2PartGainAttenuation[atten_index]);
+        }
+    }
     if (c310 < 0) c310 = 0;
     if (c310 > 255) c310 = 255;
     // Level before the part curve (sub_10019CB0 curve 0/255).  The reference
@@ -1929,19 +2095,28 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     if (pan_position > 127) pan_position = 127;
     // Preserve the tone/range-curve pan position; part CC10 offsets it.
     voice->base_pan_position = pan_position;
-    if (gs_override != nullptr) {
-        if (gs_override->level_set) {
-            voice->gs_level_override = gs_override->level;
+    if (drum_voice) {
+        int pan_override = -1;
+        if (gs_override != nullptr && gs_override->pan_set) {
+            pan_override = gs_override->pan;
+        } else if (drum_factory != nullptr) {
+            pan_override = drum_factory->raw[4];
         }
-        if (gs_override->pan_set) {
-            voice->gs_pan_override = gs_override->pan;
+        voice->gs_pan_override = pan_override;
+        int reverb_base = -1;
+        if (gs_override != nullptr && gs_override->reverb_set) {
+            reverb_base = gs_override->reverb_send;
+        } else if (drum_factory != nullptr) {
+            reverb_base = drum_factory->raw[5];
         }
-        if (gs_override->reverb_set) {
-            voice->gs_reverb_override = gs_override->reverb_send;
+        voice->gs_reverb_override = reverb_base;
+        int chorus_base = -1;
+        if (gs_override != nullptr && gs_override->chorus_set) {
+            chorus_base = gs_override->chorus_send;
+        } else if (drum_factory != nullptr) {
+            chorus_base = drum_factory->raw[6];
         }
-        if (gs_override->chorus_set) {
-            voice->gs_chorus_override = gs_override->chorus_send;
-        }
+        voice->gs_chorus_override = chorus_base;
     }
     voice->dry_base_level = clamp_int(
         level + part_level_curve(voice->channel), 0, 255);
@@ -2030,6 +2205,11 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
             const int cutoff_hz =
                 std::clamp(base_cut + filter_mod + cutoff_offset, 4800, 19200);
             voice->filter_cutoff_hz = static_cast<double>(cutoff_hz);
+            voice->filter_base_hz = base_cut + filter_mod;
+            voice->filter_matrix_offset = matrix_filter_offset;
+            voice->filter_override_cutoff =
+                (gs_override != nullptr && gs_override->cutoff_set)
+                    ? gs_override->cutoff : -1;
             voice->filter_active = (fd[0] & 0x0Fu) == 0;
             if (voice->filter_active) {
                 // element+320: descriptor byte 1 -> resonance/damping.
@@ -2053,11 +2233,8 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                 // Part CC71 (part byte 27) applies sub_10012180: negative
                 // curve offsets subtract from the resonance value; positive
                 // offsets impose a floor of 16 + offset rather than adding.
-                const int cc71_base =
-                    (gs_override != nullptr && gs_override->resonance_set)
-                        ? gs_override->resonance
-                        : filter_part.filter_resonance;
-                const int cc71 = clamp_int(cc71_base, 0, 127);
+                const int cc71 =
+                    clamp_int(filter_part.filter_resonance, 0, 127);
                 if (cc71 != 64) {
                     const int curve = cc71 == 127 ? 64 : (cc71 - 64);
                     int delta = curve * 124;
@@ -2070,6 +2247,13 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                     } else {
                         res = std::max(res, 16 + delta);
                     }
+                }
+                if (gs_override != nullptr && gs_override->resonance_set) {
+                    // Reference drum entry field 12 (sub_10012120): add
+                    // (124 * signed(field - 64)) / 128 with C truncation.
+                    res = clamp_int(
+                        res + (124 * (gs_override->resonance - 64)) / 128,
+                        16, 140);
                 }
                 const int v16 = (res <= 140)
                     ? ((res >= 16) ? (res == 32 ? 0 : 32 - res) : 16)
@@ -2259,15 +2443,18 @@ bool Sgp2Engine::start_mono_note(int channel, int note, int velocity,
         return false;
     }
     // Fixed legato portamento reuses the held mono voice(s) by retuning
-    // their pitch in place; the original/VST bug stops the old voice and
-    // starts the target note's zone in the saved mono slots instead. Voices
-    // already in their release tail (or held only by the sustain pedal) are
-    // not logical held notes and must not be retuned into the new note.
+    // their pitch in place only while portamento is active; without
+    // portamento the reference stops the old voice and reinitializes the
+    // target note's zone in the saved mono slot with a fresh envelope.
+    // Voices already in their release tail (or held only by the sustain
+    // pedal) are not logical held notes and must not be retuned into the
+    // new note.
     auto is_held_mono_voice = [](const Voice& voice) {
         return voice.active && !voice.drum_voice && voice.note >= 0 &&
                !voice.releasing && !voice.eg_releasing && !voice.sustained;
     };
-    if (fix_broken_legato_porta_) {
+    const bool mono_retune_fix = fix_broken_legato_porta_ && p.portamento;
+    if (mono_retune_fix) {
         int active_mono = 0;
         for (const auto& voice : voices_) {
             if (voice.channel == ch && is_held_mono_voice(voice)) {
@@ -2289,8 +2476,9 @@ bool Sgp2Engine::start_mono_note(int channel, int note, int velocity,
                 const int old_note = voice.note;
                 voice.note = n;
                 voice.velocity = vel;
-                voice.base_ratio *= std::pow(
-                    2.0, static_cast<double>(n - old_note) / 12.0);
+                voice.base_cents += static_cast<double>(n - old_note) * 100.0;
+                voice.base_ratio =
+                    quantize_sgp2_pitch_ratio(voice.base_cents);
                 if (portamento && old_note != n) {
                     voice.portamento_active = true;
                     voice.portamento_remaining_cents =
@@ -2306,93 +2494,19 @@ bool Sgp2Engine::start_mono_note(int channel, int note, int velocity,
             }
         }
     }
-    struct MonoEgState {
-        bool valid = false;
-        bool eg_releasing = false;
-        bool eg_attack_slope_flag = true;
-        bool eg_release_high = false;
-        bool eg_release_slope_flag = false;
-        int eg_state = 0;
-        int eg_level = 0;
-        int eg_delay = 0;
-        double eg_attack_slope = 0.0;
-        double eg_attack_intercept = 1.0;
-        double eg_gain_prev = 1.0;
-        double eg_gain_curr = 1.0;
-    };
-    std::array<MonoEgState, 4> saved_eg{};
-    std::array<int, 4> saved_velocity{{-1, -1, -1, -1}};
-    for (size_t i = 0; i < p.mono_voice_slots.size(); ++i) {
-        const int slot = p.mono_voice_slots[i];
-        if (slot < 0 || slot >= static_cast<int>(voices_.size())) {
-            continue;
-        }
-        const Voice& old = voices_[static_cast<size_t>(slot)];
-        if (!old.active || old.channel != ch || old.drum_voice) {
-            continue;
-        }
-        if (old.releasing || old.eg_releasing || old.sustained) {
-            continue;
-        }
-        // A mono note change reuses the previous voice runtime's velocity
-        // setup (level/velocity curves), while the target note's velocity is
-        // still used to pick the zone/layers above.
-        saved_velocity[i] = old.velocity;
-        if (!old.eg_available) {
-            continue;
-        }
-        MonoEgState& s = saved_eg[i];
-        s.valid = true;
-        s.eg_releasing = old.eg_releasing;
-        s.eg_attack_slope_flag = old.eg_attack_slope_flag;
-        s.eg_release_high = old.eg_release_high;
-        s.eg_release_slope_flag = old.eg_release_slope_flag;
-        s.eg_state = old.eg_state;
-        s.eg_level = old.eg_level;
-        s.eg_delay = old.eg_delay;
-        s.eg_attack_slope = old.eg_attack_slope;
-        s.eg_attack_intercept = old.eg_attack_intercept;
-        s.eg_gain_prev = old.eg_gain_prev;
-        s.eg_gain_curr = old.eg_gain_curr;
-    }
     // SGP2 mono note changes stop the previous voice(s) immediately and
-    // start the new zone layers in the part's saved voice slots.  The new
-    // layer takes its own sample/parameters/velocity, carries the current
-    // envelope state over (so held-note changes do not reset the attack), and
-    // glides from the previous sounding key when portamento is enabled.
+    // start the new zone layers in the part's saved voice slots. The new
+    // layer takes its own sample/parameters/velocity and starts a fresh
+    // envelope.
     clear_mono_voices(ch);
     bool started = false;
     for (size_t i = 0; i < layer_count; ++i) {
         const int preferred = p.mono_voice_slots[i];
-        const int spawn_velocity =
-            (i < saved_velocity.size() && saved_velocity[i] > 0)
-                ? saved_velocity[i]
-                : vel;
         int used_slot = -1;
-        if (start_zone_voice(ch, n, spawn_velocity, layers[i], preferred,
+        if (start_zone_voice(ch, n, vel, layers[i], preferred,
                              &used_slot, portamento_source)) {
             if (i < p.mono_voice_slots.size()) {
                 p.mono_voice_slots[i] = used_slot;
-            }
-            if (!fix_broken_legato_porta_ &&
-                i < saved_eg.size() && saved_eg[i].valid &&
-                used_slot >= 0 &&
-                used_slot < static_cast<int>(voices_.size())) {
-                Voice& fresh = voices_[static_cast<size_t>(used_slot)];
-                if (fresh.eg_available) {
-                    const MonoEgState& s = saved_eg[i];
-                    fresh.eg_releasing = s.eg_releasing;
-                    fresh.eg_attack_slope_flag = s.eg_attack_slope_flag;
-                    fresh.eg_release_high = s.eg_release_high;
-                    fresh.eg_release_slope_flag = s.eg_release_slope_flag;
-                    fresh.eg_state = s.eg_state;
-                    fresh.eg_level = s.eg_level;
-                    fresh.eg_delay = s.eg_delay;
-                    fresh.eg_attack_slope = s.eg_attack_slope;
-                    fresh.eg_attack_intercept = s.eg_attack_intercept;
-                    fresh.eg_gain_prev = s.eg_gain_prev;
-                    fresh.eg_gain_curr = s.eg_gain_curr;
-                }
             }
             started = true;
         }
@@ -2439,13 +2553,13 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
     }
     if (p.velocity_sense_depth != 64 ||
         p.velocity_sense_offset != 64) {
+        // SGP2 sub_1001CD20: velocity*depth>>6 + 2*offset - 127,
+        // clamped to 2..128.
         int adjusted =
             ((velocity * p.velocity_sense_depth) >> 6) +
-            p.velocity_sense_offset - 64;
-        if (adjusted <= 0) {
-            return false;
-        }
-        if (adjusted > 127) adjusted = 127;
+            2 * p.velocity_sense_offset - 127;
+        if (adjusted <= 1) adjusted = 2;
+        if (adjusted > 128) adjusted = 128;
         velocity = adjusted;
     }
     const uint16_t voice_index = p.active_voice;
@@ -2481,7 +2595,8 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
         // place (legato shared voice); the original/VST path stops the
         // previous layer voices and starts the new note's zone layers in the
         // part's saved mono slots.
-        const int source = fix_broken_legato_porta_
+        const bool mono_retune_fix = fix_broken_legato_porta_ && p.portamento;
+        const int source = mono_retune_fix
             ? p.portamento_source_note
             : (p.mono_current_note >= 0 ? p.mono_current_note
                                         : p.portamento_source_note);
@@ -2643,13 +2758,15 @@ void Sgp2Engine::note_off(int channel, int note) {
                 // spawning voices. The original/VST bug stops the released
                 // key's voice(s) and starts the restored key's zone layers
                 // in the saved slots.
-                const int restore_source = fix_broken_legato_porta_
+                const bool mono_retune_fix =
+                    fix_broken_legato_porta_ && part.portamento;
+                const int restore_source = mono_retune_fix
                     ? part.portamento_source_note
                     : n;
                 if (start_mono_note(ch, target, part.mono_last_velocity,
                                     restore_source, true)) {
                     part.mono_current_note = target;
-                    if (!fix_broken_legato_porta_) {
+                    if (!(fix_broken_legato_porta_ && part.portamento)) {
                         // Original/VST returns subsequent mono notes to the
                         // last remaining Note On for the channel (the
                         // restored key) instead of the last real Note On.
@@ -2785,8 +2902,82 @@ void Sgp2Engine::program_change(int channel, int program) {
     // capital-tone fallback slots (see resolve_part_patch). Channel 10
     // stays on the drum bank by default even when CC0/32 selected a melodic
     // bank; channel10_melodic_bank_select=true opts out. resolve_part_patch
-    // applies the GS bank-119/120 mapping when GS mode is active.
-    resolve_part_patch(p, p.bank_msb, p.bank_lsb, program & 0x7F);
+    // applies the GS bank-119/120 mapping when GS mode is active, and the
+    // commit resets the active drum-setup table like sub_10026AA0.
+    commit_part_patch(p, p.bank_msb, p.bank_lsb, program & 0x7F);
+}
+
+void Sgp2Engine::apply_nrpn_parameter(int channel) {
+    const int ch = clamp_channel(channel);
+    Part& p = parts_[static_cast<size_t>(ch)];
+    if (p.nrpn_msb < 0 || p.nrpn_lsb < 0) {
+        return;
+    }
+    const int msb = p.nrpn_msb;
+    const int lsb = p.nrpn_lsb;
+    const int value = clamp_int(p.data_entry_msb, 0, 127);
+    // NRPN MSB 1 (XG part parameters, reference sub_10027C40/type 2 map).
+    if (msb == 1) {
+        switch (lsb) {
+            case 0x08: p.vibrato_rate = value; break;
+            case 0x09: p.vibrato_depth = value; break;
+            case 0x0A: p.vibrato_delay = value; break;
+            case 0x20:
+                p.filter_cutoff = value;
+                refresh_active_filter_cutoff(ch);
+                break;
+            case 0x21: p.filter_resonance = value; break;
+            case 0x63:
+                p.attack_time = value;
+                refresh_part_amp_rates(ch);
+                break;
+            case 0x64:
+                p.decay_time = value;
+                refresh_part_amp_rates(ch);
+                break;
+            case 0x66:
+                p.release_time = value;
+                refresh_part_amp_rates(ch);
+                break;
+            default:
+                // 0x24/0x30/0x31/0x34/0x35 map to SGP2's optional Note EQ
+                // parameter fields; SGP2.OLD leaves them audio-inert.
+                break;
+        }
+        return;
+    }
+    // XG/GM drum setup NRPNs: MSB 0x14..0x1F/0x24/0x30/0x31/0x34/0x35
+    // with LSB = drum note (13..91).  Reference sub_10027C40 ignores them
+    // unless the part is in a drum-setup part mode (2..9).
+    const bool drum_parameter =
+        (msb >= 0x14 && msb <= 0x1F) ||
+        msb == 0x24 || msb == 0x30 || msb == 0x31 ||
+        msb == 0x34 || msb == 0x35;
+    if (!drum_parameter || lsb < 13 || lsb > 91 || p.gs_part_mode < 2) {
+        return;
+    }
+    const int table = clamp_int(p.gs_part_mode - 2, 0, 7);
+    GsDrumOverride& d =
+        gs_drum_setup_[static_cast<size_t>(table)][static_cast<size_t>(lsb)];
+    switch (msb) {
+        case 0x14: d.cutoff_set = true; d.cutoff = value; break;
+        case 0x15: d.resonance_set = true; d.resonance = value; break;
+        case 0x16: d.attack_set = true; d.attack = value; break;
+        case 0x17:
+            d.decay_set = true;
+            d.decay = value;
+            d.decay2_set = true;
+            d.decay2 = value;
+            break;
+        case 0x18: d.pitch_set = true; d.pitch_coarse = value; break;
+        case 0x19: d.pitch_fine_set = true; d.pitch_fine = value; break;
+        case 0x1A: d.level_set = true; d.level = value; break;
+        case 0x1C: d.pan_set = true; d.pan = value; break;
+        case 0x1D: d.reverb_set = true; d.reverb_send = value; break;
+        case 0x1E: d.chorus_set = true; d.chorus_send = value; break;
+        case 0x1F: d.variation_set = true; d.variation_send = value; break;
+        default: break;
+    }
 }
 
 void Sgp2Engine::apply_registered_parameter(int channel) {
@@ -2867,9 +3058,12 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
         case 6:
             p.data_entry_msb = v;
             apply_registered_parameter(ch);
+            apply_nrpn_parameter(ch);
             break;
         case 38:
             p.data_entry_lsb = v;
+            // Reference CC38 LSB applies only to RPN fine/coarse tuning;
+            // NRPN data entry is MSB-only (sub_10027A30).
             apply_registered_parameter(ch);
             break;
         case 96:
@@ -2880,6 +3074,7 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
             p.data_entry_msb = (data >> 7) & 0x7F;
             p.data_entry_lsb = data & 0x7F;
             apply_registered_parameter(ch);
+            apply_nrpn_parameter(ch);
             break;
         }
         case 98:
@@ -2965,6 +3160,7 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
             break;
         case 74:
             p.filter_cutoff = v;
+            refresh_active_filter_cutoff(ch);
             break;
         case 72:
             p.release_time = v;
@@ -3216,7 +3412,10 @@ void Sgp2Engine::apply_xg_parameter(uint32_t address, const uint8_t* data,
                     p.vibrato_depth = clamp_int((value - 64) * 2, 0, 127);
                     break;
                 case 0x17: p.vibrato_delay = value; break;
-                case 0x18: p.filter_cutoff = value; break;
+                case 0x18:
+                    p.filter_cutoff = value;
+                    refresh_active_filter_cutoff(channel);
+                    break;
                 case 0x19: p.filter_resonance = value; break;
                 case 0x1A:
                     p.attack_time = value;
@@ -3273,7 +3472,7 @@ void Sgp2Engine::apply_xg_parameter(uint32_t address, const uint8_t* data,
         switch (lo) {
             case 0x00:
                 d.pitch_set = true;
-                d.pitch_coarse = 60 + (value - 64);
+                d.pitch_coarse = value;
                 break;
             case 0x01:
                 d.pitch_fine_set = true;
@@ -3437,7 +3636,12 @@ void Sgp2Engine::apply_gs_parameter(uint32_t address, const uint8_t* data,
                 gs_drum_setup_[static_cast<size_t>(map)][static_cast<size_t>(note)];
             const int value = static_cast<int>(data[0] & 0x7Fu);
             switch (param) {
-                case 1: d.pitch_set = true; d.pitch_coarse = value; break;
+                case 1:
+                    d.pitch_set = true;
+                    // GS 0x41 pitch is centered at 60; the internal drum
+                    // entry field is centered at 64 (sub_10015000).
+                    d.pitch_coarse = value + 4;
+                    break;
                 case 2: d.level_set = true; d.level = value; break;
                 case 3: d.alt_group_set = true; d.alt_group = value; break;
                 case 4: d.pan_set = true; d.pan = value; break;
@@ -3528,7 +3732,10 @@ void Sgp2Engine::apply_gs_parameter(uint32_t address, const uint8_t* data,
             case 0x31:
                 p.vibrato_depth = clamp_int((value - 64) * 2, 0, 127);
                 break;
-            case 0x32: p.filter_cutoff = value; break;
+            case 0x32:
+                p.filter_cutoff = value;
+                refresh_active_filter_cutoff(channel);
+                break;
             case 0x33: p.filter_resonance = value; break;
             case 0x34:
                 p.attack_time = value;
@@ -4475,10 +4682,13 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
             // Reference CC91 mono reverb send (bus 1 average of the stereo
             // bus gains): replace the dry bus offset 8 with the send
             // attenuation table value.
-            const int reverb_send = voice.gs_reverb_override >= 0
-                ? voice.gs_reverb_override : vp.reverb_send;
-            const int reverb_atten = sgp2::kSgp2SendAttenuation[
-                static_cast<size_t>(std::clamp(reverb_send, 0, 127))];
+            int reverb_atten = sgp2::kSgp2SendAttenuation[
+                static_cast<size_t>(std::clamp(vp.reverb_send, 0, 127))];
+            if (voice.drum_voice && voice.gs_reverb_override >= 0) {
+                reverb_atten += sgp2::kSgp2SendAttenuation[
+                    static_cast<size_t>(std::clamp(voice.gs_reverb_override, 0, 127))];
+                reverb_atten = std::min(reverb_atten, 255);
+            }
             const double reverb_l =
                 voice.setup_gain_l > 0.0
                     ? ll * (level_to_gain(
@@ -4494,10 +4704,13 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
             reverb_in[f] += 0.5 * (reverb_l + reverb_r);
             // Reference CC93 send: the part attenuation table replaces the
             // dry bus offset (element+532 = 8) with the send attenuation.
-            const int chorus_send = voice.gs_chorus_override >= 0
-                ? voice.gs_chorus_override : vp.chorus_send;
-            const int send_atten = sgp2::kSgp2SendAttenuation[
-                static_cast<size_t>(std::clamp(chorus_send, 0, 127))];
+            int send_atten = sgp2::kSgp2SendAttenuation[
+                static_cast<size_t>(std::clamp(vp.chorus_send, 0, 127))];
+            if (voice.drum_voice && voice.gs_chorus_override >= 0) {
+                send_atten += sgp2::kSgp2SendAttenuation[
+                    static_cast<size_t>(std::clamp(voice.gs_chorus_override, 0, 127))];
+                send_atten = std::min(send_atten, 255);
+            }
             if (voice.setup_gain_l > 0.0) {
                 const int send_level_l =
                     voice.dry_level_l - 8 + send_atten;

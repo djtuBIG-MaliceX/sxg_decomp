@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SXG Native — WASM Renderer</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: #0f1115;
+      color: #e6e9ef;
+      font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    main { max-width: 760px; margin: 0 auto; padding: 32px 20px 48px; }
+    h1 { margin: 0 0 8px; font-size: 1.55rem; font-weight: 650; letter-spacing: -0.01em; }
+    .sub { margin: 0 0 24px; color: #9aa3b2; }
+    .panel {
+      background: #171a21;
+      border: 1px solid #2a303b;
+      border-radius: 12px;
+      padding: 20px;
+      display: grid;
+      gap: 14px;
+    }
+    label.field { display: grid; gap: 6px; color: #c8cfdb; }
+    label.field span { font-size: 0.86rem; text-transform: uppercase; letter-spacing: 0.04em; color: #95a0b1; }
+    input[type="file"] {
+      width: 100%;
+      padding: 9px 10px;
+      background: #10131a;
+      color: #cfd6e2;
+      border: 1px solid #303746;
+      border-radius: 8px;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+    .row label.field { flex: 1 1 160px; }
+    input[type="number"] {
+      width: 100%;
+      padding: 8px 10px;
+      background: #10131a;
+      color: #e6e9ef;
+      border: 1px solid #303746;
+      border-radius: 8px;
+      font: inherit;
+    }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 4px; }
+    button, .download {
+      appearance: none;
+      border: 1px solid #3a4354;
+      border-radius: 8px;
+      padding: 9px 16px;
+      background: #232a36;
+      color: #e6e9ef;
+      font: 600 0.92rem system-ui, sans-serif;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    button.primary { background: #2563eb; border-color: #3b82f6; color: white; }
+    button:disabled { opacity: 0.48; cursor: default; }
+    .status { min-height: 1.5em; color: #b9c2d0; }
+    .status.error { color: #fca5a5; }
+    .status.ok { color: #86efac; }
+    .meta { color: #8f99aa; font-size: 0.88rem; }
+    .hint { color: #7f8a9c; font-size: 0.86rem; margin-top: 16px; }
+    code { color: #cbd5e1; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>SXG Native — WebAssembly Renderer</h1>
+  <p class="sub">Offline S-YXG50 (AWM2) and SGP2 (S-YXG2006LE) MIDI rendering in your browser. Instrument tables never leave your machine; this page does not include ROM files.</p>
+
+  <section class="panel">
+    <label class="field"><span>Metadata table (.tbl)</span><input id="meta" type="file" accept=".tbl,.bin"></label>
+    <label class="field"><span>Wave bank (.tbl)</span><input id="wave" type="file" accept=".tbl,.bin"></label>
+    <label class="field"><span>MIDI file (.mid / .midi)</span><input id="midi" type="file" accept=".mid,.midi,.smf"></label>
+    <div class="row">
+      <label class="field"><span>Duration (seconds)</span><input id="duration" type="number" min="0.5" max="300" step="0.5" value="30"></label>
+      <label class="field"><span>Polyphony</span><input id="poly" type="number" min="32" max="512" step="1" value="128"></label>
+    </div>
+    <div class="actions">
+      <button id="render" class="primary">Render</button>
+      <button id="stop" disabled>Stop</button>
+      <a id="download" class="download" hidden>Download WAV</a>
+    </div>
+    <div id="status" class="status" role="status">Choose your metadata, wave bank, and MIDI files.</div>
+    <div id="details" class="meta"></div>
+  </section>
+  <p class="hint">Serve this page over HTTP(S) with <code>sxg_native_wasm.js</code> and <code>sxg_native_wasm.wasm</code> beside it (or pass <code>?module=path/to/sxg_native_wasm.js</code>). Playback uses the Web Audio API; rendering starts after each block fills in JS.</p>
+</main>
+
+<script>
+(() => {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const statusEl = $("status");
+  const detailsEl = $("details");
+  const renderBtn = $("render");
+  const stopBtn = $("stop");
+  const downloadEl = $("download");
+
+  const params = new URLSearchParams(location.search);
+  const moduleUrl = new URL(params.get("module") || "sxg_native_wasm.js", location.href);
+  const moduleBase = new URL(".", moduleUrl);
+
+  let modulePromise = null;
+  let audioCtx = null;
+  let activeSource = null;
+  let activeWavUrl = null;
+
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const existing = Array.from(document.scripts).find((s) => s.src === src);
+      if (existing) {
+        if (window.createSxgModule) resolve();
+        else {
+          existing.addEventListener("load", () => resolve(), { once: true });
+          existing.addEventListener("error", () => reject(new Error("failed to load " + src)), { once: true });
+        }
+        return;
+      }
+      const script = document.createElement("script");
+      script.src = src;
+      script.async = true;
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error("failed to load " + src));
+      document.head.appendChild(script);
+    });
+  }
+
+  function getModule() {
+    if (!modulePromise) {
+      modulePromise = (async () => {
+        if (!window.createSxgModule) await loadScript(moduleUrl.href);
+        if (!window.createSxgModule) throw new Error("createSxgModule is not defined");
+        return window.createSxgModule({
+          locateFile: (path) => new URL(path, moduleBase).href,
+        });
+      })();
+      modulePromise.catch(() => { modulePromise = null; });
+    }
+    return modulePromise;
+  }
+
+  function lastError(Module, fallback) {
+    try {
+      const text = Module.ccall("sxg_wasm_last_error", "string", []);
+      return text || fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  async function readSelected(input, label) {
+    const file = input.files && input.files[0];
+    if (!file) throw new Error("Select a " + label + " file.");
+    return new Uint8Array(await file.arrayBuffer());
+  }
+
+  function mallocBytes(Module, bytes) {
+    const ptr = Module._malloc(bytes.length);
+    if (!ptr) throw new Error("Out of WASM memory.");
+    Module.HEAPU8.set(bytes, ptr);
+    return ptr;
+  }
+
+  function encodeWav(pcm, sampleRate) {
+    const dataBytes = pcm.byteLength;
+    const buffer = new ArrayBuffer(44 + dataBytes);
+    const view = new DataView(buffer);
+    const writeString = (offset, text) => {
+      for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+    };
+    writeString(0, "RIFF");
+    view.setUint32(4, 36 + dataBytes, true);
+    writeString(8, "WAVE");
+    writeString(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 2, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 4, true);
+    view.setUint16(32, 4, true);
+    view.setUint16(34, 16, true);
+    writeString(36, "data");
+    view.setUint32(40, dataBytes, true);
+    new Int16Array(buffer, 44, pcm.length).set(pcm);
+    return new Blob([buffer], { type: "audio/wav" });
+  }
+
+  function setStatus(text, kind = "") {
+    statusEl.textContent = text;
+    statusEl.className = "status" + (kind ? " " + kind : "");
+  }
+
+  function stopPlayback() {
+    if (activeSource) {
+      try { activeSource.stop(); } catch (_) {}
+      activeSource.disconnect();
+      activeSource = null;
+    }
+    stopBtn.disabled = true;
+  }
+
+  function playPcm(pcm, sampleRate) {
+    stopPlayback();
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) throw new Error("Web Audio is not supported by this browser.");
+    if (!audioCtx) audioCtx = new Ctx();
+    const frames = Math.floor(pcm.length / 2);
+    const buffer = audioCtx.createBuffer(2, frames, sampleRate);
+    const left = buffer.getChannelData(0);
+    const right = buffer.getChannelData(1);
+    for (let i = 0; i < frames; i++) {
+      left[i] = pcm[2 * i] / 32768;
+      right[i] = pcm[2 * i + 1] / 32768;
+    }
+    const source = audioCtx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audioCtx.destination);
+    source.onended = () => {
+      if (activeSource === source) stopPlayback();
+    };
+    activeSource = source;
+    audioCtx.resume().catch(() => {});
+    source.start();
+    stopBtn.disabled = false;
+  }
+
+  renderBtn.addEventListener("click", async () => {
+    renderBtn.disabled = true;
+    stopBtn.disabled = true;
+    setStatus("Loading WebAssembly module…");
+    detailsEl.textContent = "";
+    let handle = 0;
+    let metaPtr = 0;
+    let wavePtr = 0;
+    let midiPtr = 0;
+    let outPtr = 0;
+    let Module = null;
+    try {
+      const [metaBytes, waveBytes, midiBytes] = await Promise.all([
+        readSelected($("meta"), "metadata"),
+        readSelected($("wave"), "wave bank"),
+        readSelected($("midi"), "MIDI"),
+      ]);
+      const duration = Number($("duration").value);
+      const polyphony = Math.max(32, Math.min(512, Math.round(Number($("poly").value) || 128)));
+      if (!Number.isFinite(duration) || duration <= 0) throw new Error("Duration must be positive.");
+      const sampleRate = 44100;
+      const frames = Math.round(duration * sampleRate);
+      if (frames > 300 * sampleRate) throw new Error("Duration is too long.");
+
+      Module = await getModule();
+      metaPtr = mallocBytes(Module, metaBytes);
+      wavePtr = mallocBytes(Module, waveBytes);
+      midiPtr = mallocBytes(Module, midiBytes);
+      setStatus("Initializing synth engine…");
+      await new Promise((r) => setTimeout(r, 0));
+      handle = Module._sxg_wasm_create(metaPtr, metaBytes.length, wavePtr, waveBytes.length, sampleRate, polyphony);
+      if (!handle) throw new Error(lastError(Module, "Could not load the selected instrument tables."));
+      Module._free(metaPtr); metaPtr = 0;
+      Module._free(wavePtr); wavePtr = 0;
+
+      outPtr = Module._malloc(frames * 4);
+      if (!outPtr) throw new Error("Out of WASM memory for the render buffer.");
+      setStatus("Rendering " + duration + " seconds…");
+      await new Promise((r) => setTimeout(r, 0));
+      const rendered = Module._sxg_wasm_render(handle, midiPtr, midiBytes.length, frames, outPtr, frames);
+      if (rendered < 0) throw new Error(lastError(Module, "Rendering failed."));
+      Module._free(midiPtr); midiPtr = 0;
+
+      const pcm = new Int16Array(Module.HEAPU8.buffer, outPtr, rendered * 2).slice();
+      Module._free(outPtr); outPtr = 0;
+      const isSgp2 = Module._sxg_wasm_is_sgp2(handle) !== 0;
+      Module._sxg_wasm_dispose(handle); handle = 0;
+
+      let peak = 0;
+      let nonzero = 0;
+      for (let i = 0; i < pcm.length; i++) {
+        const v = Math.abs(pcm[i]);
+        if (v) nonzero++;
+        if (v > peak) peak = v;
+      }
+      const wavBlob = encodeWav(pcm, sampleRate);
+      if (activeWavUrl) URL.revokeObjectURL(activeWavUrl);
+      activeWavUrl = URL.createObjectURL(wavBlob);
+      downloadEl.href = activeWavUrl;
+      downloadEl.download = "sxg-render.wav";
+      downloadEl.hidden = false;
+      detailsEl.textContent =
+        "Engine: " + (isSgp2 ? "SGP2 / S-YXG2006LE" : "S-YXG50 AWM2") +
+        " · Output: " + rendered + " frames (" + (rendered / sampleRate).toFixed(2) + " s) @ " +
+        sampleRate + " Hz stereo 16-bit · Peak: " + peak + " / 32767 · Non-zero samples: " + nonzero;
+      setStatus("Render complete — press Play to audition or download the WAV.", "ok");
+
+      try {
+        playPcm(pcm, sampleRate);
+      } catch (err) {
+        setStatus("Render complete (Web Audio unavailable: " + err.message + "). Download the WAV.", "ok");
+      }
+    } catch (err) {
+      setStatus(err && err.message ? err.message : String(err), "error");
+    } finally {
+      if (Module) {
+        if (metaPtr) Module._free(metaPtr);
+        if (wavePtr) Module._free(wavePtr);
+        if (midiPtr) Module._free(midiPtr);
+        if (outPtr) Module._free(outPtr);
+        if (handle) Module._sxg_wasm_dispose(handle);
+      }
+      renderBtn.disabled = false;
+    }
+  });
+
+  stopBtn.addEventListener("click", () => {
+    stopPlayback();
+    setStatus("Playback stopped.");
+  });
+})();
+</script>
+</body>
+</html>

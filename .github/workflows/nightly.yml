@@ -688,6 +688,65 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  emscripten:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Emscripten SDK
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install latest
+          "$RUNNER_TEMP/emsdk/emsdk" activate latest
+
+      - name: Configure WebAssembly Release build
+        run: |
+          set -e
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          emcmake cmake -S . -B build-emscripten -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DSXG_BUILD_TESTS=OFF -DSXG_BUILD_CLAP=OFF
+
+      - name: Build WebAssembly module and Node CLI
+        run: |
+          set -e
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          cmake --build build-emscripten --parallel
+
+      - name: Smoke-test WebAssembly outputs
+        run: |
+          set -e
+          test -f build-emscripten/native/sxg_native_wasm.js
+          test -f build-emscripten/native/sxg_native_wasm.wasm
+          test -f build-emscripten/native/sxg_native_play.js
+          test -f build-emscripten/native/sxg_native_play.wasm
+          test -f build-emscripten/native/sxg_native_tool.js
+          node web/smoke_test.js build-emscripten/native/sxg_native_wasm.js
+          node build-emscripten/native/sxg_native_play.js --help | grep -q 'usage: sxg_native_play'
+          node build-emscripten/native/sxg_native_tool.js --help >/dev/null 2>&1 || test $? -eq 2
+
+      - name: Package WebAssembly archive
+        run: |
+          set -e
+          stage=stage/sxg_decomp-web-wasm
+          mkdir -p "$stage" dist
+          cp web/index.html web/smoke_test.js "$stage/"
+          cp build-emscripten/native/sxg_native_wasm.js build-emscripten/native/sxg_native_wasm.wasm "$stage/"
+          cp build-emscripten/native/sxg_native_play.js build-emscripten/native/sxg_native_play.wasm "$stage/"
+          cp build-emscripten/native/sxg_native_tool.js build-emscripten/native/sxg_native_tool.wasm "$stage/"
+          cp LICENSE.md "$stage/"
+          tar -C stage -czf dist/sxg_decomp-web-wasm.tar.gz sxg_decomp-web-wasm
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sxg_decomp-web-wasm
+          path: dist/sxg_decomp-web-wasm.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     needs:
@@ -700,6 +759,7 @@ jobs:
       - linux-arm64
       - macos-x64
       - macos-arm64
+      - emscripten
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -736,6 +796,7 @@ jobs:
           - \`sxg_decomp-linux-arm64.tar.gz\` — 64-bit ARM64 (AArch64) Linux native CLI tools and CLAP plugin
           - \`sxg_decomp-macos-x64.tar.gz\` — 64-bit Intel macOS native CLI tools and CLAP plugin (CoreAudio/CoreMIDI)
           - \`sxg_decomp-macos-arm64.tar.gz\` — 64-bit Apple Silicon macOS native CLI tools and CLAP plugin (CoreAudio/CoreMIDI)
+          - \`sxg_decomp-web-wasm.tar.gz\` — WebAssembly browser renderer (`web/index.html`, memory-only AWM2 + SGP2 ABI) and Node CLI modules
           - \`SHA256SUMS\` — SHA-256 checksums
 
           Archives contain the sample \`config.ini\` and \`LICENSE.md\`. They do **not** include the copyrighted original binaries (such as \`sxgxgwdm.sys\`, \`S-YXG50.dll\`, \`sxgapi32.dll\`) or wavetable ROMs (\`sxgbin*.tbl\`, \`sxgwave*.tbl\`, \`sxgmasys.tbl\`). Supply those files locally alongside the executables or point \`SYXG50_DATA_DIR\` at them.

@@ -848,9 +848,11 @@ TEST_CASE("SGP2 GS rhythm parts, master volume, and drum setup overrides") {
     drum_engine.configure(fallback_meta, wave, 44100, 32);
     drum_engine.sysex({0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x00,
                        0x7F, 0x00, 0x41, 0xF7});
+    // Reference order: a drum patch commit resets the active drum-setup
+    // table (sub_10026AA0/sub_1001B350), so send GS drum setup after it.
+    drum_engine.program_change(9, 0);
     drum_engine.sysex({0xF0, 0x41, 0x10, 0x42, 0x12, 0x41, 0x03,
                        0x3C, 0x01, 0x00, 0xF7});
-    drum_engine.program_change(9, 0);
     REQUIRE(drum_engine.note_on(9, 60, 100));
     REQUIRE(drum_engine.note_on(9, 60, 100));
     REQUIRE(drum_engine.active_voice_count(9, 60) == 1);
@@ -1163,23 +1165,24 @@ TEST_CASE("SGP2 mono mode reuses voice slots and restores the previous key") {
     REQUIRE(glide.note_on(0, 60, 100));
     REQUIRE(glide.active_voice_count() == 2);
 
-    // Mono note changes reuse the part's saved voice slot(s). With a
-    // two-voice pool, channel 1's second note steals channel 0's mono slot;
-    // the next mono note must steal that exact slot back from channel 1's
-    // second note, not the globally oldest voice (channel 1's first note).
+    // Mono note changes prefer the part's saved voice slot only when it is
+    // still free. With a two-voice pool, channel 1's second note takes
+    // channel 0's saved slot; the next mono note must allocate through the
+    // shared pool instead of forcibly reclaiming that now-active slot from
+    // the other channel (which would cancel notes in full-song renders).
     sxg::Sgp2Engine reuse;
     reuse.configure(meta, wave, 44100, 2);
     reuse.control_change(0, 126, 1);  // mono on channel 0
     REQUIRE(reuse.note_on(0, 48, 100));  // slot 0
     REQUIRE(reuse.note_on(1, 50, 100));  // slot 1
-    REQUIRE(reuse.note_on(1, 55, 100));  // steals slot 0
+    REQUIRE(reuse.note_on(1, 55, 100));  // pool full: steals slot 0
     REQUIRE(reuse.active_voice_count(0, 48) == 0);
     REQUIRE(reuse.active_voice_count(1, 50) == 1);
     REQUIRE(reuse.active_voice_count(1, 55) == 1);
-    REQUIRE(reuse.note_on(0, 60, 100));  // reuses slot 0
+    REQUIRE(reuse.note_on(0, 60, 100));  // allocates/steals normally
     CHECK(reuse.active_voice_count(0, 60) == 1);
-    CHECK(reuse.active_voice_count(1, 55) == 0);
-    CHECK(reuse.active_voice_count(1, 50) == 1);
+    CHECK(reuse.active_voice_count(1, 55) == 1);
+    CHECK(reuse.active_voice_count(1, 50) == 0);
 
     // fix_broken_legato_porta gates mono legato retune-in-place (fixed)
     // versus the original/VST respawn of the target key's zone layers in the
@@ -1415,9 +1418,21 @@ TEST_CASE("SGP2 looping drums release on Note Off and one-shots free slots") {
         wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
     }
 
+    auto activate_drum_note = [&](size_t kit, int note) {
+        const size_t slot = sec8 +
+            (kit * 79u + static_cast<size_t>(note - 13)) * 24u;
+        bytes[slot + 0] = 64;
+        bytes[slot + 1] = 64;
+        bytes[slot + 2] = 127;
+        bytes[slot + 4] = 64;
+        bytes[slot + 5] = 127;
+        bytes[slot + 6] = 127;
+        bytes[slot + 10] = 1;
+    };
     // A stored-loop drum with the Note Off receive flag set releases on
     // Note Off and retires the voice instead of looping forever.
     bytes[sample_off + 6] = 0x00;
+    activate_drum_note(0, 60);
     bytes[sec8 + (0u * 79u + (60u - 13u)) * 24u + 9u] = 1;
     {
         const auto probe = sxg::sgp2::Metadata::parse(bytes);
@@ -1564,7 +1579,19 @@ TEST_CASE("SGP2 drum alt groups choke hi-hat open/closed/pedal voices") {
     bytes.resize(sec8 + 18u * 79u * 24u, 0);
     bytes[voice1 + 6] = 1;  // voice header kit row
     bytes[sample_off + 6] = 0x00;  // stored loop so voices stay active
+    auto activate_drum_note = [&](int note) {
+        const size_t slot = sec8 +
+            (1u * 79u + static_cast<size_t>(note - 13)) * 24u;
+        bytes[slot + 0] = 64;
+        bytes[slot + 1] = 64;
+        bytes[slot + 2] = 127;
+        bytes[slot + 4] = 64;
+        bytes[slot + 5] = 127;
+        bytes[slot + 6] = 127;
+        bytes[slot + 10] = 1;
+    };
     auto set_alt_group = [&](int note, uint8_t group) {
+        activate_drum_note(note);
         const size_t slot = sec8 +
             (1u * 79u + static_cast<size_t>(note - 13)) * 24u;
         bytes[slot + 3] = group;
@@ -2003,4 +2030,174 @@ TEST_CASE("SGP2 XG Effect1 reverb and chorus algorithms render distinctly") {
     REQUIRE(energy_diff(cho1.second, cho1_edit.second) > 1.0);
     REQUIRE(cho1_pan0.first > 0.0);
     REQUIRE(energy_diff(cho1.second, cho1_pan0.second) > 1.0);
+}
+
+TEST_CASE("SGP2 velocity sense uses SGP2 fixed-point depth and offset") {
+    auto base_bytes = make_metadata();
+    auto le32_at = [&](size_t off) {
+        return static_cast<uint32_t>(base_bytes[off]) |
+               (static_cast<uint32_t>(base_bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(base_bytes[off + 2]) << 16) |
+               (static_cast<uint32_t>(base_bytes[off + 3]) << 24);
+    };
+    const uint32_t table2 = le32_at(0x18 + 2 * 4);
+    const uint32_t voice0_off = le32_at(table2);
+    const uint32_t zone = voice0_off + 16 + 12;
+    const uint32_t sample_off = le32_at(0x18 + 6 * 4);
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 36; ++f) {
+        const double phase = 2.0 * 3.14159265358979323846 *
+                             static_cast<double>((f - 2) % 32) / 32.0;
+        const int16_t value =
+            static_cast<int16_t>(12000.0 * std::sin(phase));
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    auto render_note = [&](int depth, int offset, int velocity,
+                           bool apply_sense, int zone_vel_high) {
+        auto bytes = base_bytes;
+        bytes[zone + 2] = static_cast<uint8_t>(zone_vel_high);
+        bytes[sample_off + 6] = 0x00;  // loop so the probe sustains
+        const auto meta = sxg::sgp2::Metadata::parse(bytes);
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave, 44100, 32);
+        engine.control_change(0, 91, 0);
+        engine.control_change(0, 93, 0);
+        if (apply_sense) {
+            engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x08, 0, 0x0C,
+                          static_cast<uint8_t>(depth), 0xF7});
+            engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x08, 0, 0x0D,
+                          static_cast<uint8_t>(offset), 0xF7});
+        }
+        const bool started = engine.note_on(0, 60, velocity);
+        std::vector<int16_t> pcm(1024 * 2, 0);
+        if (started) {
+            engine.render_block(1024, pcm.data());
+        }
+        return std::make_pair(started, pcm);
+    };
+
+    // depth=64, offset=25, velocity=85 -> (85*64)>>6 + 2*25 - 127 = 8.
+    const auto sensed8 = render_note(64, 25, 85, true, 8);
+    const auto direct8 = render_note(64, 25, 8, false, 8);
+    REQUIRE(sensed8.first);
+    REQUIRE(direct8.first);
+    REQUIRE(std::any_of(sensed8.second.begin(), sensed8.second.end(),
+                        [](int16_t v) { return v != 0; }));
+    REQUIRE(sensed8.second == direct8.second);
+
+    // depth=127, offset=25, velocity=85 -> 168 + 50 - 127 = 91.
+    const auto sensed91 = render_note(127, 25, 85, true, 91);
+    const auto direct91 = render_note(127, 25, 91, false, 91);
+    REQUIRE(sensed91.first);
+    REQUIRE(direct91.first);
+    REQUIRE(sensed91.second == direct91.second);
+
+    // depth=0, offset=64 clamps result 1 to the reference minimum 2.
+    const auto sensed2 = render_note(0, 64, 85, true, 2);
+    const auto direct2 = render_note(0, 64, 2, false, 2);
+    REQUIRE(sensed2.first);
+    REQUIRE(direct2.first);
+    REQUIRE(sensed2.second == direct2.second);
+}
+
+TEST_CASE("SGP2 key and velocity amplitude rate scaling match reference offsets") {
+    auto base_bytes = make_metadata();
+    auto le32_at = [&](size_t off) {
+        return static_cast<uint32_t>(base_bytes[off]) |
+               (static_cast<uint32_t>(base_bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(base_bytes[off + 2]) << 16) |
+               (static_cast<uint32_t>(base_bytes[off + 3]) << 24);
+    };
+    const size_t sample_off = le32_at(0x18 + 6 * 4);
+    const size_t sec5 = le32_at(0x18 + 5 * 4);
+    base_bytes[sample_off + 6] = 0x00;  // loop so the probe sustains
+    const auto probe = sxg::sgp2::Metadata::parse(base_bytes);
+    const size_t sub_off = probe.param_sub_block(0);
+    REQUIRE(sub_off != 0);
+    REQUIRE(sub_off + 33 <= base_bytes.size());
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 36; ++f) {
+        const double phase = 2.0 * 3.14159265358979323846 *
+                             static_cast<double>((f - 2) % 32) / 32.0;
+        const int16_t value =
+            static_cast<int16_t>(12000.0 * std::sin(phase));
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    auto configure_engine = [&](const std::vector<uint8_t>& bytes) {
+        const auto meta = sxg::sgp2::Metadata::parse(bytes);
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave, 44100, 32);
+        engine.control_change(0, 91, 0);
+        engine.control_change(0, 93, 0);
+        return engine;
+    };
+    auto render_pcm = [&](sxg::Sgp2Engine& engine, int note, int velocity) {
+        REQUIRE(engine.note_on(0, note, velocity));
+        std::vector<int16_t> pcm(4096 * 2, 0);
+        engine.render_block(4096, pcm.data());
+        return pcm;
+    };
+    auto base_sub = [&](std::vector<uint8_t>& bytes) {
+        bytes[sub_off + 1] = 128;  // fast attack
+        bytes[sub_off + 2] = 32;   // decay1 rate
+        bytes[sub_off + 3] = 0;
+        bytes[sub_off + 7] = 255;
+        bytes[sub_off + 8] = 0;
+        bytes[sub_off + 9] = 255;  // decay to near-silence
+        bytes[sub_off + 10] = 255;
+        // Disable level curves and unused velocity rate curves.
+        bytes[sub_off + 12] = 0xFF;
+        bytes[sub_off + 13] = 0xFF;
+        bytes[sub_off + 16] = 0xFF;
+        bytes[sub_off + 17] = 0xFF;
+        bytes[sub_off + 18] = 0xFF;
+        bytes[sub_off + 19] = 0xFF;
+        bytes[sub_off + 22] = 0xFF;
+        bytes[sub_off + 23] = 0xFF;
+    };
+
+    // Key rate curve at key 24: curve byte 226 -> signed -30, scale nibble 4
+    // (x5), offset = (-30*5)/16 = -9. An explicit decay1 index 23 must render
+    // identically when the curve is disabled.
+    auto key_curve = base_bytes;
+    base_sub(key_curve);
+    key_curve[sub_off + 14] = 0;
+    key_curve[sub_off + 15] = 0;  // curve 0
+    key_curve[sub_off + 30] = 0x04;
+    key_curve[sec5 + 24] = 226;
+    auto key_disabled = key_curve;
+    key_disabled[sub_off + 14] = 0xFF;
+    key_disabled[sub_off + 15] = 0xFF;
+    key_disabled[sub_off + 2] = 23;
+    auto key_a = configure_engine(key_curve);
+    auto key_b = configure_engine(key_disabled);
+    const auto key_pcm_a = render_pcm(key_a, 24, 100);
+    const auto key_pcm_b = render_pcm(key_b, 24, 100);
+    REQUIRE(std::any_of(key_pcm_a.begin(), key_pcm_a.end(),
+                        [](int16_t v) { return v != 0; }));
+    REQUIRE(key_pcm_a == key_pcm_b);
+
+    // Velocity rate curve on decay1: at velocity 85 (position 84) curve byte
+    // 226 -> -9 with high nibble 4 (x5); raw index 23 must match.
+    auto vel_curve = base_bytes;
+    base_sub(vel_curve);
+    vel_curve[sub_off + 14] = 0xFF;
+    vel_curve[sub_off + 15] = 0xFF;
+    vel_curve[sub_off + 20] = 0;
+    vel_curve[sub_off + 21] = 0;  // curve 0
+    vel_curve[sub_off + 32] = 0x40;  // high nibble 4
+    vel_curve[sec5 + 84] = 226;
+    auto vel_disabled = vel_curve;
+    vel_disabled[sub_off + 20] = 0xFF;
+    vel_disabled[sub_off + 21] = 0xFF;
+    vel_disabled[sub_off + 2] = 23;
+    auto vel_a = configure_engine(vel_curve);
+    auto vel_b = configure_engine(vel_disabled);
+    const auto vel_pcm_a = render_pcm(vel_a, 60, 85);
+    const auto vel_pcm_b = render_pcm(vel_b, 60, 85);
+    REQUIRE(std::any_of(vel_pcm_a.begin(), vel_pcm_a.end(),
+                        [](int16_t v) { return v != 0; }));
+    REQUIRE(vel_pcm_a == vel_pcm_b);
 }

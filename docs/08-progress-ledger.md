@@ -12,6 +12,113 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-28 Native parity sweep: pan law, drum pan, filter smoothing, SGP2 layers, WASM
+
+- **NativeEngine pan law fix** (`part_pan_levels`, `native/sxg_engine.cpp`):
+  WDM/VST (`0x35D37`/`0x35503`) add the nibble term indexed by part pan to the
+  element table indexed by element pan only; the old port combined
+  `part_pan + element_pan - 64` into one table index, over-attenuating quiet
+  sides by ~3 nibbles. F-Zero channel-1/2 L/R ratios now match
+  (ch1 native/VST side/mid `.341/.345`), full-mix native/orig side/mid
+  `0.2326/0.2327` (was `.261/.233`), nat/VST RMS `0.9643`, env `0.9784`,
+  spec `0.9968`.
+- **NativeEngine drum descriptor pan gating**: legacy drum descriptor
+  `kDrumPanOffset[desc[4]]` was suppressed whenever any NRPN drum override bit
+  was set (e.g. pitch coarse). It is now suppressed only when the pan override
+  bit (`mask & (1<<7)`) is set, in both `spawn_voice` and
+  `refresh_voice_pan`; F-Zero ch8 note-46 NRPN pitch probe returns from
+  native L/R 1.00 to 0.50 matching both references.
+- **NativeEngine filter cutoff smoothing**: ported the driver's per-voice
+  `sub_35AB7`/`sub_35D9D`/`sub_35A75` smoothing state
+  (`filter_smooth_part_cutoff_`/`total_cutoff_`/`counter_`/`rate_`) and
+  `byte_4F018` delta curve; CC71/CC74, filter EG and drum updates now queue
+  `command 12` param `0x440` rate (`dword_47CC0[rate] * rate_scale`) instead of
+  leaving field 260 at its spawn maximum (172,687,360). This fixes the
+  resonant low-frequency ring when a cutoff jump lands on active voices:
+  F-Zero ch6 native/VST RMS `2.43 -> 0.74`, env `0.773 -> 0.982`,
+  spec `0.9169 -> 0.9939` (fx0: RMS `.815`, env `.969`, spec `.9989`);
+  static probe RMS/centroid behavior is unchanged.
+- **SGP2 drum/GM NRPN parity** (uncommitted work completed this pass):
+  `refresh_voice_amp_rates` adds signed drum attack/decay rate offsets
+  (sub_1000B620/B6F0/B7A0); drum pitch uses centered-64 coarse/fine
+  (`sub_10015000`); drum level override uses
+  `kSgp2PartGainAttenuation[min(2*level,255)]` with factory default 127;
+  resonance override is additive `(124*(res-64))/128`; drum pan override adds
+  centered offset and pan-0 takes the fixed pan-position-17 class; GS 0x41
+  pitch is centered at 60 while XG/nRPN is centered at 64; NRPN `01 08/09/0A,
+  20/21, 63/64/66` and drum NRPN `14..1F/24/30/31/34/35` are mapped;
+  `commit_part_patch` resets drum setup overrides on drum patch commits and
+  returns melodic parts to normal mode; CC6/96/97 apply both RPN and NRPN,
+  CC38 RPN only.
+- **SGP2 group fine pitch fix**: `sub_10014D20` adds
+  `(25 * signed7(group.byte5)) / 32` cents for each zone group; the engine had
+  omitted it, collapsing stereo/layered pairs whose groups carry opposite
+  signed fine-pitch offsets. With the fix program 89 dry probe native/VST RMS
+  `557/575`, L/R corr `.324/.334`, side/mid `.715/.707` (previously mono L/R
+  corr 1.0); FERRYMAN full-song
+  native/VST RMS `1.004` (was `1.42`/`+2.9 dB`), env `.992`, spec `.9987`,
+  stereo width matches; CHORALO improved to RMS `.893`, env `.936`,
+  spec `.995`. Full 33-song SGP2 sweep medians: RMS ratio `.9694`, env
+  `.9914`, spectral cosine `.9980`, side/mid difference `+0.04 dB`.
+- **Emscripten / WebAssembly frontend**: added `native/sxg_wasm.cpp` (memory
+  only ABI: create/render/dispose/last_error/is_sgp2/midi_duration; supports
+  both AWM2 and SGP2 engines), `web/index.html` (file pickers, offline render,
+  Web Audio playback, WAV download), `web/smoke_test.js`, and the
+  `emscripten` nightly job/artifact `sxg_decomp-web-wasm.tar.gz` plus release
+  notes entry. Root CMake excludes `original/` under `EMSCRIPTEN`; native
+  CMake adds the `sxg_native_wasm` target and NODERAWFS CLI builds; wasm32
+  fixes in `native/sxg_low_arena.hpp` (`UINTPTR_MAX <= 0xFFFFFFFFu`) and
+  `native/sxg_pvl_engine.cpp` (direct wasm32 `invoke_pvl` with typed args).
+  Emscripten 6.0 binaryen `fpcast-emu` needs `-O1` link optimization; verified
+  local emcc build and Node smoke (`wasm smoke OK`, AWM2/SGP2 renders
+  non-zero, CLI `--help`).
+- **Velocity Sense formula fix (both engines)**: replaced the old
+  `velocity*depth/64 + offset - 64` mapping with the reference formulas.
+  NativeEngine now mirrors WDM `sub_3CA24`:
+  `velocity*depth/64 + 2*offset - 128`, clamped to 1..127 (a clamped result
+  remains a valid Note On); Sgp2Engine mirrors SGP2 `sub_1001CD20`:
+  `(velocity*depth)>>6 + 2*offset - 127`, clamped to 2..128. EPIC_6& isolated
+  SGP2 ch1 `rms 1.590 -> 0.984, env 0.732 -> 0.992, spec 0.995 -> 1.000`;
+  full SGP2 EPIC_6& `rms 0.842 -> 0.963, env 0.976 -> 0.995, spec 0.974 ->
+  1.000`; AWM2 NativeEngine full EPIC_6& `rms 1.065 -> 0.934, env 0.922 ->
+  0.981, spec 0.989 -> 0.991`.
+- **SGP2 amplitude rate key/velocity scaling and controller rounding**:
+  ported `sub_1000BC30/BCA0/BD10/BD80` key/velocity curve offsets (sub-block
+  words +14/+18/+20/+22, scale nibbles sub[30]&0xf, sub[31]&0xf,
+  sub[32]>>4, sub[32]&0xf) into attack/decay1/decay2 base indices before
+  CC73/CC75 limits, and corrected CC73 decay limit `((127-cc)>>1)+4` and
+  CC75 arithmetic-shift rounding. Program 33 probe decay ratios became
+  `0.97` across notes 24..80 (previously `0.52..1.76` trend); SGP2 EPIC_6&
+  ch1/ch3/ch6/full now `rms .984/.965/.970/.963`, env `.992/.997/.999/.995`,
+  spec `1.000`. Added `SGP2 velocity sense uses SGP2 fixed-point depth and
+  offset` and `SGP2 key and velocity amplitude rate scaling match reference
+  offsets` tests.
+- **SGP2 pitch quantization**: reference `sub_100349b0` converts element+268
+  via `fixed=(cents*4096)/75`, 1024-entry table index `fixed>>6`, effective
+  cents `index*75/64`; implemented the same quantization in
+  `quantize_sgp2_pitch_ratio`. Probe pitch errors dropped from up to 1.27
+  cents to 0.03..0.28 cents (FFT peak comparisons); program 19 dry layered
+  waveform correlation `.998/.995/.976/.940/.931` over 0.05..1.7s (was
+  dropping to ~0), dry19 envelope `.828 -> .892`; CHORALO full `rms .886 ->
+  .894`, env `.936 -> .939`, spec `.994 -> .996`.
+- **SGP2 mono no-carry update**: removed `MonoEgState`/saved EG/velocity carry;
+  without portamento mono note changes stop previous layer voices and start
+  fresh zone/EG/velocity state (portamento retune only while active).
+  `fix_broken_legato_porta` docs updated accordingly.
+- **Regression sweeps (after all engine changes)**: SGP2 33-song medians:
+  RMS ratio `.97835` (abs dB `.190`), env `.99798`, spec cosine `.99950`,
+  frame mean `.98880`, best-lag peak corr `.99264`; remaining outliers
+  CHORALO (rms `.894`, env `.939`, reverb width), CYBRGATE (`spec .986`),
+  CAROUSEL (`spec .993`, lag 385), DARKNESS (env `.970`, gt4k -3.4 dB).
+  AWM2 34-song medians: native/VST rms `.9637`, env `.9867`, spec `.9967`,
+  SM diff `.09 dB`; native/original rms `1.0138`, env `.9947`, spec `.9993`,
+  SM diff `.19 dB`; F-Zero rms `.9643`, env `.9784`, spec `.9969`.
+  x64 and Win32 `ctest` 5/5 pass; Emscripten rebuild succeeds and Node smoke
+  prints `wasm smoke OK: sxg_native_wasm.js exports=6`; Chromium upload/render
+  of `web/index.html` succeeds for both AWM2 (F-Zero 3 s: 132300 frames, peak
+  32768, 84024 non-zero samples) and SGP2 (3 s: 132300 frames, peak 32767,
+  84369 non-zero samples).
+
 ## 2026-12-28 Native Apple Silicon (macOS ARM64) high-address PVL/SG arena (DONE — native engine)
 
 XNU on arm64 enforces the 4 GiB `__PAGEZERO`, so the low-address arenas used
