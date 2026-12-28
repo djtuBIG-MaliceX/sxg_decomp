@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SXG Native — WebAssembly Renderer</title>
+  <title>SXG-Native WebAssembly Renderer</title>
   <style>
     body {
       font-family: Georgia, "Times New Roman", serif;
@@ -29,20 +29,19 @@
   </style>
 </head>
 <body>
-<h1>SXG Native — WebAssembly Renderer</h1>
-<p>S-YXG50 (AWM2) and SGP2 (S-YXG2006LE) synthesis with the optional PVL (PolyVL) and SG (Speech Generation) engines, rendered in the browser.</p>
+<h1>SXG-Native WebAssembly Renderer</h1>
+<p>S-YXG50 (AWM2) and SGP2 (S-YXG2006LE) synthesis with the optional PVL (PolyVL) and SG (Speech Generation) engines, all running on your CPU via the web browser.</p>
 
 <fieldset>
   <legend>Instrument files</legend>
   <label for="meta">Metadata table (.tbl)</label>
-  <input id="meta" type="file" accept=".tbl,.bin">
-  <label for="wave">Wave bank (.tbl)</label>
-  <input id="wave" type="file" accept=".tbl,.bin">
+  <input id="meta" type="file" accept=".tbl,.TBL,.bin,.BIN">
+  <label for="wave">Wave bank (.tbl|.dec|.upcm)</label>
+  <input id="wave" type="file" accept=".tbl,.TBL,.bin,.BIN,.dec,.DEC,.upcm,.UPCM">
   <p>
     <label class="inline"><input id="pvl" type="checkbox" checked> Enable PVL (PolyVL)</label>
     <label class="inline"><input id="sg" type="checkbox" checked> Enable SG (Speech Generation)</label>
   </p>
-  <p>PVL and SG route VL-bank and SG-model MIDI parts through the reconstructed plugin engines.</p>
 </fieldset>
 
 <fieldset>
