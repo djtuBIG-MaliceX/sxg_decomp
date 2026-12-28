@@ -8,6 +8,7 @@
 // Offline SMF rendering and incremental live MIDI/WebMIDI sessions share the
 // same engine/session plumbing.
 
+#include "sxg_config.hpp"
 #include "sxg_embedded_tables.hpp"
 #include "sxg_engine.hpp"
 #include "sxg_plugin_bus.hpp"
@@ -32,12 +33,33 @@ namespace {
 
 struct Session;
 
+// Bit mask accepted by sxg_wasm_create_with_config().
+enum WasmConfigFlags : int {
+    kWasmConfigPvl = 1 << 0,
+    kWasmConfigSg = 1 << 1,
+    kWasmConfigExtendedPitchBend = 1 << 2,
+    kWasmConfigLagFreeControllers = 1 << 3,
+    kWasmConfigChannel10MelodicBankSelect = 1 << 4,
+};
+
+constexpr int kWasmDefaultConfigFlags =
+    kWasmConfigPvl | kWasmConfigSg |
+    (sxg::kAllowExtendedPitchBend ? kWasmConfigExtendedPitchBend : 0) |
+    (sxg::kLagFreeControllers ? kWasmConfigLagFreeControllers : 0) |
+    (sxg::kChannel10MelodicBankSelect
+         ? kWasmConfigChannel10MelodicBankSelect
+         : 0);
+
 struct WasmHandle {
     int rate = 44100;
     int polyphony = 512;
     bool is_sgp2 = false;
     bool pvl_enabled = true;
     bool sg_enabled = true;
+    bool allow_extended_pitch_bend = sxg::kAllowExtendedPitchBend;
+    bool lag_free_controllers = sxg::kLagFreeControllers;
+    bool channel10_melodic_bank_select =
+        sxg::kChannel10MelodicBankSelect;
     int plugin_status = 0;
     std::unique_ptr<sxg::Metadata> native_meta;
     std::unique_ptr<sxg::bank::WaveBank> native_bank;
@@ -205,6 +227,10 @@ struct Session {
         router.is_sgp2 = h.is_sgp2;
         if (h.is_sgp2) {
             h.sgp2->reset();
+            h.sgp2->set_allow_extended_pitch_bend(
+                h.allow_extended_pitch_bend);
+            h.sgp2->set_xg_channel10_melodic_bank_select(
+                h.channel10_melodic_bank_select);
             sgp2 = h.sgp2.get();
             router.sgp2 = sgp2;
         } else {
@@ -213,6 +239,11 @@ struct Session {
                               h.native_meta.get());
             native->set_sample_rate(h.rate);
             native->set_polyphony(h.polyphony);
+            native->set_allow_extended_pitch_bend(
+                h.allow_extended_pitch_bend);
+            native->set_lag_free_controllers(h.lag_free_controllers);
+            native->set_xg_channel10_melodic_bank_select(
+                h.channel10_melodic_bank_select);
             router.native = native.get();
         }
         if (h.pvl_enabled || h.sg_enabled) {
@@ -250,8 +281,7 @@ bool valid_rate(int rate) {
 
 void* wasm_create_impl(const uint8_t* meta, int meta_len,
                        const uint8_t* wave, int wave_len,
-                       int rate, int polyphony, bool pvl_enabled,
-                       bool sg_enabled) {
+                       int rate, int polyphony, int config_flags) {
     g_last_error.clear();
     if (meta == nullptr || wave == nullptr || meta_len <= 0 ||
         wave_len <= 0 || !valid_rate(rate) || polyphony <= 0) {
@@ -262,8 +292,14 @@ void* wasm_create_impl(const uint8_t* meta, int meta_len,
         auto h = std::make_unique<WasmHandle>();
         h->rate = rate;
         h->polyphony = std::clamp(polyphony, 1, 512);
-        h->pvl_enabled = pvl_enabled;
-        h->sg_enabled = sg_enabled;
+        h->pvl_enabled = (config_flags & kWasmConfigPvl) != 0;
+        h->sg_enabled = (config_flags & kWasmConfigSg) != 0;
+        h->allow_extended_pitch_bend =
+            (config_flags & kWasmConfigExtendedPitchBend) != 0;
+        h->lag_free_controllers =
+            (config_flags & kWasmConfigLagFreeControllers) != 0;
+        h->channel10_melodic_bank_select =
+            (config_flags & kWasmConfigChannel10MelodicBankSelect) != 0;
         std::vector<uint8_t> meta_bytes(meta, meta + meta_len);
         std::vector<uint8_t> wave_bytes(wave, wave + wave_len);
         if (sxg::sgp2::is_metadata(meta_bytes)) {
@@ -318,20 +354,34 @@ int sxg_wasm_plugin_status(void* handle) {
                              : 0;
 }
 
+// config_flags bits: 1 = PVL, 2 = SG, 4 = extended pitch bend,
+// 8 = lag-free controllers, 16 = channel-10 melodic bank select.
+void* sxg_wasm_create_with_config(const uint8_t* meta, int meta_len,
+                                  const uint8_t* wave, int wave_len,
+                                  int rate, int polyphony, int config_flags) {
+    return wasm_create_impl(meta, meta_len, wave, wave_len, rate, polyphony,
+                            config_flags);
+}
+
 void* sxg_wasm_create_with_options(const uint8_t* meta, int meta_len,
                                    const uint8_t* wave, int wave_len,
                                    int rate, int polyphony,
                                    int pvl_enabled, int sg_enabled) {
+    const int config_flags =
+        (kWasmDefaultConfigFlags &
+         ~(kWasmConfigPvl | kWasmConfigSg)) |
+        (pvl_enabled != 0 ? kWasmConfigPvl : 0) |
+        (sg_enabled != 0 ? kWasmConfigSg : 0);
     return wasm_create_impl(meta, meta_len, wave, wave_len, rate, polyphony,
-                            pvl_enabled != 0, sg_enabled != 0);
+                            config_flags);
 }
 
 void* sxg_wasm_create(const uint8_t* meta, int meta_len,
                       const uint8_t* wave, int wave_len,
                       int rate, int polyphony) {
-    // Match the native/CLI defaults: PVL and SG are enabled.
+    // PVL/SG and the Emscripten config defaults are enabled.
     return wasm_create_impl(meta, meta_len, wave, wave_len, rate, polyphony,
-                            true, true);
+                            kWasmDefaultConfigFlags);
 }
 
 void sxg_wasm_dispose(void* handle) {

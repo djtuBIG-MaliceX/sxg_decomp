@@ -6,26 +6,43 @@
 
 namespace sxg {
 
+// Compile-time playback defaults. The browser/Emscripten builds default to
+// the more capable playback behavior (extended pitch-bend range, immediate
+// controller updates, and melodic channel-10 bank selection); desktop builds
+// preserve the driver/VST-compatible defaults. config.ini keys still override
+// these values when present.
+#if defined(__EMSCRIPTEN__) || defined(__wasm__)
+inline constexpr bool kAllowExtendedPitchBend = true;
+inline constexpr bool kChannel10MelodicBankSelect = true;
+inline constexpr bool kLagFreeControllers = true;
+#else
+inline constexpr bool kAllowExtendedPitchBend = false;
+inline constexpr bool kChannel10MelodicBankSelect = false;
+inline constexpr bool kLagFreeControllers = false;
+#endif
+
 // Native engine options loaded from an optional config.ini. Unknown keys are
 // ignored so the file can also carry settings for the Python reference tools.
 struct NativeConfig {
     // XG mode only: allow MIDI CC0/32 Bank Select on the default drum part
     // (MIDI channel 10 / part 10) to leave bank MSB 127 and select a melodic
-    // voice. Default false keeps channel 10 on the drum table.
-    bool channel10_melodic_bank_select = false;
+    // voice. Desktop default false keeps channel 10 on the drum table;
+    // Emscripten builds default true.
+    bool channel10_melodic_bank_select = kChannel10MelodicBankSelect;
 
     // Opt in to fine-grained SMF event dispatch in sxg_native_tool
     // native-render: events are applied between 4-internal-frame voice
     // segments inside 512-frame engine blocks instead of at block boundaries.
     // Default false keeps the driver-style 512-frame event-drain quantum.
     // Partial F0..F7 SysEx segments are queued and emitted only on the
-    // terminating F7 or an explicit flush.
+    // terminating F7 or an explicit flush. Experimental; never enabled by
+    // the Emscripten defaults.
     bool fast_midi = false;
 
     // Opt in to RPN 0/0 pitch-bend sensitivity and RPN 0/2 coarse-tuning
-    // values beyond the default +/-24 semitone clamp. Default false keeps
-    // the driver-compatible clamping.
-    bool allow_extended_pitch_bend = false;
+    // values beyond the default +/-24 semitone clamp. Desktop default false
+    // keeps the driver-compatible clamping; Emscripten builds default true.
+    bool allow_extended_pitch_bend = kAllowExtendedPitchBend;
 
     // Mono legato portamento fix. When true (default), mono mode with
     // portamento retunes the active shared voice in place on Note On and
@@ -35,14 +52,14 @@ struct NativeConfig {
     // voices like polyphonic portamento. Poly mode is unaffected.
     bool fix_broken_legato_porta = true;
 
-    // Controller scheduling mode. When false (default), match the original
-    // driver's work-item dispatch: part-derived gain, pan, sends, and LFO
-    // depths refresh through the 8-drain work-item rotation, while dirty
-    // pitch/filter/envelope refreshes (including pitch bend and CC74/71)
+    // Controller scheduling mode. When false (desktop default), match the
+    // original driver's work-item dispatch: part-derived gain, pan, sends,
+    // and LFO depths refresh through the 8-drain work-item rotation, while
+    // dirty pitch/filter/envelope refreshes (including pitch bend and CC74/71)
     // apply on the next driver drain. When true, restore the previous
     // lag-free NativeEngine behavior where controller changes update active
-    // voices immediately.
-    bool lag_free_controllers = false;
+    // voices immediately. Emscripten builds default true.
+    bool lag_free_controllers = kLagFreeControllers;
 
     // Optional native defaults:
     //   polyphony = 512

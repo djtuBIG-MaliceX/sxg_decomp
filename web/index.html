@@ -33,15 +33,25 @@
 <p>S-YXG50 (AWM2) and SGP2 (S-YXG2006LE) synthesis with the optional PVL (PolyVL) and SG (Speech Generation) engines, all running on your CPU via the web browser.</p>
 
 <fieldset>
+  <legend>Configuration</legend>
+  <p><label for="poly">Polyphony <input id="poly" type="number" min="32" max="512" step="1" value="128"></label></p>
+  <p>
+    <label class="inline"><input id="pvl" type="checkbox" checked> Enable PVL (PolyVL)</label>
+    <label class="inline"><input id="sg" type="checkbox" checked> Enable SG (Speech Generation)</label>
+  </p>
+  <p>
+    <label class="inline"><input id="extended-pitch-bend" type="checkbox" checked> Extended pitch bend</label>
+    <label class="inline"><input id="lag-free-controllers" type="checkbox" checked> Lag-free controllers</label>
+    <label class="inline"><input id="channel10-melodic-bank-select" type="checkbox" checked> Channel 10 melodic bank select</label>
+  </p>
+</fieldset>
+
+<fieldset>
   <legend>Instrument files</legend>
   <label for="meta">Metadata table (.tbl)</label>
   <input id="meta" type="file" accept=".tbl,.TBL,.bin,.BIN">
   <label for="wave">Wave bank (.tbl|.dec|.upcm)</label>
   <input id="wave" type="file" accept=".tbl,.TBL,.bin,.BIN,.dec,.DEC,.upcm,.UPCM">
-  <p>
-    <label class="inline"><input id="pvl" type="checkbox" checked> Enable PVL (PolyVL)</label>
-    <label class="inline"><input id="sg" type="checkbox" checked> Enable SG (Speech Generation)</label>
-  </p>
 </fieldset>
 
 <fieldset>
@@ -50,7 +60,6 @@
   <input id="midi" type="file" accept=".mid,.midi,.smf">
   <div class="row">
     <label for="duration">Duration (seconds) <input id="duration" type="number" min="0.5" max="300" step="0.5" value="30"></label>
-    <label for="poly">Polyphony <input id="poly" type="number" min="32" max="512" step="1" value="128"></label>
   </div>
   <p>
     <button id="render">Render</button>
@@ -113,6 +122,12 @@
 
   const LIVE_BLOCK_FRAMES = 512;
   const LIVE_PREFILL_BLOCKS = 3;
+
+  const CONFIG_PVL = 1;
+  const CONFIG_SG = 2;
+  const CONFIG_EXTENDED_PITCH_BEND = 4;
+  const CONFIG_LAG_FREE_CONTROLLERS = 8;
+  const CONFIG_CHANNEL10_MELODIC_BANK_SELECT = 16;
 
   function loadScript(src) {
     return new Promise((resolve, reject) => {
@@ -217,8 +232,16 @@
     return parts.join(" · ");
   }
 
-  function pluginFlagsFromUi() {
-    return [ $("pvl").checked ? 1 : 0, $("sg").checked ? 1 : 0 ];
+  function configFlagsFromUi() {
+    let flags = 0;
+    if ($("pvl").checked) flags |= CONFIG_PVL;
+    if ($("sg").checked) flags |= CONFIG_SG;
+    if ($("extended-pitch-bend").checked) flags |= CONFIG_EXTENDED_PITCH_BEND;
+    if ($("lag-free-controllers").checked) flags |= CONFIG_LAG_FREE_CONTROLLERS;
+    if ($("channel10-melodic-bank-select").checked) {
+      flags |= CONFIG_CHANNEL10_MELODIC_BANK_SELECT;
+    }
+    return flags;
   }
 
   function stopPlayback() {
@@ -291,7 +314,9 @@
       const sampleRate = 44100;
       const frames = Math.round(duration * sampleRate);
       if (frames > 300 * sampleRate) throw new Error("Duration is too long.");
-      const [pvlEnabled, sgEnabled] = pluginFlagsFromUi();
+      const configFlags = configFlagsFromUi();
+      const pvlEnabled = (configFlags & CONFIG_PVL) !== 0;
+      const sgEnabled = (configFlags & CONFIG_SG) !== 0;
 
       Module = await getModule();
       metaPtr = mallocBytes(Module, metaBytes);
@@ -299,9 +324,9 @@
       midiPtr = mallocBytes(Module, midiBytes);
       setStatus("Initializing synth engine…");
       await new Promise((r) => setTimeout(r, 0));
-      handle = Module._sxg_wasm_create_with_options(
+      handle = Module._sxg_wasm_create_with_config(
         metaPtr, metaBytes.length, wavePtr, waveBytes.length,
-        sampleRate, polyphony, pvlEnabled, sgEnabled);
+        sampleRate, polyphony, configFlags);
       if (!handle) throw new Error(lastError(Module, "Could not load the selected instrument tables."));
       Module._free(metaPtr); metaPtr = 0;
       Module._free(wavePtr); wavePtr = 0;
@@ -335,7 +360,8 @@
       downloadEl.hidden = false;
       detailsEl.textContent =
         "Engine: " + (isSgp2 ? "SGP2 / S-YXG2006LE" : "S-YXG50 AWM2") +
-        " · " + formatPluginStatus(pluginStatus, pvlEnabled !== 0, sgEnabled !== 0) +
+        " · " + formatPluginStatus(pluginStatus, pvlEnabled, sgEnabled) +
+        " · Polyphony: " + polyphony +
         " · Output: " + rendered + " frames (" + (rendered / sampleRate).toFixed(2) + " s) @ " +
         sampleRate + " Hz stereo 16-bit · Peak: " + peak + " / 32767 · Non-zero samples: " + nonzero;
       setStatus("Render complete — press Play to audition or download the WAV.", "ok");
@@ -483,6 +509,7 @@
       "Engine: " + (live.isSgp2 ? "SGP2 / S-YXG2006LE" : "S-YXG50 AWM2"),
       formatPluginStatus(livePluginStatus(), live.pvlRequested, live.sgRequested),
       live.ctx.sampleRate + " Hz",
+      "polyphony " + live.polyphony,
       "block " + LIVE_BLOCK_FRAMES + " frames",
     ];
     if (live.midiInput) {
@@ -783,7 +810,9 @@ registerProcessor("sxg-player", SxgPlayerProcessor);
         readSelected($("wave"), "wave bank"),
       ]);
       const polyphony = Math.max(32, Math.min(512, Math.round(Number($("poly").value) || 128)));
-      const [pvlEnabled, sgEnabled] = pluginFlagsFromUi();
+      const configFlags = configFlagsFromUi();
+      const pvlEnabled = (configFlags & CONFIG_PVL) !== 0;
+      const sgEnabled = (configFlags & CONFIG_SG) !== 0;
       stopPlayback();
 
       Module = await getModule();
@@ -804,9 +833,9 @@ registerProcessor("sxg-player", SxgPlayerProcessor);
       await new Promise((r) => setTimeout(r, 0));
       metaPtr = mallocBytes(Module, metaBytes);
       wavePtr = mallocBytes(Module, waveBytes);
-      handle = Module._sxg_wasm_create_with_options(
+      handle = Module._sxg_wasm_create_with_config(
         metaPtr, metaBytes.length, wavePtr, waveBytes.length,
-        sampleRate, polyphony, pvlEnabled, sgEnabled);
+        sampleRate, polyphony, configFlags);
       if (!handle) throw new Error(lastError(Module, "Could not load the selected instrument tables."));
       Module._free(metaPtr); metaPtr = 0;
       Module._free(wavePtr); wavePtr = 0;
@@ -821,8 +850,9 @@ registerProcessor("sxg-player", SxgPlayerProcessor);
         Module,
         handle,
         ctx,
-        pvlRequested: pvlEnabled !== 0,
-        sgRequested: sgEnabled !== 0,
+        polyphony,
+        pvlRequested: pvlEnabled,
+        sgRequested: sgEnabled,
         isSgp2: Module._sxg_wasm_is_sgp2(handle) !== 0,
         workletNode: null,
         scriptNode: null,

@@ -61,7 +61,14 @@ node web/smoke_test.js build-emscripten/native/sxg_native_wasm.js
 
 Open the page over HTTP(S) (for example `python -m http.server` in that
 directory), select your local metadata/wave-bank `.tbl` files and a MIDI file,
-then render and audition or download the WAV.
+then render and audition or download the WAV. A Configuration pane at the top
+holds polyphony (applied when the engine is initialized for both offline
+renders and live playback), the PVL/SG toggles, and the Emscripten playback
+defaults: extended pitch bend, lag-free controllers, and channel-10 melodic
+bank select are enabled by default (`fast_midi` remains experimental/off).
+The same options are passed through `sxg_wasm_create_with_config` (bit mask:
+1 PVL, 2 SG, 4 extended pitch bend, 8 lag-free controllers, 16 channel-10
+melodic bank select).
 
 Web MIDI real-time playback is also supported: enable Web MIDI,
 select an input port, and start live playback; 512-frame blocks are rendered by
@@ -245,11 +252,12 @@ The root example [`config.ini`](config.ini) carries these `[native]` keys:
 | `meta_bank` | `sxgbin41.tbl` | Default metadata table; accepts classic SXG tables or SXG-Create-NF big-layout tables such as `SXGMU1KX.TBL` (relative or absolute path) |
 | `wave_bank` | `sxgwave4.tbl` | Default wave bank; accepts encrypted `.tbl`, `rom/decrypted/*.plain.bin`, or SXG-Create-NF unsigned U8/U16 `.UPCM` data (auto-detected) |
 | `waveset` | `4MB` | Fallback bank selection (`2MB`/`4MB`) when explicit bank keys are absent |
-| `channel10_melodic_bank_select` | `false` | Opt in to melodic presets on XG channel 10 via MIDI CC0/32 Bank Select (applies to the native engine and the SGP2 backend) |
+| `channel10_melodic_bank_select` | `false` (`true` on Emscripten) | Opt in to melodic presets on XG channel 10 via MIDI CC0/32 Bank Select (applies to the native engine and the SGP2 backend) |
 | `pvl` | `true` | Enable portable PolyVL (`Sxgpvknl.vxd`) reconstruction in `sxg_native_play`, CLAP, and VST2; routes VL-bank channels and explicit VL voice assignments into the base effect bus. The core clocks at 44.1 kHz and its planes are resampled to the output rate, so any host/engine rate works; set `false` to disable |
 | `sg` | `true` | Enable portable Speech Generation (`sxgsgknl.vxd`) reconstruction in `sxg_native_play`, CLAP, and VST2; activates on SG SysEx model `0x5D` configuration and routes accepted channels into the base effect bus. Like PVL the core clocks at 44.1 kHz and its planes are resampled to the output rate; set `false` to disable |
 | `fast_midi` | `false` | Opt in to fine-grained event dispatch in `sxg_native_tool native-render`: apply events between 4-internal-frame voice segments inside 512-frame blocks instead of at block boundaries; partial `F0...F7` SysEx is queued until the terminating `F7` or explicit flush |
-| `allow_extended_pitch_bend` | `false` | Allow RPN 0/0 pitch-bend sensitivity and RPN 0/2 coarse tuning outside the default 24-semitone limits (`0..127` and `-64..+63`) |
+| `allow_extended_pitch_bend` | `false` (`true` on Emscripten) | Allow RPN 0/0 pitch-bend sensitivity and RPN 0/2 coarse tuning outside the default 24-semitone limits (`0..127` and `-64..+63`) |
+| `lag_free_controllers` | `false` (`true` on Emscripten) | Apply controller changes (gain/pan/sends/LFO and pitch/filter/envelope refreshes) immediately instead of through the driver's 8-drain work-item rotation |
 | `fix_broken_legato_porta` | `true` | Retune the active shared mono voice in place on mono Note On and Note Off held-key restores only while portamento is active; without portamento mono note changes release the previous layer voices and initialize fresh voice/slot state (fresh EG and velocity). Set `false` for the original/VST fallback where mono voice allocation is bypassed while portamento is active so gliding notes allocate new voices like polyphonic portamento (applies to NativeEngine and Sgp2Engine; poly mode is unaffected) |
 
 GM mode always keeps MIDI channel 10 on drums; GS uses the SysEx
@@ -268,7 +276,14 @@ and the 512-frame effects/output block. SysEx fragments are reassembled in a
 queue and processed only at the terminating `F7` or on an explicit flush.
 `allow_extended_pitch_bend = true` removes the driver-compatible 24-semitone
 clamp on RPN 0/0 pitch-bend sensitivity and RPN 0/2 coarse tuning; default
-false keeps the existing clamp.
+false keeps the existing clamp on desktop builds. Emscripten/WASM builds
+default `allow_extended_pitch_bend`, `lag_free_controllers`, and
+`channel10_melodic_bank_select` to true; `fast_midi` stays false. Explicit
+`config.ini` values still override the built-in defaults. `sxg_native_play`
+also accepts `--allow-extended-pitch-bend` /
+`--no-allow-extended-pitch-bend`, `--lag-free-controllers` /
+`--no-lag-free-controllers`, and `--channel10-melodic-bank-select` /
+`--no-channel10-melodic-bank-select` to override the file for one run.
 
 `pvl` and `sg` select the portable PolyVL and Speech Generation plugin
 reconstructions in `sxg_native_play`, `SXG-Native.clap`, and

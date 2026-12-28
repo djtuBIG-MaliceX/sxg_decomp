@@ -52,6 +52,12 @@ struct Options {
     bool pvl_option_set = false;
     bool sg_option = false;
     bool sg_option_set = false;
+    bool extended_pitch_bend_option = false;
+    bool extended_pitch_bend_option_set = false;
+    bool lag_free_option = false;
+    bool lag_free_option_set = false;
+    bool channel10_melodic_option = false;
+    bool channel10_melodic_option_set = false;
     bool quiet = false;
     bool list_midi = false;
     bool list_devices = false;
@@ -77,6 +83,15 @@ int usage() {
         << "                     (offline playback only; overrides config.ini)\n"
         << "  --pvl / --no-pvl   enable/disable portable PVL (PolyVL) playback\n"
         << "  --sg / --no-sg     enable/disable portable SG (Speech Generation) playback\n"
+        << "  --allow-extended-pitch-bend / --no-allow-extended-pitch-bend\n"
+        << "                     allow RPN pitch-bend sensitivity/coarse tuning\n"
+        << "                     beyond +/-24 semitones (overrides config.ini)\n"
+        << "  --lag-free-controllers / --no-lag-free-controllers\n"
+        << "                     apply controller changes immediately instead of\n"
+        << "                     the driver drain rotation (overrides config.ini)\n"
+        << "  --channel10-melodic-bank-select / --no-channel10-melodic-bank-select\n"
+        << "                     allow melodic bank selection on channel 10\n"
+        << "                     (overrides config.ini)\n"
         << "  --offline          render as fast as possible to WAV (no realtime audio)\n"
         << "  --config PATH      config.ini path (default: search near executable,\n"
         << "                     ancestors, then working directory; SYXG50_CONFIG\n"
@@ -156,6 +171,24 @@ bool parse_args(int argc, char** argv, Options& opt) {
         } else if (arg == "--no-sg") {
             opt.sg_option = false;
             opt.sg_option_set = true;
+        } else if (arg == "--allow-extended-pitch-bend") {
+            opt.extended_pitch_bend_option = true;
+            opt.extended_pitch_bend_option_set = true;
+        } else if (arg == "--no-allow-extended-pitch-bend") {
+            opt.extended_pitch_bend_option = false;
+            opt.extended_pitch_bend_option_set = true;
+        } else if (arg == "--lag-free-controllers") {
+            opt.lag_free_option = true;
+            opt.lag_free_option_set = true;
+        } else if (arg == "--no-lag-free-controllers") {
+            opt.lag_free_option = false;
+            opt.lag_free_option_set = true;
+        } else if (arg == "--channel10-melodic-bank-select") {
+            opt.channel10_melodic_option = true;
+            opt.channel10_melodic_option_set = true;
+        } else if (arg == "--no-channel10-melodic-bank-select") {
+            opt.channel10_melodic_option = false;
+            opt.channel10_melodic_option_set = true;
         } else if (arg == "--offline") {
             opt.offline = true;
         } else if (arg == "--config") {
@@ -319,6 +352,17 @@ bool load_native_playback_config(Options& opt) {
 
     if (opt.fast_midi_argument) {
         opt.native_config.fast_midi = true;
+    }
+    if (opt.extended_pitch_bend_option_set) {
+        opt.native_config.allow_extended_pitch_bend =
+            opt.extended_pitch_bend_option;
+    }
+    if (opt.lag_free_option_set) {
+        opt.native_config.lag_free_controllers = opt.lag_free_option;
+    }
+    if (opt.channel10_melodic_option_set) {
+        opt.native_config.channel10_melodic_bank_select =
+            opt.channel10_melodic_option;
     }
     if (!opt.pvl_option_set) {
         opt.pvl_option = opt.native_config.native_pvl;

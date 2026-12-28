@@ -11,7 +11,8 @@ if (!fs.existsSync(modulePath)) {
 const factory = require(modulePath);
 factory().then((Module) => {
   const required = [
-    '_sxg_wasm_create', '_sxg_wasm_create_with_options', '_sxg_wasm_dispose',
+    '_sxg_wasm_create', '_sxg_wasm_create_with_options',
+    '_sxg_wasm_create_with_config', '_sxg_wasm_dispose',
     '_sxg_wasm_render', '_sxg_wasm_midi_duration', '_sxg_wasm_last_error',
     '_sxg_wasm_is_sgp2', '_sxg_wasm_plugin_status',
     '_sxg_wasm_live_start', '_sxg_wasm_live_midi', '_sxg_wasm_live_render',
@@ -26,6 +27,8 @@ factory().then((Module) => {
   if (bad !== 0) throw new Error('invalid create unexpectedly succeeded');
   const badOptions = Module._sxg_wasm_create_with_options(0, 0, 0, 0, 44100, 128, 1, 1);
   if (badOptions !== 0) throw new Error('invalid options create unexpectedly succeeded');
+  const badConfig = Module._sxg_wasm_create_with_config(0, 0, 0, 0, 44100, 128, 31);
+  if (badConfig !== 0) throw new Error('invalid config create unexpectedly succeeded');
   const msg = Module.ccall('sxg_wasm_last_error', 'string', []);
   if (!msg) throw new Error('last error was not populated');
   if (Module._sxg_wasm_midi_duration(0, 0) >= 0) {

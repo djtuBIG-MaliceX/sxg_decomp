@@ -12,6 +12,34 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-29 WASM config defaults, configuration pane, and playback CLI overrides
+
+- **Emscripten defaults (DONE):** added compile-time playback defaults in
+  `native/sxg_config.hpp`: Emscripten/WASM builds default
+  `allow_extended_pitch_bend`, `lag_free_controllers`, and
+  `channel10_melodic_bank_select` to true, while desktop builds keep their
+  existing false defaults and `fast_midi` remains experimental/false.
+  `sxg_wasm.cpp` applies the same defaults to both `NativeEngine` and
+  `Sgp2Engine` (lag-free applies to `NativeEngine`; SGP2 has no lag
+  scheduler). Added `sxg_wasm_create_with_config(..., config_flags)` with
+  bits 1 PVL, 2 SG, 4 extended pitch bend, 8 lag-free controllers, 16
+  channel-10 melodic bank select; existing `sxg_wasm_create` and
+  `sxg_wasm_create_with_options` preserve their signatures and use the
+  Emscripten defaults for the new flags.
+- **Web UI (DONE):** moved configuration into its own top pane with polyphony
+  first (applied at engine initialization for both offline renders and live
+  Web MIDI sessions), PVL/SG toggles, and the three Emscripten-default
+  checkboxes. Offline/live calls use `sxg_wasm_create_with_config`; live
+  details show the configured polyphony. `web/smoke_test.js` now checks 13
+  exports including `sxg_wasm_create_with_config`.
+- **CLI overrides (DONE):** `sxg_native_play` now accepts
+  `--allow-extended-pitch-bend` / `--no-allow-extended-pitch-bend`,
+  `--lag-free-controllers` / `--no-lag-free-controllers`, and
+  `--channel10-melodic-bank-select` / `--no-channel10-melodic-bank-select`,
+  overriding `config.ini` for the run. Verified all three flags affect wasm
+  render output; `with_options` and `create()` defaults are bit-identical to
+  explicit config flags `28` and `31`.
+
 ## 2026-12-29 WASM PVL/SG engines, Web MIDI live playback, and PVL wasm crash fix
 
 - **WASM PVL/SG ABI + UI (DONE):** `native/sxg_wasm.cpp` now builds a
@@ -28,7 +56,7 @@ parity.
   status, and Web MIDI live playback: MIDI messages are dispatched through
   `sxg_wasm_live_midi` and 512-frame blocks are streamed through an
   AudioWorklet (ScriptProcessor fallback). Added All notes off (CC120/123) and
-  unaligned-block handling. `web/smoke_test.js` checks all 12 exports.
+  unaligned-block handling. `web/smoke_test.js` checks all exports.
 - **PVL wasm crash and portability fixes (DONE):** the wasm build crashed in
   `pvl_send_long` during E_Kleine XG SysEx setup. Two latent issues in
   `native/sxg_pvl_core.c`: (1) the MIDI packet builders `sub_C01A4210`,

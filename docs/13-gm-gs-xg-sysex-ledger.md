@@ -45,7 +45,7 @@ included except where noted.
 | Melodic bank select `79H/xxH` (GM2 sound set; `xxH=00H` is GM1) | GM2 | DONE | DONE | Bank MSB 121 lookup in both. Missing variation rows/programs fall back to the capital LSB-0 tone (Native remembers the last resolved bank-121 LSB for unassigned rows; SGP2 resolves to LSB 0). |
 | Rhythm bank select `78H/xxH` (GM2 percussion; `xxH=00H` is GM1 drums) | GM2 | DONE | DONE | Bank MSB 120 drum table; LSB ignored; last valid kit retained. |
 | Ch.10 initially rhythm | GM2 | DONE | DONE | GM2 On sets channel 10 to drum bank 120 / drum path. |
-| Ch.10 can become melodic via `79H/xxH` | GM2 | PARTIAL | PARTIAL | Blocked by default: Native keeps the channel-10 drum `part_mode` unless `channel10_melodic_bank_select=true` or the part was selected via XG SysEx bank (`bank_from_sysex`); SGP2 `normalize_channel10_bank` redirects bank `0x79` to `0x7F` unless `channel10_melodic_bank_select=true`. |
+| Ch.10 can become melodic via `79H/xxH` | GM2 | PARTIAL | PARTIAL | Blocked by default on desktop: Native keeps the channel-10 drum `part_mode` unless `channel10_melodic_bank_select=true` (default true on Emscripten/WASM) or the part was selected via XG SysEx bank (`bank_from_sysex`); SGP2 `normalize_channel10_bank` redirects bank `0x79` to `0x7F` unless `channel10_melodic_bank_select=true`. |
 | Ch.11 initially melodic | GM2 | DONE | DONE | Default melodic channel/part. |
 | Ch.11 can become rhythm via `78H/xxH` | GM2 | DONE | DONE | Bank 120 resolves a drum voice on any channel in both engines. |
 | GM2 sound set / percussion sound set tone lists (`gm2tone.html`, `gm2drum.html`) | GM2 | DONE (data-driven) | DONE (data-driven) | Resolved from metadata bank 121 (melodic) and 120 (drum) rows; tone lists are not embedded in the engines. |
@@ -353,8 +353,9 @@ full GS Effect1 block `40 01 30..3F` is tracked in `08-progress-ledger.md` and
 
 NativeEngine tracked gaps:
 
-- GM2 channel-10 melodic bank select `79H/xxH` is blocked by default
-  (part-mode drum path); requires `channel10_melodic_bank_select=true` or
+- GM2 channel-10 melodic bank select `79H/xxH` is blocked by default on
+  desktop (part-mode drum path); requires
+  `channel10_melodic_bank_select=true` (default true on Emscripten/WASM) or
   XG SysEx bank selection.
 - XG RPN/NRPN handler status: RPN `00 05` implemented (`DONE`); RPN
   `00 03/04` and optional NRPN HPF/EQ/drum velocity-sensitivity blocks

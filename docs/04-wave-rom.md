@@ -684,7 +684,8 @@ change commits the patch (bank select alone keeps the previous voice). The
 native SGP2 backend keeps channel 10 on the drum bank when Bank Select
 requests a melodic bank (including MSB 0), matching normal native mode;
 `channel10_melodic_bank_select = true` in `config.ini` opts in to melodic
-bank selection. Explicit drum/SFX banks 118/120/126/127 remain available.
+bank selection (Emscripten/WASM builds default this option to true). Explicit
+drum/SFX banks 118/120/126/127 remain available.
 GS Reset (`F0 41 10 42 12 40 00 7F 00 41 F7`) switches the SGP2 patch
 resolver to GS mode: the GS Bank Select MSB (CC0) is the GS variation number
 and is mapped to metadata bank 119 LSB (`bank_map[119][CC0]`), while CC32 is

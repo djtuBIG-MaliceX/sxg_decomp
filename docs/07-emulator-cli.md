@@ -230,7 +230,9 @@ part bend range to `value - 64` semitones (default clamp 0..24;
 for RPN, XG SysEx, and GS SysEx in both engines). MIRROR.MID uses value 76
 = 12 semitones. Normal XG mapping returns on GM/GM2/XG reset. Channel 10
 keeps the drum bank when MIDI Bank Select requests a melodic bank unless
-`channel10_melodic_bank_select = true` in `config.ini`.
+`channel10_melodic_bank_select = true` in `config.ini` (default true on
+Emscripten/WASM builds; `sxg_native_play` also accepts
+`--channel10-melodic-bank-select` / `--no-channel10-melodic-bank-select`).
 Both S-YXG50/SXG-Create-NF and SGP2 wave inputs are loaded through
 the canonical `bank::WaveBank` representation (`native/sxg_wave_bank.*`). The
 SGP2 filter cutoff is ported (deep descriptor + key/velocity curves) with a
@@ -327,9 +329,12 @@ and, when true, dispatches MIDI/SysEx events between 4-internal-frame voice
 segments inside 512-frame engine blocks while preserving the 128-frame voice
 control cadence and 512-frame effects/output block. Partial `F0...F7` SysEx
 segments are queued and only processed when the terminating `F7` arrives or on
-an explicit flush. `allow_extended_pitch_bend` (default false) permits RPN 0/0
+an explicit flush. `allow_extended_pitch_bend` (default false on desktop,
+true on Emscripten/WASM) permits RPN 0/0
 pitch-bend sensitivity up to 127 semitones and RPN 0/2 coarse tuning in
-`-64..+63`; when false the existing 24-semitone clamps remain.
+`-64..+63`; when false the existing 24-semitone clamps remain. The
+`lag_free_controllers` and `channel10_melodic_bank_select` defaults likewise
+become true on Emscripten/WASM builds, while `fast_midi` stays false.
 `fix_broken_legato_porta` (default true) retunes the active shared mono voice
 in place on mono Note On and Note Off held-key restores. When false, mono
 voice allocation is bypassed while portamento is active, so gliding notes
@@ -366,7 +371,13 @@ Options:
   The worker/helper layout and native Linux PE execution path are documented
   in [`10-platform-workers.md`](10-platform-workers.md).
 - `--fast-midi` forces fine-grained SMF event dispatch for offline playback
-  (overrides `config.ini`; live MIDI input remains block-rate).
+  (overrides `config.ini`; live MIDI input remains block-rate). This stays
+  experimental and is not enabled by the Emscripten defaults.
+- `--allow-extended-pitch-bend` / `--no-allow-extended-pitch-bend`,
+  `--lag-free-controllers` / `--no-lag-free-controllers`, and
+  `--channel10-melodic-bank-select` / `--no-channel10-melodic-bank-select`
+  override the corresponding `config.ini` booleans for this run (useful for
+  reproducing desktop defaults on the Node/Emscripten CLI and vice versa).
 - `--pvl` / `--no-pvl` and `--sg` / `--no-sg` enable/disable the portable
   PolyVL and Speech Generation plugin reconstructions (44.1 kHz only).
   `[native] pvl` / `sg` default to `true` both in code and in the checked-in
