@@ -1061,7 +1061,10 @@ uint32_t get_u32(const VoiceParamState& v, int off) {
 // sub_371C8/sub_37237/sub_372E8 element/voice LFO depth chains.
 int part_lfo_pmod_ctrl(const PartState& p) {
     int v = 0;
-    const int bend_depth = static_cast<int>(p.xg_raw[0x26]) - 64;
+    // Driver sub_37520 reads the raw 0..127 Bend LFO PMOD byte directly
+    // (`*(char*)(part+38)`); it is not a 64-centered control value. Default 0
+    // means pitch bend does not alter the LFO pitch-modulation depth.
+    const int bend_depth = static_cast<int>(p.xg_raw[0x26]);
     if (bend_depth != 0 && p.pitch_bend != 8192) {
         int q = static_cast<int>(p.pitch_bend) / 64 - 128;
         if (q < 0) q = -q;
@@ -1083,7 +1086,8 @@ int part_lfo_pmod_ctrl(const PartState& p) {
 
 int part_lfo_fmod_ctrl(const PartState& p) {
     int v = 0;
-    const int bend_depth = static_cast<int>(p.xg_raw[0x27]) - 64;
+    // Driver sub_3736A uses the raw 0..127 Bend LFO FMOD byte directly.
+    const int bend_depth = static_cast<int>(p.xg_raw[0x27]);
     if (bend_depth != 0) {
         int q = (static_cast<int>(p.pitch_bend) - 8192) / 256;
         if (q < 0) q = -q;
@@ -1103,7 +1107,8 @@ int part_lfo_fmod_ctrl(const PartState& p) {
 
 int part_lfo_amod_ctrl(const PartState& p) {
     int v = 0;
-    const int bend_depth = static_cast<int>(p.xg_raw[0x28]) - 64;
+    // Driver sub_37448 uses the raw 0..127 Bend LFO AMOD byte directly.
+    const int bend_depth = static_cast<int>(p.xg_raw[0x28]);
     if (bend_depth != 0) {
         int q = (static_cast<int>(p.pitch_bend) - 8192) / 256;
         if (q < 0) q = -q;
@@ -1230,6 +1235,27 @@ int lfo_pitch_depth_index(const PartState& p, const uint8_t* elem, int note,
                          ? lfo_pitch_base_depth_index(p, elem, xg_mode)
                          : 0;
     return mapped > base ? mapped : base;
+}
+
+// Current pitch-LFO rate offset (voice field 56 minus field 60) for the
+// phase/output already latched by the renderer's last 128-frame control
+// segment. Mirrors the renderer formula without advancing field 20:
+// wave = (table308[(phase & 0x6000000) >> 25] ^ phase) >> 16,
+// delta = (wave * field100) >> 10.
+int32_t current_pitch_lfo_delta(const VoiceParamState& voice) {
+    const uint32_t flags = get_u32(voice, 24);
+    if ((flags & 0x40u) != 0) return 0;
+    const uint32_t phase = get_u32(voice, 20) & 0x7FFFFFFu;
+    const uint32_t index = (phase & 0x6000000u) >> 25;
+    // render_voice_to_ring substitutes a zero table when voice flag 0x80
+    // is clear, matching sub_16DE4's 0x480C0/0x480E0 table selection.
+    const uint32_t table_value =
+        (flags & 0x80u) != 0 ? kTable480F0[index] : 0u;
+    const int32_t wave =
+        (static_cast<int32_t>(table_value) ^ static_cast<int32_t>(phase)) >> 16;
+    const int32_t depth = static_cast<int32_t>(get_u32(voice, 100));
+    if (depth == 0) return 0;
+    return (wave * depth) >> 10;
 }
 
 void sync_lfo_gate(VoiceParamState& v) {
@@ -4405,15 +4431,15 @@ int NativeEngine::resolve_part(int midi_channel) const {
     return midi_channel;
 }
 
-std::vector<int> NativeEngine::resolve_parts(int midi_channel) const {
-    std::vector<int> targets;
+NativeEngine::PartTargets NativeEngine::resolve_parts(int midi_channel) const {
+    PartTargets targets;
     if (midi_channel < 0 || midi_channel >= 16) {
-        targets.push_back(midi_channel);
+        targets.values[targets.count++] = midi_channel;
         return targets;
     }
     for (size_t p = 0; p < parts_.size(); ++p) {
         if (parts_[p].rcv_channel == static_cast<uint8_t>(midi_channel)) {
-            targets.push_back(static_cast<int>(p));
+            targets.values[targets.count++] = static_cast<int>(p);
         }
     }
     // No part listening on this channel: the original driver drops events.
@@ -4901,15 +4927,9 @@ void NativeEngine::refresh_voice_pitch(int channel) {
             static_cast<int>(voice_base_pitch_cents_[static_cast<size_t>(i)]) +
             offset + at_cents + peg_cents + scale_cents +
             static_cast<int>(voice_porta_offset_cents_[static_cast<size_t>(i)]));
-        const int32_t old_rate = get_u32(*voice, 60);
-        const int32_t lfo_delta = get_u32(*voice, 56) - old_rate;
         const int32_t new_rate = pitch_rate_from_word(word, params_.rate_hz);
         put_u32(*voice, 340, word);
         put_u32(*voice, 60, static_cast<uint32_t>(new_rate));
-        // Fast MIDI can apply controls between 128-frame voice control
-        // segments; keep the per-sample pitch increment live while preserving
-        // the current sub-segment LFO offset.
-        put_u32(*voice, 56, static_cast<uint32_t>(new_rate + lfo_delta));
         const uint8_t* elem = voice_element_[static_cast<size_t>(i)];
         const bool legacy_drum =
             voice_is_drum_[static_cast<size_t>(i)] != 0 &&
@@ -4936,6 +4956,16 @@ void NativeEngine::refresh_voice_pitch(int channel) {
         }
         refresh_pitch_lfo(*voice, params_.rate_hz);
         sync_lfo_gate(*voice);
+        // Fast MIDI can apply controls between 128-frame voice control
+        // segments. Recompute the live per-sample increment from the
+        // current LFO phase/output at the new base pitch instead of carrying
+        // the old rate-space delta: field100 (pitch_lfo_scaled) depends on
+        // the new pitch word (field340), so a stale delta would change the
+        // vibrato depth during pitch bends. Sgp2Engine likewise includes its
+        // current LFO pitch output in every post-bend pitch update.
+        put_u32(*voice, 56,
+                static_cast<uint32_t>(static_cast<int32_t>(new_rate) +
+                                      current_pitch_lfo_delta(*voice)));
     }
 }
 

@@ -371,7 +371,15 @@ private:
     bool fix_broken_legato_porta_ = true;
 
     int resolve_part(int midi_channel) const;
-    std::vector<int> resolve_parts(int midi_channel) const;
+    // Fixed-capacity target list for MIDI events. Avoids a heap allocation on
+    // every Note On/Off/CC during dense rapid-note playback.
+    struct PartTargets {
+        int values[16]{};
+        int count = 0;
+        const int* begin() const { return values; }
+        const int* end() const { return values + count; }
+    };
+    PartTargets resolve_parts(int midi_channel) const;
     bool note_on_part(int channel, int note, int velocity,
                       int bank_msb, int bank_lsb, int program);
     void note_off_part(int channel, int note);

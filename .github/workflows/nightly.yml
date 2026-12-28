@@ -725,7 +725,7 @@ jobs:
           test -f build-emscripten/native/sxg_native_play.wasm
           test -f build-emscripten/native/sxg_native_tool.js
           node web/smoke_test.js build-emscripten/native/sxg_native_wasm.js
-          node build-emscripten/native/sxg_native_play.js --help | grep -q 'usage: sxg_native_play'
+          node build-emscripten/native/sxg_native_play.js --help 2>&1 | grep -q 'usage: sxg_native_play'
           node build-emscripten/native/sxg_native_tool.js --help >/dev/null 2>&1 || test $? -eq 2
 
       - name: Package WebAssembly archive

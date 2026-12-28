@@ -12,6 +12,53 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-28 NativeEngine pitch-bend vibrato parity
+
+- **Bend LFO matrix depth**: `part_lfo_pmod_ctrl` / `part_lfo_fmod_ctrl` /
+  `part_lfo_amod_ctrl` treated `xg_raw[0x26..0x28]` as 64-centered values even
+  though XG parameter defaults are raw 0 and driver `sub_37520` / `sub_3736A` /
+  `sub_37448` add the raw 0..127 depth byte directly. With the default raw 0,
+  NativeEngine synthesized a -64 bend depth and attenuated (or zeroed) CC1
+  vibrato whenever pitch bend was off-center. Fixed all three matrices to use
+  the raw byte; explicit XG `08 NN 26 40` now matches the original/VST response
+  and default remains unaffected. Updated `docs/12-xg-sysex-ledger.md`.
+- **Live vibrato offset across pitch updates**: `NativeEngine::refresh_voice_pitch`
+  carried the old `field56 - field60` rate-space LFO delta across pitch bends,
+  but `field100` (`pitch_lfo_scaled`) is derived from the new pitch word
+  `field340` (octave/fraction scaling). Added `current_pitch_lfo_delta()` to
+  recompute the live offset from the renderer's current LFO phase `field20`,
+  wave table, and new `field100` before writing `field56`; this matches the
+  renderer's 128-frame control formula and Sgp2Engine's convention of adding
+  the current LFO pitch output to every post-bend pitch update.
+- **Verification** (`GABBERXG.mid` channel 1 isolated, vs original):
+  fixed -12 st bend RMS/env/spec/wave `1.014/.860/1.000/.988`, fixed +12 st
+  `1.014/.934/1.000/.986`, explicit Bend LFO PMOD 64 `1.019/.999/1.000/.998`;
+  vibrato peak-to-peak matches original (`0.67 Hz` at -12 st, `10.09 Hz` at
+  +12 st, `19.51 Hz` with PMOD 64; previously native had `0.0 / 1.35 Hz`).
+  Full 30 s GABBERXG native/orig `rms=0.963 env=0.957 spec=0.993` (was
+  `1.020/.935/.984`). Added regression test `NativeEngine pitch-bend keeps
+  raw LFO depth and live vibrato offset`; `sxg_engine_alloc_tests` 254
+  assertions / 13 cases pass.
+- **Open TODOs (2026-12-28):**
+  - Profile NativeEngine's higher CPU use versus original and `Sgp2Native` on
+    `DDRExtreme_MusicRollCreditsXG.mid`, especially around measure 12 where
+    MIDI channels 4 and 5 rapidly trigger toms; optimize the fast-note/tom
+    path.
+
+## 2026-12-28 Emscripten 7.0.5 nightly build fix
+
+- GitHub Actions run `52218458453` job `161478511489` failed at
+  `Build WebAssembly module and Node CLI` because `emsdk install latest` now
+  selects Emscripten 7.0.5 (LLVM 23/libc++ 23 dropped transitive header
+  includes). `native/sxg_sgp2.cpp` used `std::abs` without including
+  `<cstdlib>`; added the missing include.
+- Fixed the smoke-test help check `node sxg_native_play.js --help | grep ...`
+  to merge stderr (`2>&1`) because the CLI writes usage to `std::cerr`.
+- Verified clean Emscripten 7.0.5 configure/build (`-G Ninja`,
+  `Release`, tests/CLAP off), `web/smoke_test.js` (`wasm smoke OK: ... exports=6`),
+  both Node CLI checks, and an incremental Emscripten 6.0.0 rebuild + smoke.
+  YAML parse passes.
+
 ## 2026-12-28 Native parity sweep: pan law, drum pan, filter smoothing, SGP2 layers, WASM
 
 - **NativeEngine pan law fix** (`part_pan_levels`, `native/sxg_engine.cpp`):

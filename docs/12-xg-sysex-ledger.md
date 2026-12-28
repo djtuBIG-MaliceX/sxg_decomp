@@ -80,9 +80,9 @@ data is `0Y 0Z`).
 | `23` | Bend Pitch Control | 40–88 / 66 | DONE | DONE | |
 | `24` | Bend Filter Control | 0–127 / 64 | DONE | DONE | |
 | `25` | Bend Amplitude Control | 0–127 / 64 | DONE | DONE | |
-| `26` | Bend LFO Pitch Mod Depth | 0–127 / 64 | DONE | DONE | |
-| `27` | Bend LFO Filter Mod Depth | 0–127 / 64 | DONE | DONE | |
-| `28` | Bend LFO Amp Mod Depth | 0–127 / 64 | DONE | DONE | |
+| `26` | Bend LFO Pitch Mod Depth | 0–127 / 0 | DONE | DONE | Raw 0..127 depth added to LFO PMOD by `sub_37520`; default 0 leaves pitch bend independent of LFO pitch depth. |
+| `27` | Bend LFO Filter Mod Depth | 0–127 / 0 | DONE | DONE | Raw 0..127 depth added to LFO FMOD by `sub_3736A`. |
+| `28` | Bend LFO Amp Mod Depth | 0–127 / 0 | DONE | DONE | Raw 0..127 depth added to LFO AMOD by `sub_37448`. |
 | `30` | Receive Pitch Bend | 0/1 / 1 | DONE | DONE | router passes to PVL core |
 | `31` | Receive Channel Aftertouch | 0/1 / 1 | DONE | DONE | |
 | `32` | Receive Program Change | 0/1 / 1 | DONE | DONE | SysEx `03` selection bypasses this gate. |

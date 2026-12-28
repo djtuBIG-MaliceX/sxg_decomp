@@ -324,6 +324,73 @@ TEST_CASE("NativeEngine XG/GS pitch bend SysEx honor allow_extended_pitch_bend")
     CHECK(engine.part(3).pitch_bend_range == 12);
 }
 
+TEST_CASE("NativeEngine pitch-bend keeps raw LFO depth and live vibrato offset") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto meta = sxg::Metadata::parse(make_native_melodic_metadata());
+    std::vector<uint8_t> wave(64, 0);
+    sxg::NativeEngine engine;
+    engine.configure(params, render, wave, &meta);
+    engine.set_sample_rate(44100);
+    engine.control_change(0, 91, 0);
+    engine.control_change(0, 93, 0);
+    auto xg_part = [](uint8_t part, uint8_t low, uint8_t value) {
+        return std::vector<uint8_t>{0xF0, 0x43, 0x10, 0x4C, 0x08,
+                                    part, low, value, 0xF7};
+    };
+    engine.sysex(xg_part(0, 0x23, 0x58));  // Bend Pitch Control = +24 st
+    REQUIRE(engine.note_on(0, 57, 127, 0, 0, 0));
+    engine.control_change(0, 1, 127);
+
+    int voice_index = -1;
+    for (int i = 0; i < 512; ++i) {
+        if ((engine.params().active_mask[static_cast<size_t>(i >> 5)] &
+             (1u << (i & 31))) != 0 &&
+            engine.params().voices[static_cast<size_t>(i)] != nullptr) {
+            voice_index = i;
+            break;
+        }
+    }
+    REQUIRE(voice_index >= 0);
+    sxg::VoiceParamState* voice =
+        engine.params().voices[static_cast<size_t>(voice_index)];
+    auto read_u32 = [voice](int off) {
+        uint32_t value = 0;
+        std::memcpy(&value, voice->bytes.data() + off, sizeof(value));
+        return value;
+    };
+    auto write_u32 = [voice](int off, uint32_t value) {
+        std::memcpy(voice->bytes.data() + off, &value, sizeof(value));
+    };
+
+    // Driver sub_37520 adds the raw 0..127 Bend LFO PMOD depth byte to the
+    // CC1 LFO depth. Default raw 0 must not attenuate vibrato during bend.
+    const uint32_t base_depth = read_u32(344);
+    REQUIRE(base_depth > 0);
+    engine.pitch_bend(0, 0, 0x20);  // value 4096, -12 semitones
+    CHECK(read_u32(344) == base_depth);
+
+    // An explicit Bend LFO PMOD depth must increase the LFO pitch depth at
+    // the same bend.
+    engine.sysex(xg_part(0, 0x26, 64));
+    CHECK(read_u32(344) > base_depth);
+
+    // A fast-MIDI pitch update between 128-frame control segments must
+    // account for the current LFO phase/output at the new pitch word rather
+    // than carrying the old rate-space delta unchanged.
+    write_u32(20, 0x02000000u);  // LFO phase giving wave output 511
+    const uint32_t stale_delta = 12345;
+    write_u32(56, read_u32(60) + stale_delta);
+    engine.pitch_bend(0, 0, 0x60);  // value 12288, +12 semitones
+    const int32_t delta = static_cast<int32_t>(read_u32(56) - read_u32(60));
+    const int32_t depth = static_cast<int32_t>(read_u32(100));
+    CHECK(delta != static_cast<int32_t>(stale_delta));
+    CHECK(depth > 0);
+    CHECK(delta > 0);
+}
+
 TEST_CASE("NativeEngine XG SysEx program selection is authoritative") {
     sxg::ParamTables params = sxg::parse_param_tables(
         sxg::embedded::param_tables, sxg::embedded::param_tables_size);

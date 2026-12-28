@@ -1,6 +1,7 @@
 #include "sxg_sgp2.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 namespace sxg::sgp2 {
