@@ -12,6 +12,26 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-28 Issue #3 preset accuracy: NRPN filter/attack live refresh (NativeEngine)
+
+- **NRPN filter/attack live refresh** (`apply_rpn_nrpn`, `native/sxg_engine.cpp`):
+  NRPN `01 20/21` (filter cutoff/resonance) and `01 63` (EG attack) stored the
+  part values but never refreshed sounding voices, unlike the equivalent CC74/
+  CC71/CC73 and XG Multi Part `0x18/0x19/0x1A` writes. Melodic filter values
+  eventually leaked through the filter-EG tick, but drum voices (skipped by
+  that tick) and attack rates never updated until the next note. The NRPN path
+  now calls `refresh_voice_filter` for `01 20/21` and `refresh_voice_envelope` +
+  `refresh_voice_eg_rates` for `01 63`, mirroring the XG multipart semantics.
+  NRPN `01 64` decay keeps its existing bespoke live scaling and `01 66`
+  release stays sampled at note-off (XG `0x1C` parity). New
+  `sxg_engine_alloc_tests` case covers a drum voice filter cutoff/coefficient
+  and a melodic voice attack rate (field 268) changing on the NRPN write;
+  full `ctest` 5/5 passes.
+- Still open from issue #3 and not addressable without the ROM banks and a
+  VST/original A/B capture (neither available in this environment): SGP2
+  bank 69/0 PC 99 DigiBell filter/attack transient and all-notes-off release
+  ringing, and NativeEngine bank 101/0 PC 113 AsianBel pitch layers.
+
 ## 2026-12-28 Native parity sweep: pan law, drum pan, filter smoothing, SGP2 layers, WASM
 
 - **NativeEngine pan law fix** (`part_pan_levels`, `native/sxg_engine.cpp`):

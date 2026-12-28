@@ -5251,6 +5251,26 @@ void NativeEngine::apply_rpn_nrpn(int channel) {
             default: break;
         }
     }
+    // Part NRPNs 01 20/21 (filter cutoff/resonance) and 01 63 (EG attack)
+    // are continuous parameters: like CC74/CC71/CC73 and the XG Multi Part
+    // 0x18/0x19/0x1A writes, they must reach sounding voices now, not only
+    // voices spawned later. NRPN 01 64 decay is scaled live in
+    // control_change_part and 01 66 release is sampled at note-off
+    // (XG Multi Part 0x1C parity), so neither is refreshed here.
+    if (p.nrpn_msb == 1) {
+        switch (p.nrpn_lsb) {
+            case 0x20:
+            case 0x21:
+                refresh_voice_filter(channel);
+                break;
+            case 0x63:
+                refresh_voice_envelope(channel);
+                refresh_voice_eg_rates(channel);
+                break;
+            default:
+                break;
+        }
+    }
     // RPN pitch-range / fine / coarse changes affect sounding voices.
     refresh_voice_pitch(channel);
 }

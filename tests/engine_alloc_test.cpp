@@ -745,3 +745,69 @@ TEST_CASE("NativeEngine XG velocity sense follows driver depth/offset formula") 
     REQUIRE(direct1.first);
     REQUIRE(sensed1.second == direct1.second);
 }
+
+TEST_CASE("NativeEngine NRPN filter and attack refresh sounding voices") {
+    // XG multipart SysEx (0x18/0x19 brightness/resonance, 0x1A attack)
+    // refreshes active voices, as do CC74/CC71/CC73. The NRPN 01 20/21/63
+    // equivalents must do the same instead of only storing the part value
+    // for the next note.
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto voice_field = [](sxg::NativeEngine& engine, int offset) {
+        for (int i = 0; i < 512; ++i) {
+            if ((engine.params().active_mask[static_cast<size_t>(i >> 5)] &
+                 (1u << (i & 31))) == 0) {
+                continue;
+            }
+            const sxg::VoiceParamState* voice =
+                engine.params().voices[static_cast<size_t>(i)];
+            if (voice == nullptr) continue;
+            return static_cast<uint32_t>(voice->bytes[static_cast<size_t>(offset)]) |
+                   (static_cast<uint32_t>(voice->bytes[static_cast<size_t>(offset + 1)]) << 8) |
+                   (static_cast<uint32_t>(voice->bytes[static_cast<size_t>(offset + 2)]) << 16) |
+                   (static_cast<uint32_t>(voice->bytes[static_cast<size_t>(offset + 3)]) << 24);
+        }
+        return 0u;
+    };
+    auto send_nrpn = [](sxg::NativeEngine& engine, int channel, int lsb,
+                        int value) {
+        engine.control_change(channel, 99, 1);
+        engine.control_change(channel, 98, lsb);
+        engine.control_change(channel, 6, value);
+    };
+
+    {   // Drum voices are skipped by the melodic filter-EG tick, so the
+        // NRPN filter write itself must refresh the sounding voice.
+        auto meta = sxg::Metadata::parse(make_native_drum_metadata());
+        std::vector<uint8_t> wave(64, 0x80);
+        sxg::NativeEngine engine;
+        engine.configure(params, render, wave, &meta);
+        engine.set_sample_rate(44100);
+        REQUIRE(engine.note_on(9, 60, 100, 0x7F, 0, 0));
+        const uint32_t cutoff_before = voice_field(engine, 72);
+        const uint32_t coeff_before = voice_field(engine, 124);
+        REQUIRE(cutoff_before != 0);
+        send_nrpn(engine, 9, 0x20, 127);  // Filter Cutoff Frequency
+        CHECK(engine.part(9).brightness == 127);
+        CHECK(voice_field(engine, 72) != cutoff_before);
+        send_nrpn(engine, 9, 0x21, 127);  // Filter Resonance
+        CHECK(engine.part(9).resonance == 127);
+        CHECK(voice_field(engine, 124) != coeff_before);
+    }
+    {   // NRPN attack time rescales the sounding voice's attack rate
+        // (field 268), matching the CC73 and XG multipart 0x1A paths.
+        auto meta = sxg::Metadata::parse(make_native_melodic_metadata());
+        std::vector<uint8_t> wave(128, 0);
+        sxg::NativeEngine engine;
+        engine.configure(params, render, wave, &meta);
+        engine.set_sample_rate(44100);
+        REQUIRE(engine.note_on(0, 60, 100));
+        const uint32_t attack_before = voice_field(engine, 268);
+        REQUIRE(attack_before != 0);
+        send_nrpn(engine, 0, 0x63, 0);  // EG Attack Time
+        CHECK(engine.part(0).attack_time == 0);
+        CHECK(voice_field(engine, 268) > attack_before);
+    }
+}
