@@ -208,15 +208,21 @@ the direct mode-1 driver after applying this rule.
 Analog Kit is the XG drum preset at MIDI program 25 (1-based PC26). Note 61
 (C#4) selects section-5 descriptor offset `0x5a0`: `desc[1]=105`, root key
 `desc[18]=78`, 16-bit sample anchored at `0x2c08c0` with `a_before=3468` and
-`b_after=0`, `desc[14]=16`, `desc[15]=126`, `desc[27]=0`. Bytes 14/15
-nonzero make it a one-shot voice that ignores Note Off and retires at sample
-end; the sample is short (3468 frames, 0.157 s at natural rate), and its
-envelope ends at 0.72 s absolute for a 0.5 s onset in 4MB, 2MB, big-layout
+`b_after=0`, `desc[14]=16`, `desc[15]=126`, `desc[27]=0`. Its descriptor
+byte 9 (the receive-Note-Off flag copied by `sub_3A883` into voice+141) is 0,
+so it is a one-shot voice that ignores Note Off and retires at sample end;
+`desc[14]/desc[15]` are release/decay parameters, not the one-shot selector.
+The sample is short (3468 frames, 0.157 s at natural rate), and its envelope
+ends at 0.72 s absolute for a 0.5 s onset in 4MB, 2MB, big-layout
 `SXGMU1KX`, SGP2.OLD and native SGP2 probes, with matching RMS/tails against
-VST and WDM. Keys 49/51/52/53/55/57/59 are the analog-kit cymbals; their
-looped samples sustain until the envelope decay target, and VST's near-silent
-voice retirement threshold cuts their final sub-0.1%-FS tails ~0.1-0.6 s
-earlier than WDM/native while envelopes and spectra agree above that floor.
+VST and WDM. Note 28 is different: `desc[9]=1` with nonzero
+`desc[14]=30`/`desc[15]=127`, so the driver/VST release it on Note Off
+(148 ms tail versus ~1.3 s when Note Off is absent); native previously used
+the incorrect `desc[14]/desc[15]` heuristic and ignored that Note Off. Keys
+49/51/52/53/55/57/59 are the analog-kit cymbals; their looped samples sustain
+until the envelope decay target, and VST's near-silent voice retirement
+threshold cuts their final sub-0.1%-FS tails ~0.1-0.6 s earlier than WDM/native
+while envelopes and spectra agree above that floor.
 
 ## 16-byte sample record layout
 
@@ -599,9 +605,9 @@ Section-8 byte `+9` is also the drum-setup Note Off receive flag. Reference
 dry probes of bank 127/0 program 25 show notes 26/28/29/71/72 release on Note
 Off while the remaining kit notes ignore it; the flag matches every probed
 kit (including open hi-hat note 46, which ignores Note Off and relies on the
-group-1 choke). This mirrors the S-YXG50 engine rule where descriptor bytes
-14/15 both zero mark sustaining roll/whistle drums while other drum presets
-are one-shot with a built-in envelope.
+group-1 choke). The S-YXG50 engine uses the same byte-9 receive flag directly
+from its section-5 drum descriptor (`sub_3A883` copies descriptor[9] to
+voice+141; `sub_3A818`/`sub_36CE1` honor Note Off only when it is nonzero).
 
 Wave decoding differs from S-YXG50 and is two-stage
 (`sub_1004C900` + `sub_10002EF0`):
@@ -842,13 +848,21 @@ the same opt-in clamp (-24..+24 default, -64..+63 extended); RPN 0/1 uses the
 (CC98/99 clears any active RPN selector and CC100/101 clears any active NRPN
 selector), and CC6/38/96/97 apply RPN parameters only when both RPN nibbles
 are populated. This prevents data entry intended for an NRPN effect from
-updating a stale RPN 0/0 pitch-bend range. Reference verification: RPN=12
-with max bend gave C5 (523 Hz) in both engines, and RPN 0/2 MSB 76 gave
-523 Hz, MSB 100 gave 1045 Hz (reference clamps to +24 semitones; native
-default matches). NRPN part/drum parameter dispatch, CC6/38 data entry, and
-CC96/97 increment/decrement are implemented in `Sgp2Engine`; GM1 ignores
-NRPN as in the reference. The config flag is wired into `Sgp2Engine` from
-`sxg_native_play`, `PluginInstance`, and `sxg_native_tool`.
+updating a stale RPN 0/0 pitch-bend range. In `NativeEngine`, the Pitch Bend
+message handler mirrors `sub_321E8`/`sub_3459E`: it stores the 14-bit bend,
+clamps positive full scale to `0x2000`, multiplies by
+`800 * (pitch_bend_range)` cents, arithmetic-shifts right 16
+(floor), and caches the result in `PartState::pitch_bend_cents` (driver
+part+280). RPN 0/0 (`sub_33964` case 0) and XG/GS bend-pitch-control edits
+update the stored range for the next Pitch Bend message; they do not
+retroactively retune sounding voices or the cached bend. Reference
+verification: RPN=12 with max bend gave C5 (523 Hz) in both engines, and
+RPN 0/2 MSB 76 gave 523 Hz, MSB 100 gave 1045 Hz (reference clamps to +24
+semitones; native default matches). NRPN part/drum parameter dispatch,
+CC6/38 data entry, and CC96/97 increment/decrement are implemented in
+`Sgp2Engine`; GM1 ignores NRPN as in the reference. The config flag is wired
+into `Sgp2Engine` from `sxg_native_play`, `PluginInstance`, and
+`sxg_native_tool`.
 
 Filter setup ports the normal low-pass cutoff (`sub_10011530` /
 `sub_10011A90` / `sub_10011AE0` / `sub_10011B20`): deep block `+44` holds one

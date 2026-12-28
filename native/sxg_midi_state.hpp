@@ -71,6 +71,10 @@ struct PartState {
     uint8_t channel_pressure = 0;
     uint16_t pitch_bend = 8192;
     uint8_t pitch_bend_range = 2;
+    // Driver sub_3459E caches the scaled bend amount in part+280 when a
+    // Pitch Bend message arrives. Later range changes (RPN 0/0 or XG/GS
+    // bend-pitch-control edits) apply to the next Pitch Bend message only.
+    int16_t pitch_bend_cents = 0;
     int16_t fine_tune_cents = 0;
     int8_t coarse_tune_semitones = 0;
     // Configuration flag, preserved across MIDI/XG/GM/GS resets.

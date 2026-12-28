@@ -84,6 +84,7 @@ void PartState::reset_midi() {
     channel_pressure = 0;
     pitch_bend = 8192;
     pitch_bend_range = 2;
+    pitch_bend_cents = 0;
     fine_tune_cents = 0;
     coarse_tune_semitones = 0;
     rpn_msb = -1;
@@ -185,6 +186,7 @@ void PartState::apply_cc(uint8_t cc, uint8_t value) {
             soft_pedal = 0;
             portamento_control = 0xFF;
             pitch_bend = 8192;
+            pitch_bend_cents = 0;
             channel_pressure = 0;
             poly_pressure.fill(0);
             break;
@@ -251,7 +253,19 @@ void PartState::apply_program(uint8_t value) {
 }
 
 void PartState::apply_pitch_bend(uint8_t lsb, uint8_t msb) {
-    pitch_bend = static_cast<uint16_t>((msb << 7) | (lsb & 0x7F));
+    pitch_bend = static_cast<uint16_t>(((msb & 0x7F) << 7) | (lsb & 0x7F));
+    // Driver sub_3459E: clamp positive full-scale to 0x2000, scale by
+    // 800 * pitch-bend-range cents (part+35 - 64), then arithmetic shift
+    // right 16 bits (floor division by 65536).
+    int delta = static_cast<int>(pitch_bend) - 0x2000;
+    if (delta >= 8190) delta = 0x2000;
+    const long long product =
+        static_cast<long long>(delta) *
+        static_cast<long long>(800 * static_cast<int>(pitch_bend_range));
+    const long long shifted = product >= 0
+        ? (product >> 16)
+        : -(((-product) + 65535) >> 16);
+    pitch_bend_cents = static_cast<int16_t>(shifted);
 }
 
 MidiState::MidiState() {

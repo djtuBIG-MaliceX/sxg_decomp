@@ -514,7 +514,7 @@ Phaser1 mode 2, not a coefficient difference.
 
 ## 2026-12-28 NativeEngine controller scheduling and effect-send timing
 
-`NativeEngine` now mirrors the original driver's 432/448-frame command-17
+`NativeEngine` mirrors the original driver's 432/448-frame command-17
 drain schedule for part-derived controller updates: reverb/chorus/variation
 send fields (`voice+104/+108/+112/+116`), gain, pan, and LFO depths refresh
 through the 8-drain work-item rotation, while dirty pitch/filter/envelope
@@ -522,10 +522,35 @@ refreshes apply on the next drain. This is the default
 (`[native] lag_free_controllers = false`); setting it `true` restores the
 previous immediate controller updates. Dynamic CC11 and CC91/CC10/CC74 probes
 match WDM timing to within a block (`dyn_cc11` default native vs WDM
-`rms=1.0000`, `env=0.9989`, `spec=0.9999`), and F-Zero full/channel wet
-renders improved accordingly (full `rms 1.0154`, `env 0.9800`,
-`spec 0.9976` vs WDM; `0.9790/0.9665/0.9970` vs VST). Final F-Zero per-channel
-numbers and the remaining plugin-route ch6 residual are in
+`rms=1.0000`, `env=0.9989`, `spec=0.9999`).
+
+Follow-up F-Zero fixes on 2026-12-28 corrected two pitch/one-shot semantics
+that affected every wet and dry channel comparison:
+
+- Drum descriptor byte 9 now controls Note Off receive (driver `sub_3A883`
+  -> voice+141 -> `sub_3A818`/`sub_36CE1`), instead of the incorrect
+  bytes-14/15 heuristic. Analog Kit note 28 now releases on Note Off in
+  148 ms like WDM/VST; note 61 remains a one-shot with byte 9 clear.
+- `sub_3459E` pitch-bend cents are cached on the Pitch Bend message
+  (`PartState::pitch_bend_cents`, driver part+280) with exact positive
+  clamp/floor arithmetic. RPN 0/0 and XG/GS bend-control edits update the
+  stored range for the next Pitch Bend only; `apply_rpn_nrpn` no longer
+  retroactively retunes active voices. This removed F-Zero channel 9's
+  one-semitone Analog Kit pitch error (RPN 0/0=3/2 after Pitch Bend max)
+  and channel 1's RPN range-32 mismatch (driver/VST clamp to 24).
+
+Final F-Zero full wet render: native/WDM `rms 1.0038 / env 0.9942 /
+spec 0.9995`, native/VST `rms 0.9679 / env 0.9828 / spec 0.9991`.
+Channel 9 (0-based ch8) native/WDM spectral cosine moved `0.9751 -> 0.9990`
+and native/VST `0.9742 -> 0.9988`; half-second per-window median spectral
+cosine moved `0.89 -> 0.996`. Fresh `revonly`/`choonly`/`varonly` isolation
+renders (all 19 SysEx retained) match VST spectral cosine `0.999` on
+ch1/ch2/ch5/ch7 except reverb-only ch10 `0.990`; chorus-only ch10 is `0.999`
+and variation-only `0.995`. Wet-only residual (`full - dry`) matches WDM
+within 1% RMS/0.3% spectral except reverb-heavy ch8 `.945` and ch11 `.974`
+vs VST (WDM/VST identical), i.e. the known VST Hall1/reference reverb and
+global level/bandwidth divergence, not native coefficient mapping. Final
+F-Zero per-channel numbers and remaining residual notes are in
 `docs/08-progress-ledger.md`.
 
 ## 2026-12-27 plugin-path note: family-3 variation-chain residual

@@ -891,8 +891,7 @@ void part_pan_levels(int pan, const uint8_t* elem,
 }
 
 int part_pitch_offset_cents(const PartState& p) {
-    const int delta = static_cast<int>(p.pitch_bend) - 8192;
-    const int bend = (delta * static_cast<int>(p.pitch_bend_range) * 100) / 8192;
+    const int bend = static_cast<int>(p.pitch_bend_cents);
     auto pitch_ctrl = [](uint8_t control, uint8_t value) -> int {
         int c = static_cast<int>(control) - 64;
         if (c < -24) c = -24;
@@ -4593,26 +4592,23 @@ void NativeEngine::all_notes_off_part(int channel) {
         }
         const int note = voice_note_[static_cast<size_t>(i)];
         if (voice_is_drum_[static_cast<size_t>(i)] != 0) {
-            // Match Note Off: one-shot percussion ignores release unless the
-            // XG drum setup explicitly sets Rcv Note Off=1.  All Notes Off
-            // must not truncate those samples either.
-            bool force_release = false;
+            // Driver sub_3A883 copies drum descriptor byte 9 into the voice
+            // receive-Note-Off flag; sub_3A818/sub_36CE1 honor Note Off only
+            // when that flag is nonzero. An explicit drum-setup Rcv Note Off
+            // override takes precedence. All Notes Off must not truncate
+            // one-shot samples either.
+            const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
+            bool receives_note_off = desc != nullptr && desc[9] != 0;
             if (note >= 0 && note < 128) {
                 const DrumSetupOverride* d = drum_setup_for(channel, note);
                 if (d != nullptr && (d->mask & (1u << 11)) != 0) {
-                    if (d->rcv_note_off == 0) {
-                        continue;
-                    }
-                    force_release = true;
+                    receives_note_off = d->rcv_note_off != 0;
                 }
             }
-            if (!force_release) {
-                const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
-                if (desc == nullptr || desc[14] != 0 || desc[15] != 0) {
-                    voice_note_[static_cast<size_t>(i)] = -1;
-                    voice_low_priority_[static_cast<size_t>(i)] = 1;
-                    continue;
-                }
+            if (!receives_note_off) {
+                voice_note_[static_cast<size_t>(i)] = -1;
+                voice_low_priority_[static_cast<size_t>(i)] = 1;
+                continue;
             }
         }
         voice_note_[static_cast<size_t>(i)] = -1;
@@ -5515,8 +5511,10 @@ void NativeEngine::apply_rpn_nrpn(int channel) {
             default: break;
         }
     }
-    // RPN pitch-range / fine / coarse changes affect sounding voices.
-    refresh_voice_pitch(channel);
+    // Driver sub_33964 updates stored RPN/NRPN state and descriptor bytes
+    // without refreshing sounding voices. Pitch-bend sensitivity is cached
+    // by apply_pitch_bend() on the next Pitch Bend message, and drum setup
+    // overrides apply to subsequent Note On events.
 }
 
 void NativeEngine::control_change(int midi_channel, int cc, int value) {
@@ -6901,19 +6899,6 @@ void NativeEngine::note_off_part(int channel, int note) {
                 static_cast<int>(part_last_velocity_[static_cast<size_t>(channel)]);
         }
     }
-    bool drum_force_release = false;
-    if (parts_[static_cast<size_t>(channel)].part_mode != 0 &&
-        note >= 0 && note < 128) {
-        const DrumSetupOverride* d = drum_setup_for(channel, note);
-        if (d != nullptr && (d->mask & (1u << 11)) != 0) {
-            // Explicit XG Drum Setup Rcv Note Off=0 ignores Note Off on
-            // one-shot drums; =1 forces release even for one-shot voices.
-            if (d->rcv_note_off == 0) {
-                return;
-            }
-            drum_force_release = true;
-        }
-    }
     // A Note Off releases the oldest active note instance for this key;
     // repeated same-key retriggers leave newer instances sounding, as the
     // driver does (verified with two-overlap / one-Note-Off probes).
@@ -6971,12 +6956,21 @@ void NativeEngine::note_off_part(int channel, int note) {
             voice_instance_[static_cast<size_t>(i)] != oldest_instance) {
             continue;
         }
-        if (voice_is_drum_[static_cast<size_t>(i)] != 0 && !drum_force_release) {
-            // Most drum samples are one-shot: the driver ignores Note Off
-            // unless descriptor bytes 14/15 are both zero (the sustaining
-            // XG drum voices such as roll/whistle, released at rate index 80).
+        if (voice_is_drum_[static_cast<size_t>(i)] != 0) {
+            // Driver sub_3A883 copies drum descriptor byte 9 into the voice
+            // receive-Note-Off flag. Most one-shot percussion descriptors
+            // clear it and ignore Note Off (e.g. Analog Kit note 61); notes
+            // with byte 9 set (e.g. note 28, roll/whistle voices) release on
+            // Note Off. An explicit drum-setup Rcv Note Off override wins.
             const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
-            if (desc == nullptr || desc[14] != 0 || desc[15] != 0) {
+            bool receives_note_off = desc != nullptr && desc[9] != 0;
+            if (note >= 0 && note < 128) {
+                const DrumSetupOverride* d = drum_setup_for(channel, note);
+                if (d != nullptr && (d->mask & (1u << 11)) != 0) {
+                    receives_note_off = d->rcv_note_off != 0;
+                }
+            }
+            if (!receives_note_off) {
                 // Let the one-shot ring out, but release its slot priority:
                 // if other notes exhaust the pool this voice is consumed
                 // before held/active voices and their channel reserves.

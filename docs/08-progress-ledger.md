@@ -12,6 +12,81 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-28 follow-up: F-Zero drum Note Off, cached pitch bend, and 32-bit CI
+
+- **Drum receive-Note-Off descriptor byte 9 (fixed):** Driver `sub_3A883`
+  copies drum descriptor byte 9 into voice+141; `sub_3A818`/`sub_36CE1`
+  honor MIDI Note Off only when voice+141 is nonzero. Native had instead
+  treated descriptor bytes 14/15 nonzero as the one-shot test. That matched
+  most one-shot drums by accident but misclassified Analog Kit note 28
+  (`desc[9]=1`, `desc[14]=30`, `desc[15]=127`): WDM/VST release it on Note
+  Off (tail RMS 31/32 at 0.15 s), while native ignored Note Off and let the
+  loud one-shot ring ~1.3 s (`rms 1391`, peak 11988). Note 61 has
+  `desc[9]=0`, so it remains a one-shot that ignores Note Off. MIDI Note Off
+  and CC123 All Notes Off now share the descriptor byte-9 rule (with an
+  explicit Drum Setup Rcv Note Off override taking precedence).
+- **Cached pitch-bend cents from `sub_3459E` (fixed):** Driver Pitch Bend
+  (`sub_321E8`) stores raw 14-bit bend, calls `sub_3459E` to clamp positive
+  full scale to `0x2000`, scale by `800 * (part+35 - 64)` cents and
+  arithmetic-shift right 16 into part+280, then marks voices dirty. RPN 0/0
+  data entry (`sub_33964`) and XG/GS bend-pitch-control edits only update the
+  stored range for the next Pitch Bend message; they do not recalculate
+  part+280 or retroactively retune sounding voices. Native recomputed bend
+  cents from the current range and called `refresh_voice_pitch()` on every
+  RPN/NRPN data entry. F-Zero channel 9 (0-based ch8) sends `Pitch Bend=max`
+  followed by RPN 0/0=3/2, so native shifted the whole Analog Kit part by an
+  extra semitone vs WDM/VST; the same issue affected channel 1's RPN 0/0=32
+  segment (driver/VST clamp to 24, native config opt-in used 32). Added
+  `PartState::pitch_bend_cents`, ported the exact `sub_3459E` arithmetic
+  (including floor for negative values), updated reset-controller handling,
+  and removed the spurious RPN/NRPN pitch refresh. Unit probes for RPN
+  values `(2,0)/(12,0)/(24,0)/(32,0)` before/after Pitch Bend now match WDM
+  and VST (WDM/VST clamp >24 to 24; native default matches). Added
+  `NativeEngine caches pitch-bend cents at Pitch Bend messages` and
+  `NativeEngine drum descriptor byte 9 controls Note Off release`.
+- **F-Zero post-fix metrics (all 19 SysEx preserved; full 175 s renders):**
+  full native/WDM `rms 1.0038 / env 0.9942 / spec 0.9995`; native/VST
+  `rms 0.9679 / env 0.9828 / spec 0.9991`.
+  Channel 9 (0-based ch8) native/WDM moved from
+  `0.9867/0.9938/0.9751` to `0.9980/0.9976/0.9990`, and native/VST from
+  `0.9213/0.9923/0.9742` to `0.9319/0.9920/0.9988`; half-second per-window
+  median spectral cosine moved from `0.89` to `0.996`. Per-channel table
+  remains:
+  - ch0 `1.0027/1.0000/1.0000` vs WDM, `.9761/.9844/1.0000` vs VST
+  - ch1 `1.0088/.9782/.9980` vs WDM, `.9545/.9692/.9976` vs VST
+  - ch2 `1.0053/.9971/.9997` vs WDM, `.9531/.9884/.9983` vs VST
+  - ch3 `1.0138/.9940/.9987` vs WDM, `.9377/.9914/.9972` vs VST
+  - ch4 `1.0052/.9974/.9998` vs WDM, `.9724/.9926/.9993` vs VST
+  - ch5 `1.0147/.9932/.9983` vs WDM, `.9446/.9914/.9967` vs VST
+  - ch6 `0.3714/.8631/.9331` vs WDM, `.7845/.9791/.9921` vs VST
+  - ch7 `1.0414/.9951/.9934` vs WDM, `1.0011/.9953/.9968` vs VST
+  - ch8 `0.9980/.9976/.9990` vs WDM, `.9319/.9920/.9988` vs VST
+  - ch9 `1.0091/.9970/.9982` vs WDM, `.9546/.9923/.9975` vs VST
+  - ch10 `1.0394/.9954/.9802` vs WDM, `.9511/.9870/.9936` vs VST
+  - ch11 `1.0029/.9989/.9994` vs WDM, `.8964/.9958/.9949` vs VST
+- **Effects isolation:** fresh `revonly`/`choonly`/`varonly` F-Zero renders
+  for ch1/2/5/7/10 preserve all SysEx. Spectral cosine vs VST: ch1
+  `.998/.998/.998`, ch2 `.999/.999/.999`, ch5 `.997/.997/.997`, ch7
+  `.997/.998/.997`, ch10 `.990/.999/.995` (reverb/chorus/variation).
+  Wet-only residual (full minus dry) matches WDM within 1% RMS/0.3%
+  spectral except reverb-heavy ch8 `.945` and ch11 `.974` vs VST (WDM/VST
+  identical wet-only spectral), and ch6 `.978` (WDM/VST wet `.895`). These
+  are VST-vs-original reverb/global-level/bandwidth reference divergences
+  (default Hall1 wet-only VST cosine ~0.96 documented in
+  `09-effect-parity-validation.md`), not native effect-coefficient errors.
+- **VST reference offsets documented:** simple piano note probes show VST
+  output ~3-4% louder, 171-172 samples later than WDM/native, and brighter
+  above 10 kHz (native/VST high-band energy ~0.23-0.48 on F-Zero channels);
+  WDM and native share the driver's 33.075->44.1 kHz linear-resampling path.
+  VST also clamps RPN 0/0 to 24 semitones like the driver (native extended
+  config is opt-in).
+- **32-bit CI stack overflow (fixed):** the new portamento and lag-free
+  controller tests held one or two `NativeEngine` objects plus `ParamTables`/
+  `StaticTables` in the same 32-bit stack frame and crashed at test entry.
+  Both test engines are now heap-allocated via `std::make_unique`; Windows
+  x86 Release ctest is 5/5 passed and `sxg_engine_alloc_tests` reports 18
+  cases / 311 assertions. Windows x64 Release build and ctest 5/5 passed.
+
 ## 2026-12-28 F-Zero per-channel parity findings (final)
 
 - **Reference setup**: `F-Zero_GX_Intro.mid` filtered per MIDI channel with all
@@ -1007,9 +1082,9 @@ engine feature. The portable native engine and CLAP/VST plugins are unchanged.
   byte `+9` set (analog/standard kit notes 26/28/29/71/72, including drum
   roll and whistles) enter release on Note Off. Open hi-hat A#2 (note 46)
   ignores Note Off and is stopped by group-1 hi-hat choke (42/44/46) or its
-  preset envelope. This parallels the S-YXG50 engine rule where descriptor
-  bytes 14/15 both zero mark sustaining roll/whistle drums while other drum
-  presets are one-shot.
+  preset envelope. This matches the S-YXG50 engine rule: descriptor byte 9 is
+  copied to voice+141 and solely controls whether Note Off is honored
+  (descriptor bytes 14/15 are release/decay parameters).
 - **Voice-slot release:** Added `active_voice_count()` and tests proving a
   completed one-shot frees its slot and a released sustaining drum returns
   to zero active voices. Real SGP2.OLD dry probes of bank 127/0 program 25
@@ -1030,10 +1105,10 @@ engine feature. The portable native engine and CLAP/VST plugins are unchanged.
 - Added `NativeEngine::active_voice_count()` exposing the existing voice-pool
   `active_count` for test/diagnostic parity with `Sgp2Engine`.
 - Added a synthetic SXG50 drum-metadata test in `sxg_engine_alloc_tests`:
-  a one-shot drum voice (descriptor bytes 14/15 nonzero) ignores Note Off,
-  remains active with count 1, then retires and drops the count to 0 when its
-  sample reaches the end. Existing reservation/low-priority stealing tests
-  remain in place.
+  a one-shot drum voice (descriptor byte 9 clear; bytes 14/15 still carry
+  release/decay data) ignores Note Off, remains active with count 1, then
+  retires and drops the count to 0 when its sample reaches the end. Existing
+  reservation/low-priority stealing tests remain in place.
 
 ### SGP2 low-priority voice stealing and polyphony cap (DONE)
 
@@ -1965,7 +2040,7 @@ fully wired into normal playback.
 | CC100/101 RPN LSB/MSB | DONE | Pitch bend range, fine tune, coarse tune, and null selection; receiving either byte clears the NRPN selector. Both RPN nibbles must be populated before CC6/38 applies. |
 | CC120 All Sounds Off | DONE | Immediately deactivates voices without changing controller state, including one-shot percussion. |
 | CC121 Reset All Controllers | DONE | Resets modulation, expression, pedals, pitch bend, pressure, portamento control; retains RPN/NRPN values as manual specifies. |
-| CC123 All Notes Off | DONE | Defers release under Hold1/Sostenuto; one-shot drum voices (descriptor bytes 14/15 not both zero) are preserved unless XG Drum Setup Rcv Note Off=1 forces release, matching Note Off. |
+| CC123 All Notes Off | DONE | Defers release under Hold1/Sostenuto; drum voices with receive-Note-Off descriptor byte 9 clear are preserved unless XG Drum Setup Rcv Note Off=1 forces release, matching Note Off. |
 | CC124/125 Omni Off/On | IGNORED (parity) | Original-driver probes with Omni On/Off before notes show no routing/output difference beyond All Notes Off; native performs the All Notes Off channel-mode action without adding an unsupported Omni receive state. |
 | CC126/127 Mono/Poly | DONE | `mono_poly` stored; Mono releases the part's active notes before each new note-on and Poly restores normal allocation; verified with mono note-steal probe. Exact original legato priority variants remain approximate. |
 | Program Change | PARTIAL | Player/engine program change, GM/SysEx receive restrictions and drum-set reset work; full XG/GS bank+tone-map interaction is incomplete. |
@@ -2048,7 +2123,7 @@ fully wired into normal playback.
 | Element LFO (amp/filter/speed/delay) | DONE | Element bytes 5/7/11/12 plus part vibrato rate/depth/delay (`sub_375ED`/`sub_32A77`) initialize LFO tables, amp/filter/pitch depths (`field92`/96/100, 348/352/344), speed (`field300`) and wave tables; controller PMOD/FMOD/AMOD matrices refresh live voices. Probe rates/delays match original/VST. |
 | Voice auto-spare at near-silence | DONE | After rendering, active voices in stage <2 with `0x05FF0000 < field64 < stage target` are stolen into the spare/work list via `sub_16D60`-equivalent `steal_voice`, freeing the active slot immediately. Fixes sustain-target voice accumulation and random note stealing in long playback (`ST-Icarus_theme--enhanced.mid`: peak active 191, zero steals). |
 | Drum special attack modes | DONE | Descriptor byte 13 values above 94 are no longer clamped to 94; the `sub_3C52C` wrapped special attack mode uses stage-0 target 0, stage-1 silent target `0x07F80000`, stage-0 rate from the wrapped attack index (`table47cc0[attack & 0x7F]`), and stage-1 rate from descriptor byte 15. Fixes the looping body on XG drum notes G#1/B1/C2 (notes 20/23/24), whose dry envelope now ends in ~10–20 ms like original. |
-| Drum note-off / one-shot rule | DONE | Descriptor bytes 14 and 15 are both zero only for sustaining XG drum voices (e.g. roll F1, whistle B4/C5). Those release on Note Off at rate index 80 (unless Drum Setup Rcv Note Off=0); all other drum descriptors are one-shot and ignore Note Off. GS/XG drum kits use the same descriptor rule; NRPN/CC75 decay still applies to one-shots. |
+| Drum note-off / one-shot rule | DONE | Driver `sub_3A883` copies descriptor byte 9 into voice+141; voices with byte 9 clear are one-shot and ignore Note Off, while byte 9 set (e.g. roll/whistle, Analog Kit note 28) releases at rate index 80 (unless Drum Setup Rcv Note Off=0). GS/XG drum kits use the same descriptor rule; NRPN/CC75 decay still applies to one-shots. |
 | Default channel 10 drum initialization | DONE | Engine/wrappers initialize part 10 bank MSB 127; default-note probe matches the original drum output rather than piano. GM always treats channel 10 as drums; GS uses SysEx part-mode/channel selection with channel 10 drum by default. In XG mode the default drum part stays on drums when Bank Select would choose a melodic bank unless `channel10_melodic_bank_select=true` is set in `config.ini`. |
 | Effects/aftertouch/MW/bend modulation | DONE | Full XG MW/Bend/CAT/PAT/AC1/AC2 direct pitch/filter/amplitude matrices (driver cutoff-word scale for filter) and PMOD/FMOD/AMOD LFO matrices wired and probed against original/VST; GS 40 2n mapping shared. |
 | Polyphony defaults | DONE | Native engine/players default 512 and clamp 32..512; `config.ini` `polyphony` overrides it for native play/tool/CLAP when CLI `--poly` is absent; SGP2 CLI clamps 32..64. |
@@ -2316,10 +2391,10 @@ This section supersedes older status cells below where they conflict.
   voice/drum tables; power-on/XG reset use XG mode.
 - **Drum addressing**: drum setup pitch/level/pan/sends/filter/EG fields,
   Rcv Note On/Off, descriptor-based one-shot/sustaining note-off behavior,
-  and the GS drum-set map are wired. Descriptor bytes 14/15 both zero mark
-  sustaining drum voices (roll F1, whistles B4/C5) which release at rate
-  index 80; nonzero descriptors are one-shots that ignore Note Off while
-  still honoring NRPN/CC75 decay. NRPN `01 64` updates drum decay rates for
+  and the GS drum-set map are wired. Descriptor byte 9 marks the receive-Note-Off flag copied to
+  voice+141: clear means one-shot (ignores Note Off), set means release at
+  rate index 80, while NRPN/CC75 decay still applies to one-shots. NRPN
+  `01 64` updates drum decay rates for
   new notes and active drum voices, including the delayed decay rate.
 - **Native players/CLI/CLAP**: all SysEx messages are forwarded to
   `NativeEngine::sysex`; reset messages also clear the local part/bank state in

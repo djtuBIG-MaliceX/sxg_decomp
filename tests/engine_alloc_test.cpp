@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <numeric>
 #include <vector>
 
@@ -22,7 +23,8 @@ void put_le32(std::vector<uint8_t>& data, size_t offset, uint32_t value) {
     data[offset + 3] = static_cast<uint8_t>((value >> 24) & 0xFF);
 }
 
-std::vector<uint8_t> make_native_drum_metadata() {
+std::vector<uint8_t> make_native_drum_metadata(uint8_t receive_note_off = 0,
+                                                uint32_t b_after = 0) {
     std::array<uint32_t, 17> sizes{};
     sizes[1] = 128;  // XG drum program map (bank 127)
     sizes[4] = 256;  // kit block 0 (note -> descriptor offset)
@@ -43,14 +45,15 @@ std::vector<uint8_t> make_native_drum_metadata() {
     data[offsets[4] + 60 * 2 + 1] = 0;
     uint8_t* desc = data.data() + offsets[5];
     desc[1] = 60;    // base key candidate
+    desc[9] = receive_note_off;  // voice receive-Note-Off flag
     desc[14] = 100;  // release rate index
-    desc[15] = 1;    // nonzero delayed decay -> one-shot drum
+    desc[15] = 1;    // nonzero delayed decay
     desc[18] = 60;   // root key
     desc[19] = 0;
     desc[20] = 2;    // a_before = 2 frames
-    desc[21] = 0;
-    desc[22] = 0;
-    desc[23] = 0;    // b_after = 0 -> one-shot stop at anchor
+    desc[21] = static_cast<uint8_t>((b_after >> 16) & 0xFF);
+    desc[22] = static_cast<uint8_t>((b_after >> 8) & 0xFF);
+    desc[23] = static_cast<uint8_t>(b_after & 0xFF);
     desc[24] = 0;
     desc[25] = 0;
     desc[26] = 16;   // anchor = 16 bytes
@@ -346,6 +349,45 @@ TEST_CASE("Drum Setup NRPNs keep default channel 10 separate from other channels
     engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x30, 49, 0x00, 0x1E, 0xF7});
     CHECK(engine.drum_setup(49).pitch_coarse == 30);
     CHECK(engine.drum_setup_shared(49).pitch_coarse == 60);
+}
+
+TEST_CASE("NativeEngine caches pitch-bend cents at Pitch Bend messages") {
+    ConfiguredEngine fixture;
+    auto& engine = fixture.engine;
+    engine.control_change(0, 101, 0);
+    engine.control_change(0, 100, 0);
+    engine.control_change(0, 6, 2);
+    engine.control_change(0, 38, 0);
+    engine.pitch_bend(0, 0x7F, 0x7F);
+    // Driver sub_3459E clamps positive full scale to 8192 and scales by
+    // 800 * range cents with an arithmetic >> 16.
+    CHECK(engine.part(0).pitch_bend_cents == 200);
+
+    // RPN 0/0 updates the stored range for the next Pitch Bend message only;
+    // it does not retune the cached bend or already-sounding voices.
+    engine.control_change(0, 101, 0);
+    engine.control_change(0, 100, 0);
+    engine.control_change(0, 6, 3);
+    engine.control_change(0, 38, 2);
+    CHECK(engine.part(0).pitch_bend_range == 3);
+    CHECK(engine.part(0).pitch_bend_cents == 200);
+    engine.pitch_bend(0, 0x7F, 0x7F);
+    CHECK(engine.part(0).pitch_bend_cents == 300);
+
+    // Negative full scale uses floor arithmetic and a fresh Pitch Bend.
+    engine.pitch_bend(0, 0, 0);
+    CHECK(engine.part(0).pitch_bend_cents == -300);
+
+    // Driver RPN 0/0 clamps range to 24 unless extended mode is enabled.
+    engine.control_change(0, 6, 32);
+    engine.control_change(0, 38, 0);
+    CHECK(engine.part(0).pitch_bend_range == 24);
+    engine.pitch_bend(0, 0x7F, 0x7F);
+    CHECK(engine.part(0).pitch_bend_cents == 2400);
+
+    engine.control_change(0, 121, 0);
+    CHECK(engine.part(0).pitch_bend == 8192);
+    CHECK(engine.part(0).pitch_bend_cents == 0);
 }
 
 TEST_CASE("NativeEngine XG/GS pitch bend SysEx honor allow_extended_pitch_bend") {
@@ -703,6 +745,42 @@ TEST_CASE("NativeEngine mono release completion frees the voice slot") {
     CHECK(engine.active_voice_count() == 1);
 }
 
+TEST_CASE("NativeEngine drum descriptor byte 9 controls Note Off release") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    std::vector<uint8_t> wave(4096, 0x80);
+
+    auto release_target_after_note_off = [&](uint8_t receive_note_off) {
+        auto meta = sxg::Metadata::parse(
+            make_native_drum_metadata(receive_note_off, 1000));
+        auto engine = std::make_unique<sxg::NativeEngine>();
+        engine->configure(params, render, wave, &meta);
+        engine->set_sample_rate(44100);
+        REQUIRE(engine->note_on(9, 60, 100, 0x7F, 0, 0));
+        auto* voice = engine->params().voices[0];
+        REQUIRE(voice != nullptr);
+        engine->note_off(9, 60);
+        uint32_t target = 0;
+        std::memcpy(&target, voice->bytes.data() + 264, sizeof(target));
+        return std::make_pair(target, engine->active_voice_count());
+    };
+
+    // Driver sub_3A883 copies drum descriptor byte 9 into voice+141.
+    // Nonzero means Note Off releases the voice (even though bytes 14/15
+    // carry release/decay data, as in Analog Kit note 28).
+    const auto released = release_target_after_note_off(1);
+    CHECK(released.first == 0x07F80000u);
+    CHECK(released.second == 1);
+
+    // Clear byte 9 keeps the one-shot sounding on Note Off; the slot frees
+    // only when the sample finishes.
+    const auto ignored = release_target_after_note_off(0);
+    CHECK(ignored.first == 0u);
+    CHECK(ignored.second == 1);
+}
+
 TEST_CASE("NativeEngine one-shot drum voices retire and free active slots") {
     sxg::ParamTables params = sxg::parse_param_tables(
         sxg::embedded::param_tables, sxg::embedded::param_tables_size);
@@ -941,32 +1019,32 @@ TEST_CASE("NativeEngine portamento uses the driver source-key sample base") {
     {
         auto meta = sxg::Metadata::parse(
             make_native_melodic_split_metadata(0, 64, 64, 63));
-        sxg::NativeEngine engine;
-        engine.configure(params, render, wave, &meta);
-        engine.set_sample_rate(44100);
-        engine.set_lag_free_controllers(true);
-        REQUIRE(engine.note_on(0, 65, 100, 0, 0, 0));
+        auto engine = std::make_unique<sxg::NativeEngine>();
+        engine->configure(params, render, wave, &meta);
+        engine->set_sample_rate(44100);
+        engine->set_lag_free_controllers(true);
+        REQUIRE(engine->note_on(0, 65, 100, 0, 0, 0));
         uint32_t source_anchor = 0, source_pitch = 0;
-        REQUIRE(first_voice(engine, &source_anchor, &source_pitch));
+        REQUIRE(first_voice(*engine, &source_anchor, &source_pitch));
         REQUIRE(source_anchor == 64);
-        engine.all_sound_off(0);
-        REQUIRE(engine.active_voice_count() == 0);
+        engine->all_sound_off(0);
+        REQUIRE(engine->active_voice_count() == 0);
 
-        engine.control_change(0, 65, 127);
-        engine.control_change(0, 5, 15);
-        REQUIRE(engine.note_on(0, 50, 100, 0, 0, 0));
+        engine->control_change(0, 65, 127);
+        engine->control_change(0, 5, 15);
+        REQUIRE(engine->note_on(0, 50, 100, 0, 0, 0));
         uint32_t new_anchor = 0, initial_pitch = 0;
-        REQUIRE(first_voice(engine, &new_anchor, &initial_pitch));
+        REQUIRE(first_voice(*engine, &new_anchor, &initial_pitch));
         // Descending portamento selects the higher/source key's record and
         // starts at the source pitch word.
         CHECK(new_anchor == 64);
         CHECK(initial_pitch == source_pitch);
         std::vector<int16_t> pcm(512 * 2, 0);
         for (int block = 0; block < 12; ++block) {
-            engine.render_block(512, pcm.data());
+            engine->render_block(512, pcm.data());
         }
         uint32_t final_anchor = 0, final_pitch = 0;
-        REQUIRE(first_voice(engine, &final_anchor, &final_pitch));
+        REQUIRE(first_voice(*engine, &final_anchor, &final_pitch));
         CHECK(final_anchor == 64);
         CHECK(final_pitch != source_pitch);
     }
@@ -975,15 +1053,15 @@ TEST_CASE("NativeEngine portamento uses the driver source-key sample base") {
         // first note, note 50 uses source key 60 for the sample/pitch base.
         auto meta = sxg::Metadata::parse(
             make_native_melodic_split_metadata(0, 64, 64, 55));
-        sxg::NativeEngine engine;
-        engine.configure(params, render, wave, &meta);
-        engine.set_sample_rate(44100);
-        engine.set_lag_free_controllers(true);
-        engine.control_change(0, 65, 127);
-        engine.control_change(0, 5, 15);
-        REQUIRE(engine.note_on(0, 50, 100, 0, 0, 0));
+        auto engine = std::make_unique<sxg::NativeEngine>();
+        engine->configure(params, render, wave, &meta);
+        engine->set_sample_rate(44100);
+        engine->set_lag_free_controllers(true);
+        engine->control_change(0, 65, 127);
+        engine->control_change(0, 5, 15);
+        REQUIRE(engine->note_on(0, 50, 100, 0, 0, 0));
         uint32_t anchor = 0, pitch = 0;
-        REQUIRE(first_voice(engine, &anchor, &pitch));
+        REQUIRE(first_voice(*engine, &anchor, &pitch));
         CHECK(anchor == 64);  // source key 60 lies in the upper record
     }
 }
@@ -996,12 +1074,12 @@ TEST_CASE("NativeEngine lag_free_controllers gates rotation and dirty paths") {
     auto meta = sxg::Metadata::parse(
         make_native_melodic_split_metadata(0, 64, 64, 63));
     std::vector<uint8_t> wave(256, 0);
-    sxg::NativeEngine engine;
-    engine.configure(params, render, wave, &meta);
-    engine.set_sample_rate(44100);
-    engine.set_lag_free_controllers(false);
-    REQUIRE(engine.note_on(0, 60, 100, 0, 0, 0));
-    auto* voice = engine.params().voices[0];
+    auto engine = std::make_unique<sxg::NativeEngine>();
+    engine->configure(params, render, wave, &meta);
+    engine->set_sample_rate(44100);
+    engine->set_lag_free_controllers(false);
+    REQUIRE(engine->note_on(0, 60, 100, 0, 0, 0));
+    auto* voice = engine->params().voices[0];
     REQUIRE(voice != nullptr);
     auto read_u32 = [voice](int off) {
         uint32_t value = 0;
@@ -1010,12 +1088,12 @@ TEST_CASE("NativeEngine lag_free_controllers gates rotation and dirty paths") {
     };
 
     const uint32_t gain_before = read_u32(244);
-    engine.control_change(0, 11, 64);
+    engine->control_change(0, 11, 64);
     CHECK(read_u32(244) == gain_before);
     std::vector<int16_t> pcm(512 * 2, 0);
     bool gain_updated = false;
     for (int block = 0; block < 10; ++block) {
-        engine.render_block(512, pcm.data());
+        engine->render_block(512, pcm.data());
         if (read_u32(244) != gain_before) {
             gain_updated = true;
             break;
@@ -1024,22 +1102,22 @@ TEST_CASE("NativeEngine lag_free_controllers gates rotation and dirty paths") {
     CHECK(gain_updated);
 
     const uint32_t pitch_before = read_u32(340);
-    engine.pitch_bend(0, 0, 0x60);
+    engine->pitch_bend(0, 0, 0x60);
     CHECK(read_u32(340) == pitch_before);
-    engine.render_block(512, pcm.data());
+    engine->render_block(512, pcm.data());
     CHECK(read_u32(340) != pitch_before);
 
     // lag_free_controllers=true restores immediate updates and flushes any
     // deferred dirty refresh pending from the false path.
     const uint32_t pitch_second = read_u32(340);
-    engine.pitch_bend(0, 0, 0x30);
+    engine->pitch_bend(0, 0, 0x30);
     CHECK(read_u32(340) == pitch_second);
-    engine.set_lag_free_controllers(true);
+    engine->set_lag_free_controllers(true);
     CHECK(read_u32(340) != pitch_second);
     const uint32_t gain_second = read_u32(244);
-    engine.control_change(0, 11, 127);
+    engine->control_change(0, 11, 127);
     CHECK(read_u32(244) != gain_second);
     const uint32_t pitch_third = read_u32(340);
-    engine.pitch_bend(0, 0, 0x40);
+    engine->pitch_bend(0, 0, 0x40);
     CHECK(read_u32(340) != pitch_third);
 }
