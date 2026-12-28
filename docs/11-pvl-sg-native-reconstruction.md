@@ -497,3 +497,32 @@ the Win32 Release build compiles and renders cleanly.
 - Limit: initial macOS ARM64 execution was verified by the GitHub Actions job
   rather than locally; the same high-arena code path was exercised natively on
   Linux x64 with `SXG_FORCE_HIGH_ARENA` before the local macOS 26.6.2 sweep.
+
+### 2026-12-29 wasm32 PVL/SG enablement and portability fixes
+
+- The browser/WASM frontend now instantiates `PluginRouter` with PVL and SG
+  enabled by default and exposes plugin status plus incremental live MIDI
+  rendering (`sxg_wasm_*` ABI); see the progress ledger for the UI/Web MIDI
+  work.
+- `native/sxg_low_arena.hpp` maps PVL/SG arenas from Emscripten linear memory
+  with a null-hint `mmap` (Emscripten's mmap rejects address hints).
+- Five PVL packet builders (`sub_C01A4210`, `sub_C01A42C0`, `sub_C01A4340`,
+  `sub_C01A43C0`, `sub_C01A4440`) relied on MSVC x86 stack adjacency: a 2-byte
+  local array followed by chars was passed as a 5-byte packet. They now use
+  explicit `uint8_t packet[5]` buffers matched to the original IDA stack
+  offsets (byte 0 status, byte 1 constant 0/1/2/3/6, byte 2 computed data,
+  bytes 3–4 14-bit value).
+- `off_C00E4230` is now typed `int (*)[16384]` instead of `[4942]`; the
+  translated code accesses indices up to ~10009 and part tables up to
+  `9835 + 16*15`, which Clang treats as out-of-bounds GEP UB under
+  optimization (crashed wasm `pvl_send_long` on E_Kleine). `dword_C0095F10`
+  is a plain `uint32_t*`, and unaligned 32-bit relocation/function-table
+  stores use `memcpy`.
+- Scalar PVL `pvl_mm_cvt_ps2pi` uses explicit `floorf` + NaN/range handling
+  instead of fenv rounding because Emscripten's musl fenv is a no-op. Native
+  x86/x64/ARM builds retain their fenv/MXCSR/FPCR rounding; wasm scalar
+  support-function double math remains nearest-rounded, so native remains the
+  bit-exact reference.
+- Verified in the Emscripten Release build (Node smoke/ABI tests) and headless
+  Chromium (offline PVL/SG renders, Web MIDI live stream). Native
+  `sxg_plugin_tests` (6 cases, 7005 assertions) still pass.

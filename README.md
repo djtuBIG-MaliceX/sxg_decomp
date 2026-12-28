@@ -44,8 +44,8 @@ cmake --build build-win64 --config Release
 ## WebAssembly / browser build
 
 The native engines also build with Emscripten as a memory-only WebAssembly
-module for browser rendering (AWM2 and SGP2; no copyrighted ROM files are
-included). With the Emscripten SDK active:
+module for browser rendering (AWM2, SGP2, and the portable PVL/SG plugin
+engines; no copyrighted ROM files are included). With the Emscripten SDK active:
 
 ```bash
 emcmake cmake -S . -B build-emscripten -G Ninja -DCMAKE_BUILD_TYPE=Release -DSXG_BUILD_TESTS=OFF -DSXG_BUILD_CLAP=OFF
@@ -59,15 +59,18 @@ node web/smoke_test.js build-emscripten/native/sxg_native_wasm.js
 
 Open the page over HTTP(S) (for example `python -m http.server` in that
 directory), select your local metadata/wave-bank `.tbl` files and a MIDI file,
-then render and audition or download the WAV. The Node CLI targets
-(`sxg_native_play.js`, `sxg_native_tool.js`) also build with raw filesystem
-access for offline smoke tests. The browser build currently exposes the core
-AWM2/SGP2 engines; PVL/SG plugin cores remain available to the native desktop
-targets.
+then render and audition or download the WAV.
+
+Web MIDI real-time playback is also supported: enable Web MIDI,
+select an input port, and start live playback; 512-frame blocks are rendered by
+`sxg_wasm_live_*` and streamed through an AudioWorklet (ScriptProcessor
+fallback). On wasm32 the PVL/SG arenas are allocated from the wasm heap and the
+scalar PVL core uses explicit floor conversion because Emscripten's fenv has no
+dynamic rounding mode, so it might run slower than usual.
 
 ## CI builds
 
-[`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) builds and tests the portable native targets on Windows, Linux x86/x64, macOS x64/ARM64, and Emscripten/WebAssembly; the Linux ARMv7/ARM64 jobs cross-compile the portable native CLI tools and CLAP plugin only, and the Emscripten job runs the Node WASM smoke test and publishes `sxg_decomp-web-wasm.tar.gz`. All nightly builds made available as they're committed. Nightly archives are published as `sxg_decomp-*` (`sxg_decomp-windows-x86.zip`, `sxg_decomp-windows-x64.zip`, `sxg_decomp-windows-arm64.zip`, `sxg_decomp-linux-x86.tar.gz`, `sxg_decomp-linux-x64.tar.gz`, `sxg_decomp-linux-armv7.tar.gz`, `sxg_decomp-linux-arm64.tar.gz`, `sxg_decomp-macos-x64.tar.gz`, `sxg_decomp-macos-arm64.tar.gz`, `sxg_decomp-web-wasm.tar.gz`). The Windows ARM64, Linux ARM, macOS x64, and macOS ARM64 archives contain the portable native CLI tools and CLAP plugin; the original-driver/VST players and workers are x86-only and omitted (Windows ARM64 also omits the VST2 wrapper).
+[`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) builds and tests the portable native targets on Windows, Linux x86/x64, macOS x64/ARM64, and Emscripten/WebAssembly, per commit to master.
 
 ### Linux and macOS support
 

@@ -265,6 +265,11 @@ static inline void pvl_mm_setcsr(unsigned int value) { (void)value; }
 #define _mm_getcsr pvl_mm_getcsr
 #define _mm_setcsr pvl_mm_setcsr
 
+/* The scalar core normally relies on the C floating-point environment to
+ * emulate the PVL render section's MXCSR/x87 round-down + FTZ state.  wasm
+ * has no dynamic rounding mode (musl's fenv is a no-op), so the one
+ * rounding-sensitive conversion path below uses floorf directly. */
+
 static inline pvl_m64 pvl_m_from_int(int value) {
     return simde_mm_cvtsi32_si64(value);
 }
@@ -316,10 +321,11 @@ static inline pvl_m64 pvl_mm_cvt_ps2pi(__m128 a) {
     int32_t packed[2];
     simde_mm_storeu_ps(lanes, a);
     for (int i = 0; i < 2; ++i) {
-        float rounded = nearbyintf(lanes[i]);
-        if (rounded <= -2147483648.0f) {
-            packed[i] = INT32_MIN;
-        } else if (rounded >= 2147483647.0f) {
+        // The PVL render section runs with x87/MXCSR round-down; emulate the
+        // conversion rounding explicitly instead of relying on fenv, which is
+        // a no-op on wasm32.
+        float rounded = floorf(lanes[i]);
+        if (!(rounded >= -2147483648.0f) || rounded >= 2147483648.0f) {
             packed[i] = INT32_MIN;
         } else {
             packed[i] = (int32_t)rounded;

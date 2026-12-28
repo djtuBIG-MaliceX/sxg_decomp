@@ -12,6 +12,55 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-29 WASM PVL/SG engines, Web MIDI live playback, and PVL wasm crash fix
+
+- **WASM PVL/SG ABI + UI (DONE):** `native/sxg_wasm.cpp` now builds a
+  `PluginRouter` alongside the AWM2/SGP2 base engine and enables PVL and SG by
+  default (matching the desktop defaults). Added
+  `sxg_wasm_create_with_options(..., pvl, sg)`, `sxg_wasm_plugin_status`
+  (bit 0 PVL active, bit 1 SG enabled, bit 2 SG model configured), and the
+  incremental live-session ABI `sxg_wasm_live_start` /
+  `sxg_wasm_live_midi` / `sxg_wasm_live_render` / `sxg_wasm_live_stop`.
+  Live render accepts arbitrary frame counts and emits 16-frame-aligned
+  internal blocks (carry buffer keeps leftover frames), routing PVL/SG planes
+  through the same `PluginBus` path as the desktop players. `web/index.html`
+  is plain serif HTML with PVL/SG checkboxes, offline WAV rendering with plugin
+  status, and Web MIDI live playback: MIDI messages are dispatched through
+  `sxg_wasm_live_midi` and 512-frame blocks are streamed through an
+  AudioWorklet (ScriptProcessor fallback). Added All notes off (CC120/123) and
+  unaligned-block handling. `web/smoke_test.js` checks all 12 exports.
+- **PVL wasm crash and portability fixes (DONE):** the wasm build crashed in
+  `pvl_send_long` during E_Kleine XG SysEx setup. Two latent issues in
+  `native/sxg_pvl_core.c`: (1) the MIDI packet builders `sub_C01A4210`,
+  `sub_C01A42C0`, `sub_C01A4340`, `sub_C01A43C0`, `sub_C01A4440` declared a
+  2-byte stack array followed by scalar locals and passed 5 bytes to
+  `sub_C01A40D0` (relying on MSVC x86 stack layout; clang/wasm treats the
+  over-read as UB and miscompiles); they now build explicit `uint8_t packet[5]`
+  buffers in the intended byte order; (2) `pvl_off_C00E4230` was typed
+  `int (*)[4942]` but indexes up to ~10009+ (`[5880]`, `[8831]`, part tables
+  up to `9835 + 16*15`), which clang optimized as out-of-bounds GEP poison on
+  wasm; raised the bound to `[16384]` and made `dword_C0095F10` a plain
+  `uint32_t*`. Relocation/function-table/arena-leave 32-bit stores now use
+  `memcpy` (honor unaligned offsets). `sxg_low_arena.hpp` has an explicit
+  Emscripten branch (null-hint `mmap` from wasm linear memory; Emscripten
+  rejects address hints). `sxg_pvl_simd.h` replaces `nearbyintf` in
+  `pvl_mm_cvt_ps2pi` with explicit `floorf` plus NaN/out-of-range handling,
+  matching the render section's round-down mode independent of fenv (Emscripten
+  musl fenv is a no-op). Scalar `pvl_mm_cvt_pi2ps`/support-function double math
+  still uses default round-to-nearest on wasm, so wasm PVL output is
+  approximate versus the native SSE2 reference (E_Kleine 8 s wasm RMS 1967 vs
+  native 1957, correlation 0.90), while SG output matches native bit-identically.
+- **Verification:** Emscripten 6.0.0 Release configure/build; `node
+  web/smoke_test.js` (`exports=12`) and a Node ABI test: E_Kleine PVL offline
+  8 s peak 18180 / RMS 1967 with `plugin_status=1`; SG_koi PVL+SG 4 s peak
+  7406 / RMS 1026 (`plugin_status=7`) matching native; base E_Kleine fallback
+  `status=0`; live PVL note + unaligned 100/37-frame live renders + live stop
+  error handling pass. Headless Chromium UI test: offline E_Kleine 8 s and
+  SG_koi 4 s renders, Web MIDI mock input enable/select, AudioWorklet live
+  stream producing nonzero PCM for PVL and SG model SysEx, panic/stop cleanup,
+  no console errors. Native `sxg_plugin_tests` passes 6 cases / 7005
+  assertions after the PVL core fixes.
+
 ## 2026-12-29 GM2 Universal SysEx and SGP2 GS controller matrix parity
 
 - **Original SGP2.OLD dispatch audit (REA/IDA):** real-time Universal sysEx

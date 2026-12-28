@@ -796,7 +796,7 @@ jobs:
           - \`sxg_decomp-linux-arm64.tar.gz\` — 64-bit ARM64 (AArch64) Linux native CLI tools and CLAP plugin
           - \`sxg_decomp-macos-x64.tar.gz\` — 64-bit Intel macOS native CLI tools and CLAP plugin (CoreAudio/CoreMIDI)
           - \`sxg_decomp-macos-arm64.tar.gz\` — 64-bit Apple Silicon macOS native CLI tools and CLAP plugin (CoreAudio/CoreMIDI)
-          - \`sxg_decomp-web-wasm.tar.gz\` — WebAssembly browser renderer (`web/index.html`, memory-only AWM2 + SGP2 ABI) and Node CLI modules
+          - \`sxg_decomp-web-wasm.tar.gz\` — WebAssembly browser renderer (`web/index.html`, memory-only AWM2 + SGP2 + PVL/SG ABI with Web MIDI live playback) and Node CLI modules
           - \`SHA256SUMS\` — SHA-256 checksums
 
           Archives contain the sample \`config.ini\` and \`LICENSE.md\`. They do **not** include the copyrighted original binaries (such as \`sxgxgwdm.sys\`, \`S-YXG50.dll\`, \`sxgapi32.dll\`) or wavetable ROMs (\`sxgbin*.tbl\`, \`sxgwave*.tbl\`, \`sxgmasys.tbl\`). Supply those files locally alongside the executables or point \`SYXG50_DATA_DIR\` at them.

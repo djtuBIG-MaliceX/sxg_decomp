@@ -93,6 +93,17 @@ inline void* allocate_low_arena(size_t size, uintptr_t first_hint) {
     }
 #endif
     return nullptr;
+#elif defined(__EMSCRIPTEN__)
+    // wasm32 pointers are 32-bit linear-memory addresses, so a normal heap
+    // mapping is already a valid low arena. Emscripten's mmap rejects address
+    // hints; pass a null hint and let it allocate from the wasm heap.
+    (void)first_hint;
+    void* pointer = ::mmap(nullptr, size, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (pointer == MAP_FAILED) {
+        return nullptr;
+    }
+    return pointer;
 #elif defined(_WIN32)
     const uintptr_t hints[] = {first_hint, 0x10000000u, 0x14000000u,
                                0x18000000u, 0x20000000u, 0x28000000u,

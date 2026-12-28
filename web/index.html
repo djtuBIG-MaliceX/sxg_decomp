@@ -3,94 +3,80 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SXG Native — WASM Renderer</title>
+  <title>SXG Native — WebAssembly Renderer</title>
   <style>
-    :root { color-scheme: dark; }
-    * { box-sizing: border-box; }
     body {
-      margin: 0;
-      min-height: 100vh;
-      background: #0f1115;
-      color: #e6e9ef;
-      font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+      font-family: Georgia, "Times New Roman", serif;
+      line-height: 1.45;
+      max-width: 52rem;
+      margin: 2rem auto;
+      padding: 0 1rem;
     }
-    main { max-width: 760px; margin: 0 auto; padding: 32px 20px 48px; }
-    h1 { margin: 0 0 8px; font-size: 1.55rem; font-weight: 650; letter-spacing: -0.01em; }
-    .sub { margin: 0 0 24px; color: #9aa3b2; }
-    .panel {
-      background: #171a21;
-      border: 1px solid #2a303b;
-      border-radius: 12px;
-      padding: 20px;
-      display: grid;
-      gap: 14px;
-    }
-    label.field { display: grid; gap: 6px; color: #c8cfdb; }
-    label.field span { font-size: 0.86rem; text-transform: uppercase; letter-spacing: 0.04em; color: #95a0b1; }
-    input[type="file"] {
-      width: 100%;
-      padding: 9px 10px;
-      background: #10131a;
-      color: #cfd6e2;
-      border: 1px solid #303746;
-      border-radius: 8px;
-    }
-    .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
-    .row label.field { flex: 1 1 160px; }
-    input[type="number"] {
-      width: 100%;
-      padding: 8px 10px;
-      background: #10131a;
-      color: #e6e9ef;
-      border: 1px solid #303746;
-      border-radius: 8px;
-      font: inherit;
-    }
-    .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 4px; }
-    button, .download {
-      appearance: none;
-      border: 1px solid #3a4354;
-      border-radius: 8px;
-      padding: 9px 16px;
-      background: #232a36;
-      color: #e6e9ef;
-      font: 600 0.92rem system-ui, sans-serif;
-      cursor: pointer;
-      text-decoration: none;
-    }
-    button.primary { background: #2563eb; border-color: #3b82f6; color: white; }
-    button:disabled { opacity: 0.48; cursor: default; }
-    .status { min-height: 1.5em; color: #b9c2d0; }
-    .status.error { color: #fca5a5; }
-    .status.ok { color: #86efac; }
-    .meta { color: #8f99aa; font-size: 0.88rem; }
-    .hint { color: #7f8a9c; font-size: 0.86rem; margin-top: 16px; }
-    code { color: #cbd5e1; }
+    h1 { font-size: 1.6rem; margin: 0 0 0.75rem; }
+    fieldset { margin: 1.25rem 0; padding: 0.75rem 1rem 1rem; }
+    legend { font-weight: bold; }
+    p { margin: 0.6rem 0; }
+    label { display: block; margin: 0.5rem 0; }
+    label.inline { display: inline-block; margin-right: 1.25rem; }
+    input, select, button { font-family: inherit; font-size: 1rem; }
+    input[type="file"] { max-width: 100%; }
+    input[type="number"] { width: 7rem; }
+    button { padding: 0.25rem 0.6rem; }
+    .row { margin: 0.5rem 0; }
+    .row label { display: inline-block; margin-right: 1.25rem; }
+    .status { min-height: 1.4em; }
+    .details { font-size: 0.95rem; }
   </style>
 </head>
 <body>
-<main>
-  <h1>SXG Native — WebAssembly Renderer</h1>
-  <p class="sub">Offline S-YXG50 (AWM2) and SGP2 (S-YXG2006LE) MIDI rendering in your browser. Instrument tables never leave your machine; this page does not include ROM files.</p>
+<h1>SXG Native — WebAssembly Renderer</h1>
+<p>S-YXG50 (AWM2) and SGP2 (S-YXG2006LE) synthesis with the optional PVL (PolyVL) and SG (Speech Generation) engines, rendered in the browser.</p>
 
-  <section class="panel">
-    <label class="field"><span>Metadata table (.tbl)</span><input id="meta" type="file" accept=".tbl,.bin"></label>
-    <label class="field"><span>Wave bank (.tbl)</span><input id="wave" type="file" accept=".tbl,.bin"></label>
-    <label class="field"><span>MIDI file (.mid / .midi)</span><input id="midi" type="file" accept=".mid,.midi,.smf"></label>
-    <div class="row">
-      <label class="field"><span>Duration (seconds)</span><input id="duration" type="number" min="0.5" max="300" step="0.5" value="30"></label>
-      <label class="field"><span>Polyphony</span><input id="poly" type="number" min="32" max="512" step="1" value="128"></label>
-    </div>
-    <div class="actions">
-      <button id="render" class="primary">Render</button>
-      <button id="stop" disabled>Stop</button>
-      <a id="download" class="download" hidden>Download WAV</a>
-    </div>
-    <div id="status" class="status" role="status">Choose your metadata, wave bank, and MIDI files.</div>
-    <div id="details" class="meta"></div>
-  </section>
-  <p class="hint">Serve this page over HTTP(S) with <code>sxg_native_wasm.js</code> and <code>sxg_native_wasm.wasm</code> beside it (or pass <code>?module=path/to/sxg_native_wasm.js</code>). Playback uses the Web Audio API; rendering starts after each block fills in JS.</p>
-</main>
+<fieldset>
+  <legend>Instrument files</legend>
+  <label for="meta">Metadata table (.tbl)</label>
+  <input id="meta" type="file" accept=".tbl,.bin">
+  <label for="wave">Wave bank (.tbl)</label>
+  <input id="wave" type="file" accept=".tbl,.bin">
+  <p>
+    <label class="inline"><input id="pvl" type="checkbox" checked> Enable PVL (PolyVL)</label>
+    <label class="inline"><input id="sg" type="checkbox" checked> Enable SG (Speech Generation)</label>
+  </p>
+  <p>PVL and SG route VL-bank and SG-model MIDI parts through the reconstructed plugin engines.</p>
+</fieldset>
+
+<fieldset>
+  <legend>Offline render</legend>
+  <label for="midi">MIDI file (.mid / .midi)</label>
+  <input id="midi" type="file" accept=".mid,.midi,.smf">
+  <div class="row">
+    <label for="duration">Duration (seconds) <input id="duration" type="number" min="0.5" max="300" step="0.5" value="30"></label>
+    <label for="poly">Polyphony <input id="poly" type="number" min="32" max="512" step="1" value="128"></label>
+  </div>
+  <p>
+    <button id="render">Render</button>
+    <button id="stop" disabled>Stop</button>
+    <a id="download" hidden>Download WAV</a>
+  </p>
+  <p id="status" class="status" role="status">Choose your metadata, wave bank, and MIDI files.</p>
+  <p id="details" class="details"></p>
+</fieldset>
+
+<fieldset>
+  <legend>Real-time playback (Web MIDI)</legend>
+  <p>
+    <label for="midi-input">MIDI input</label>
+    <select id="midi-input" disabled><option value="">Enable Web MIDI first</option></select>
+  </p>
+  <p>
+    <button id="midi-enable">Enable Web MIDI</button>
+    <button id="live-start" disabled>Start live</button>
+    <button id="live-stop" disabled>Stop live</button>
+    <button id="live-panic" disabled>All notes off</button>
+  </p>
+  <p id="live-status" class="status" role="status">Select metadata/wave bank, enable Web MIDI, then start live playback.</p>
+  <p id="live-details" class="details"></p>
+</fieldset>
 
 <script>
 (() => {
@@ -102,15 +88,30 @@
   const renderBtn = $("render");
   const stopBtn = $("stop");
   const downloadEl = $("download");
+  const midiInputEl = $("midi-input");
+  const midiEnableBtn = $("midi-enable");
+  const liveStartBtn = $("live-start");
+  const liveStopBtn = $("live-stop");
+  const livePanicBtn = $("live-panic");
+  const liveStatusEl = $("live-status");
+  const liveDetailsEl = $("live-details");
 
   const params = new URLSearchParams(location.search);
   const moduleUrl = new URL(params.get("module") || "sxg_native_wasm.js", location.href);
   const moduleBase = new URL(".", moduleUrl);
 
   let modulePromise = null;
-  let audioCtx = null;
+  let offlineAudioCtx = null;
   let activeSource = null;
   let activeWavUrl = null;
+
+  let midiAccess = null;
+  let sysexGranted = false;
+  let live = null;
+  let liveSeq = 0;
+
+  const LIVE_BLOCK_FRAMES = 512;
+  const LIVE_PREFILL_BLOCKS = 3;
 
   function loadScript(src) {
     return new Promise((resolve, reject) => {
@@ -197,6 +198,28 @@
     statusEl.className = "status" + (kind ? " " + kind : "");
   }
 
+  function setLiveStatus(text, kind = "") {
+    liveStatusEl.textContent = text;
+    liveStatusEl.className = "status" + (kind ? " " + kind : "");
+  }
+
+  function formatPluginStatus(status, pvlRequested, sgRequested) {
+    const parts = [];
+    const pvlActive = (status & 1) !== 0;
+    const sgActive = (status & 2) !== 0;
+    const sgConfigured = (status & 4) !== 0;
+    if (pvlActive) parts.push("PVL active");
+    else parts.push(pvlRequested ? "PVL requested (inactive)" : "PVL off");
+    if (sgConfigured) parts.push("SG active (model configured)");
+    else if (sgActive) parts.push("SG enabled");
+    else parts.push(sgRequested ? "SG requested (inactive)" : "SG off");
+    return parts.join(" · ");
+  }
+
+  function pluginFlagsFromUi() {
+    return [ $("pvl").checked ? 1 : 0, $("sg").checked ? 1 : 0 ];
+  }
+
   function stopPlayback() {
     if (activeSource) {
       try { activeSource.stop(); } catch (_) {}
@@ -210,28 +233,41 @@
     stopPlayback();
     const Ctx = window.AudioContext || window.webkitAudioContext;
     if (!Ctx) throw new Error("Web Audio is not supported by this browser.");
-    if (!audioCtx) audioCtx = new Ctx();
+    if (!offlineAudioCtx) offlineAudioCtx = new Ctx();
     const frames = Math.floor(pcm.length / 2);
-    const buffer = audioCtx.createBuffer(2, frames, sampleRate);
+    const buffer = offlineAudioCtx.createBuffer(2, frames, sampleRate);
     const left = buffer.getChannelData(0);
     const right = buffer.getChannelData(1);
     for (let i = 0; i < frames; i++) {
       left[i] = pcm[2 * i] / 32768;
       right[i] = pcm[2 * i + 1] / 32768;
     }
-    const source = audioCtx.createBufferSource();
+    const source = offlineAudioCtx.createBufferSource();
     source.buffer = buffer;
-    source.connect(audioCtx.destination);
+    source.connect(offlineAudioCtx.destination);
     source.onended = () => {
       if (activeSource === source) stopPlayback();
     };
     activeSource = source;
-    audioCtx.resume().catch(() => {});
+    offlineAudioCtx.resume().catch(() => {});
     source.start();
     stopBtn.disabled = false;
   }
 
+  function updateLiveButtons() {
+    const hasInputs = midiAccess != null && midiInputEl.options.length > 0 &&
+      Array.from(midiAccess.inputs.values()).length > 0;
+    liveStartBtn.disabled = !!live || !hasInputs;
+    liveStopBtn.disabled = !live;
+    livePanicBtn.disabled = !live;
+    midiEnableBtn.disabled = !!live;
+    renderBtn.disabled = !!live;
+  }
+
+  // ---- Offline render ----
+
   renderBtn.addEventListener("click", async () => {
+    if (live) stopLive("Live playback stopped for offline render.");
     renderBtn.disabled = true;
     stopBtn.disabled = true;
     setStatus("Loading WebAssembly module…");
@@ -254,6 +290,7 @@
       const sampleRate = 44100;
       const frames = Math.round(duration * sampleRate);
       if (frames > 300 * sampleRate) throw new Error("Duration is too long.");
+      const [pvlEnabled, sgEnabled] = pluginFlagsFromUi();
 
       Module = await getModule();
       metaPtr = mallocBytes(Module, metaBytes);
@@ -261,7 +298,9 @@
       midiPtr = mallocBytes(Module, midiBytes);
       setStatus("Initializing synth engine…");
       await new Promise((r) => setTimeout(r, 0));
-      handle = Module._sxg_wasm_create(metaPtr, metaBytes.length, wavePtr, waveBytes.length, sampleRate, polyphony);
+      handle = Module._sxg_wasm_create_with_options(
+        metaPtr, metaBytes.length, wavePtr, waveBytes.length,
+        sampleRate, polyphony, pvlEnabled, sgEnabled);
       if (!handle) throw new Error(lastError(Module, "Could not load the selected instrument tables."));
       Module._free(metaPtr); metaPtr = 0;
       Module._free(wavePtr); wavePtr = 0;
@@ -277,6 +316,7 @@
       const pcm = new Int16Array(Module.HEAPU8.buffer, outPtr, rendered * 2).slice();
       Module._free(outPtr); outPtr = 0;
       const isSgp2 = Module._sxg_wasm_is_sgp2(handle) !== 0;
+      const pluginStatus = Module._sxg_wasm_plugin_status(handle);
       Module._sxg_wasm_dispose(handle); handle = 0;
 
       let peak = 0;
@@ -294,6 +334,7 @@
       downloadEl.hidden = false;
       detailsEl.textContent =
         "Engine: " + (isSgp2 ? "SGP2 / S-YXG2006LE" : "S-YXG50 AWM2") +
+        " · " + formatPluginStatus(pluginStatus, pvlEnabled !== 0, sgEnabled !== 0) +
         " · Output: " + rendered + " frames (" + (rendered / sampleRate).toFixed(2) + " s) @ " +
         sampleRate + " Hz stereo 16-bit · Peak: " + peak + " / 32767 · Non-zero samples: " + nonzero;
       setStatus("Render complete — press Play to audition or download the WAV.", "ok");
@@ -313,13 +354,529 @@
         if (outPtr) Module._free(outPtr);
         if (handle) Module._sxg_wasm_dispose(handle);
       }
-      renderBtn.disabled = false;
+      renderBtn.disabled = !!live;
     }
   });
 
   stopBtn.addEventListener("click", () => {
     stopPlayback();
     setStatus("Playback stopped.");
+  });
+
+  // ---- Web MIDI ----
+
+  function midiInputsList() {
+    if (!midiAccess) return [];
+    return Array.from(midiAccess.inputs.values());
+  }
+
+  function populateMidiInputs() {
+    const previous = midiInputEl.value;
+    const inputs = midiInputsList();
+    midiInputEl.innerHTML = "";
+    if (!inputs.length) {
+      const option = document.createElement("option");
+      option.value = "";
+      option.textContent = midiAccess ? "No MIDI inputs found" : "Enable Web MIDI first";
+      midiInputEl.appendChild(option);
+      midiInputEl.disabled = true;
+    } else {
+      for (const input of inputs) {
+        const option = document.createElement("option");
+        option.value = input.id;
+        const name = input.name || "MIDI input";
+        option.textContent = name + (input.manufacturer ? " (" + input.manufacturer + ")" : "") +
+          (input.state === "connected" ? "" : " — disconnected");
+        midiInputEl.appendChild(option);
+      }
+      midiInputEl.disabled = false;
+      if (previous && inputs.some((input) => input.id === previous)) {
+        midiInputEl.value = previous;
+      }
+    }
+    updateLiveButtons();
+    if (live) attachMidiToLive();
+  }
+
+  function detachMidiInput() {
+    if (!midiAccess) return;
+    for (const input of midiAccess.inputs.values()) {
+      input.onmidimessage = null;
+    }
+  }
+
+  function findSelectedMidiInput() {
+    const id = midiInputEl.value;
+    if (!id || !midiAccess) return null;
+    return midiAccess.inputs.get(id) || null;
+  }
+
+  function attachMidiToLive() {
+    detachMidiInput();
+    if (!live) return;
+    const input = findSelectedMidiInput();
+    if (!input) {
+      live.midiInput = null;
+      setLiveStatus("Live playback running, but no MIDI input is selected.", "warn");
+      return;
+    }
+    live.midiInput = input;
+    const sessionSeed = live.seed;
+    input.onmidimessage = (event) => {
+      if (!live || live.seed !== sessionSeed) return;
+      handleLiveMidiMessage(event.data);
+    };
+    updateLiveDetails();
+  }
+
+  midiEnableBtn.addEventListener("click", async () => {
+    if (!navigator.requestMIDIAccess) {
+      setLiveStatus("Web MIDI is not supported by this browser.", "error");
+      return;
+    }
+    midiEnableBtn.disabled = true;
+    try {
+      try {
+        midiAccess = await navigator.requestMIDIAccess({ sysex: true });
+        sysexGranted = true;
+      } catch (err) {
+        // Fall back to short MIDI messages without SysEx when the browser
+        // denies or does not support the sysex option.
+        midiAccess = await navigator.requestMIDIAccess();
+        sysexGranted = false;
+      }
+      midiAccess.onstatechange = () => populateMidiInputs();
+      populateMidiInputs();
+      if (sysexGranted) {
+        setLiveStatus("Web MIDI ready. Select an input and press Start live.", "ok");
+      } else {
+        setLiveStatus("Web MIDI ready without SysEx access; VL bank setup/XG SysEx and SG model configuration may not work.", "warn");
+      }
+    } catch (err) {
+      midiAccess = null;
+      setLiveStatus("Web MIDI unavailable: " + (err && err.message ? err.message : String(err)), "error");
+    } finally {
+      midiEnableBtn.disabled = !!live;
+      updateLiveButtons();
+    }
+  });
+
+  midiInputEl.addEventListener("change", () => {
+    if (live) attachMidiToLive();
+    updateLiveButtons();
+  });
+
+  // ---- Live playback ----
+
+  function livePluginStatus() {
+    if (!live || !live.Module || !live.handle) return 0;
+    return live.Module._sxg_wasm_plugin_status(live.handle);
+  }
+
+  function updateLiveDetails(extra) {
+    if (!live) {
+      liveDetailsEl.textContent = "";
+      return;
+    }
+    const parts = [
+      "Engine: " + (live.isSgp2 ? "SGP2 / S-YXG2006LE" : "S-YXG50 AWM2"),
+      formatPluginStatus(livePluginStatus(), live.pvlRequested, live.sgRequested),
+      live.ctx.sampleRate + " Hz",
+      "block " + LIVE_BLOCK_FRAMES + " frames",
+    ];
+    if (live.midiInput) {
+      parts.push("MIDI: " + (live.midiInput.name || live.midiInput.id));
+    } else {
+      parts.push("MIDI: not connected");
+    }
+    parts.push("messages: " + live.midiMessages);
+    if (live.underruns > 0) parts.push("buffer underruns: " + live.underruns);
+    if (extra) parts.push(extra);
+    liveDetailsEl.textContent = parts.join(" · ");
+  }
+
+  function liveStatusTextForMessage(bytes) {
+    if (!bytes || bytes.length === 0) return "";
+    const status = bytes[0];
+    if (status === 0xF0 || status === 0xF7) return "SysEx (" + bytes.length + " bytes)";
+    if (status === 0xFE) return "Active sensing";
+    const op = status & 0xF0;
+    const ch = (status & 0x0F) + 1;
+    if (op === 0x90 && bytes.length >= 3) return bytes[2] > 0 ? "Note On ch" + ch + " " + bytes[1] + " vel " + bytes[2] : "Note Off ch" + ch + " " + bytes[1];
+    if (op === 0x80 && bytes.length >= 2) return "Note Off ch" + ch + " " + bytes[1];
+    if (op === 0xB0 && bytes.length >= 3) return "CC ch" + ch + " " + bytes[1] + "=" + bytes[2];
+    if (op === 0xC0 && bytes.length >= 2) return "Program ch" + ch + " " + bytes[1];
+    if (op === 0xE0) return "Pitch bend ch" + ch;
+    if (op === 0xD0) return "Channel pressure ch" + ch;
+    if (op === 0xA0) return "Poly pressure ch" + ch;
+    return "MIDI " + status.toString(16);
+  }
+
+  function updateLiveDetailsSoon(lastMessage) {
+    if (!live) return;
+    live.lastMessage = lastMessage;
+    const now = performance.now();
+    const elapsed = now - live.lastDetailsUpdate;
+    if (elapsed >= 80) {
+      live.lastDetailsUpdate = now;
+      updateLiveDetails(lastMessage ? "last: " + lastMessage : "");
+      return;
+    }
+    if (!live.detailsTimer) {
+      live.detailsTimer = setTimeout(() => {
+        if (!live) return;
+        live.detailsTimer = 0;
+        live.lastDetailsUpdate = performance.now();
+        updateLiveDetails(live.lastMessage ? "last: " + live.lastMessage : "");
+      }, 80 - elapsed);
+    }
+  }
+
+  function handleLiveMidiMessage(bytes) {
+    if (!live || !bytes || bytes.length === 0) return;
+    const { Module, handle } = live;
+    const len = bytes.length;
+    if (len > live.midiBufferSize) {
+      if (live.midiBufferPtr) Module._free(live.midiBufferPtr);
+      live.midiBufferPtr = Module._malloc(len);
+      if (!live.midiBufferPtr) {
+        setLiveStatus("Out of WASM memory for MIDI message.", "error");
+        return;
+      }
+      live.midiBufferSize = len;
+    }
+    Module.HEAPU8.set(bytes, live.midiBufferPtr);
+    const rc = Module._sxg_wasm_live_midi(handle, live.midiBufferPtr, len);
+    if (rc < 0) {
+      const message = lastError(Module, "Live MIDI dispatch failed.");
+      setLiveStatus(message, "error");
+      return;
+    }
+    live.midiMessages++;
+    const status = bytes[0];
+    if (status >= 0x80 && status < 0xF0 && (status & 0xF0) === 0x90 && len >= 3 && bytes[2] > 0) {
+      live.noteOns++;
+    }
+    updateLiveDetailsSoon(liveStatusTextForMessage(bytes));
+  }
+
+  function livePcmToFloat(Module, ptr, frames) {
+    const pcm = new Int16Array(Module.HEAPU8.buffer, ptr, frames * 2);
+    const out = new Float32Array(frames * 2);
+    for (let i = 0; i < pcm.length; i++) out[i] = pcm[i] / 32768;
+    return out;
+  }
+
+  const WORKLET_SOURCE = `
+class SxgPlayerProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.queue = [];
+    this.current = null;
+    this.offset = 0;
+    this.port.onmessage = (event) => {
+      const message = event.data;
+      if (!message) return;
+      if (message.type === "pcm") {
+        this.queue.push(message);
+      } else if (message.type === "clear") {
+        this.queue.length = 0;
+        this.current = null;
+        this.offset = 0;
+      }
+    };
+    this.underrunSent = false;
+  }
+  process(inputs, outputs) {
+    const out = outputs[0];
+    const left = out[0];
+    const right = out.length > 1 ? out[1] : out[0];
+    const frames = left.length;
+    let pos = 0;
+    while (pos < frames) {
+      if (!this.current || this.offset >= this.current.pcm.length) {
+        if (this.current) {
+          this.current = null;
+          this.offset = 0;
+          this.port.postMessage({ type: "need" });
+        }
+        this.current = this.queue.shift() || null;
+        this.offset = 0;
+        if (!this.current) {
+          for (let i = pos; i < frames; i++) { left[i] = 0; right[i] = 0; }
+          if (!this.underrunSent) {
+            this.underrunSent = true;
+            this.port.postMessage({ type: "underrun" });
+          }
+          break;
+        }
+        this.underrunSent = false;
+      }
+      const available = (this.current.pcm.length - this.offset) >> 1;
+      const take = Math.min(frames - pos, available);
+      const pcm = this.current.pcm;
+      for (let i = 0; i < take; i++) {
+        left[pos + i] = pcm[this.offset + 2 * i];
+        right[pos + i] = pcm[this.offset + 2 * i + 1];
+      }
+      this.offset += take * 2;
+      pos += take;
+      if (this.offset >= pcm.length) {
+        this.current = null;
+        this.offset = 0;
+        this.port.postMessage({ type: "need" });
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("sxg-player", SxgPlayerProcessor);
+`;
+
+  function createLiveBlock(seed) {
+    if (!live || live.seed !== seed) return;
+    const { Module, handle } = live;
+    const frames = LIVE_BLOCK_FRAMES;
+    const rc = Module._sxg_wasm_live_render(handle, frames, live.outPtr);
+    if (rc !== frames) {
+      const message = lastError(Module, "Live render failed.");
+      setLiveStatus(message, "error");
+      stopLive("Live playback stopped after a render error.");
+      return;
+    }
+    const floatPcm = livePcmToFloat(Module, live.outPtr, frames);
+    if (live.workletNode) {
+      live.workletNode.port.postMessage({ type: "pcm", pcm: floatPcm }, [floatPcm.buffer]);
+    } else if (live.scriptNode) {
+      // ScriptProcessor path renders directly in onaudioprocess.
+    }
+  }
+
+  function stopLive(reason) {
+    if (!live) return;
+    const current = live;
+    live = null;
+    if (current.detailsTimer) clearTimeout(current.detailsTimer);
+    detachMidiInput();
+    if (current.workletNode) {
+      try { current.workletNode.port.postMessage({ type: "clear" }); } catch (_) {}
+      try { current.workletNode.disconnect(); } catch (_) {}
+    }
+    if (current.scriptNode) {
+      current.scriptNode.onaudioprocess = null;
+      try { current.scriptNode.disconnect(); } catch (_) {}
+    }
+    try { current.ctx.close(); } catch (_) {}
+    if (current.Module) {
+      if (current.handle) {
+        try { current.Module._sxg_wasm_live_stop(current.handle); } catch (_) {}
+        try { current.Module._sxg_wasm_dispose(current.handle); } catch (_) {}
+      }
+      if (current.outPtr) current.Module._free(current.outPtr);
+      if (current.midiBufferPtr) current.Module._free(current.midiBufferPtr);
+    }
+    updateLiveButtons();
+    liveDetailsEl.textContent = "";
+    if (reason) setLiveStatus(reason, "");
+    liveSeq++;
+  }
+
+  async function setupLiveAudio(session) {
+    const { Module, handle, ctx } = session;
+    session.midiBufferPtr = Module._malloc(65536);
+    session.midiBufferSize = 65536;
+    session.outPtr = Module._malloc(LIVE_BLOCK_FRAMES * 4);
+    if (!session.midiBufferPtr || !session.outPtr) {
+      Module._free(session.midiBufferPtr);
+      Module._free(session.outPtr);
+      session.midiBufferPtr = 0;
+      session.outPtr = 0;
+      throw new Error("Out of WASM memory for live playback.");
+    }
+
+    const startWorklet = async () => {
+      if (!ctx.audioWorklet || typeof AudioWorkletNode === "undefined") return false;
+      try {
+        const blob = new Blob([WORKLET_SOURCE], { type: "application/javascript" });
+        const url = URL.createObjectURL(blob);
+        try {
+          await ctx.audioWorklet.addModule(url);
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+        const node = new AudioWorkletNode(ctx, "sxg-player", {
+          numberOfInputs: 0,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+        });
+        session.workletNode = node;
+        node.port.onmessage = (event) => {
+          if (!live || live.seed !== session.seed) return;
+          const message = event.data;
+          if (!message) return;
+          if (message.type === "need") {
+            createLiveBlock(session.seed);
+          } else if (message.type === "underrun") {
+            if (!session.started) return;
+            session.underruns++;
+            updateLiveDetailsSoon("audio buffer underrun");
+          }
+        };
+        for (let i = 0; i < LIVE_PREFILL_BLOCKS; i++) {
+          createLiveBlock(session.seed);
+          if (!live || live.seed !== session.seed) return true;
+        }
+        node.connect(ctx.destination);
+        return true;
+      } catch (_) {
+        if (session.workletNode) {
+          try { session.workletNode.disconnect(); } catch (_) {}
+          session.workletNode = null;
+        }
+        return false;
+      }
+    };
+
+    if (!(await startWorklet())) {
+      // Fallback for browsers without AudioWorklet.
+      const node = ctx.createScriptProcessor(LIVE_BLOCK_FRAMES, 0, 2);
+      session.scriptNode = node;
+      node.onaudioprocess = (event) => {
+        if (!live || live.seed !== session.seed) return;
+        const left = event.outputBuffer.getChannelData(0);
+        const right = event.outputBuffer.getChannelData(1);
+        const rc = Module._sxg_wasm_live_render(handle, LIVE_BLOCK_FRAMES, session.outPtr);
+        if (rc !== LIVE_BLOCK_FRAMES) {
+          left.fill(0);
+          right.fill(0);
+          return;
+        }
+        const pcm = new Int16Array(Module.HEAPU8.buffer, session.outPtr, LIVE_BLOCK_FRAMES * 2);
+        for (let i = 0; i < LIVE_BLOCK_FRAMES; i++) {
+          left[i] = pcm[2 * i] / 32768;
+          right[i] = pcm[2 * i + 1] / 32768;
+        }
+      };
+      node.connect(ctx.destination);
+    }
+
+    await ctx.resume().catch(() => {});
+    session.started = true;
+    attachMidiToLive();
+    updateLiveDetails();
+  }
+
+  liveStartBtn.addEventListener("click", async () => {
+    liveStartBtn.disabled = true;
+    setLiveStatus("Loading WebAssembly module…");
+    let Module = null;
+    let metaPtr = 0;
+    let wavePtr = 0;
+    let handle = 0;
+    let ctx = null;
+    try {
+      const input = findSelectedMidiInput();
+      if (!input) throw new Error("Enable Web MIDI and select an MIDI input first.");
+      const [metaBytes, waveBytes] = await Promise.all([
+        readSelected($("meta"), "metadata"),
+        readSelected($("wave"), "wave bank"),
+      ]);
+      const polyphony = Math.max(32, Math.min(512, Math.round(Number($("poly").value) || 128)));
+      const [pvlEnabled, sgEnabled] = pluginFlagsFromUi();
+      stopPlayback();
+
+      Module = await getModule();
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) throw new Error("Web Audio is not supported by this browser.");
+      try {
+        ctx = new Ctx({ sampleRate: 44100, latencyHint: "interactive" });
+      } catch (_) {
+        ctx = new Ctx();
+      }
+      const sampleRate = ctx.sampleRate;
+      const supportedRates = [11025, 22050, 44100, 48000, 88200, 96000];
+      if (!supportedRates.includes(sampleRate)) {
+        throw new Error("Audio output sample rate " + sampleRate + " Hz is not supported.");
+      }
+
+      setLiveStatus("Initializing synth engine…");
+      await new Promise((r) => setTimeout(r, 0));
+      metaPtr = mallocBytes(Module, metaBytes);
+      wavePtr = mallocBytes(Module, waveBytes);
+      handle = Module._sxg_wasm_create_with_options(
+        metaPtr, metaBytes.length, wavePtr, waveBytes.length,
+        sampleRate, polyphony, pvlEnabled, sgEnabled);
+      if (!handle) throw new Error(lastError(Module, "Could not load the selected instrument tables."));
+      Module._free(metaPtr); metaPtr = 0;
+      Module._free(wavePtr); wavePtr = 0;
+
+      setLiveStatus("Starting PVL/SG plugins and live stream…");
+      await new Promise((r) => setTimeout(r, 0));
+      if (Module._sxg_wasm_live_start(handle) !== 0) {
+        throw new Error(lastError(Module, "Could not start live playback."));
+      }
+      const session = {
+        seed: ++liveSeq,
+        Module,
+        handle,
+        ctx,
+        pvlRequested: pvlEnabled !== 0,
+        sgRequested: sgEnabled !== 0,
+        isSgp2: Module._sxg_wasm_is_sgp2(handle) !== 0,
+        workletNode: null,
+        scriptNode: null,
+        midiInput: null,
+        midiBufferPtr: 0,
+        midiBufferSize: 0,
+        outPtr: 0,
+        midiMessages: 0,
+        noteOns: 0,
+        underruns: 0,
+        lastDetailsUpdate: performance.now(),
+        started: false,
+      };
+      // Transfer ownership to the live session before any audio setup that
+      // can fail, so error cleanup disposes the handle exactly once.
+      live = session;
+      handle = 0;
+      Module = null;
+      ctx = null;
+      await setupLiveAudio(session);
+      if (!live || live.seed !== session.seed) return;
+      setLiveStatus("Live playback running — play your MIDI controller.", "ok");
+      updateLiveButtons();
+      updateLiveDetails();
+    } catch (err) {
+      if (Module) {
+        if (metaPtr) Module._free(metaPtr);
+        if (wavePtr) Module._free(wavePtr);
+        if (handle) Module._sxg_wasm_dispose(handle);
+      }
+      if (ctx) {
+        try { await ctx.close(); } catch (_) {}
+      }
+      if (live) stopLive();
+      setLiveStatus(err && err.message ? err.message : String(err), "error");
+      updateLiveButtons();
+    }
+  });
+
+  liveStopBtn.addEventListener("click", () => {
+    stopLive("Live playback stopped.");
+  });
+
+  livePanicBtn.addEventListener("click", () => {
+    if (!live) return;
+    for (let ch = 0; ch < 16; ch++) {
+      handleLiveMidiMessage(new Uint8Array([0xB0 | ch, 120, 0]));
+      handleLiveMidiMessage(new Uint8Array([0xB0 | ch, 123, 0]));
+    }
+    setLiveStatus("Sent All Sound Off / All Notes Off on all channels.", "");
+  });
+
+  window.addEventListener("pagehide", () => {
+    if (live) stopLive();
+    stopPlayback();
   });
 })();
 </script>

@@ -280,7 +280,7 @@ if(EMSCRIPTEN)
         -sEXPORT_NAME=createSxgModule
         -sFILESYSTEM=0
         -sENVIRONMENT=web,node,worker
-        -sEXPORTED_FUNCTIONS=_malloc,_free,_sxg_wasm_last_error,_sxg_wasm_create,_sxg_wasm_dispose,_sxg_wasm_midi_duration,_sxg_wasm_render,_sxg_wasm_is_sgp2
+        -sEXPORTED_FUNCTIONS=_malloc,_free,_sxg_wasm_last_error,_sxg_wasm_create,_sxg_wasm_create_with_options,_sxg_wasm_dispose,_sxg_wasm_midi_duration,_sxg_wasm_render,_sxg_wasm_is_sgp2,_sxg_wasm_plugin_status,_sxg_wasm_live_start,_sxg_wasm_live_midi,_sxg_wasm_live_render,_sxg_wasm_live_stop
         -sEXPORTED_RUNTIME_METHODS=ccall,cwrap,HEAPU8,HEAPU16,HEAPU32,HEAP32,getValue,setValue
     )
     set_target_properties(sxg_native_wasm PROPERTIES
