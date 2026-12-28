@@ -13,6 +13,8 @@ the goal is to bring XG MIDI multiplatform!
 
 ## Quick start
 
+Try it on the web here (BYO TBL files): [online demo](https://www.codingchords.com/junk/my_temu_xg)
+
 ```bash
 ## compile
 cmake -B build-win32 -A Win32
@@ -72,10 +74,6 @@ dynamic rounding mode, so it might run slower than usual.
 
 [`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) builds and tests the portable native targets on Windows, Linux x86/x64, macOS x64/ARM64, and Emscripten/WebAssembly, per commit to master.
 
-### Linux and macOS support
-
-The root `CMakeLists.txt` adds `original/` on x86/x64 Windows and Linux; non-x86 targets such as Windows ARM64 and Linux ARM (ARMv7 `armhf` and AArch64/ARM64) build only the portable native CLI tools and CLAP plugin because the original-driver/VST hooks are x86-only. 32-bit Windows/Linux builds link the original/VST hosts directly in-process; 64-bit Windows/Linux builds produce launchers that spawn the 32-bit worker helper. On Linux the worker is a native 32-bit ELF process that maps/executes the original PE driver and loads the VST PE DLL via a small in-process PE loader and Win32 shim layer; Wine is not required. See [`docs/10-platform-workers.md`](docs/10-platform-workers.md) for the protocol, build matrix, ARM cross-build instructions, and 32-bit Linux instructions. On Linux, install `cmake`, `ninja-build`, `g++`, `pkg-config`, and `libasound2-dev` (plus `g++-multilib` and `libasound2-dev:i386` for 32-bit x86 builds, or the `gcc-arm-linux-gnueabihf`/`gcc-aarch64-linux-gnu` cross toolchains with `libasound2-dev:armhf`/`libasound2-dev:arm64` for ARM). Cross-compilation toolchain files live under `cmake/toolchains/`. Windows ARM64 builds natively with the Visual Studio ARM64 toolchain (`-A ARM64 -DSXG_BUILD_VST2=OFF`). On macOS the native audio/MIDI backends link `AudioToolbox`, `CoreAudio`, `CoreMIDI`, and `CoreFoundation`; the CLAP target builds a bundled `SXG-Native.clap` (`Contents/MacOS`, `Info.plist`), with ad-hoc signing left as future work. Every player CLI exposes `--list-devices`; `sxg_native_play` supports `--audio-device N|NAME` in addition to `--midi-device N`.
-
 ## Reverse-engineering inputs
 
 <strong>NO COPYRIGHTED WAVEROMS OR SYSTEM FILES ARE TO BE COMMITED IN THIS REPO</strong>
@@ -117,9 +115,6 @@ Bot-friendly research dump all located in [`docs/`](docs/README.md).
 
 There are most certainly going to be inaccuracies with this reverse-engineered attempt, but there will be best attempts at retaining the overall spirit of what is supposed to be a black-box reverse-engineering of a wonderful MIDI synthesizer.  Find something, say something.
 
-**Linux and macOS support:** The portable native engine, CLAP plugin, and tests build on Linux (ALSA enabled when `libasound2-dev` is installed), including Linux ARMv7 (`armhf`) and ARM64 (AArch64) native-only cross-builds, and on macOS x64 and Apple Silicon ARM64 (AudioQueue/CoreAudio/CoreMIDI; PVL/SG use the high-address guest-base arena path on ARM64 without Rosetta or emulation). Nightly CI builds and tests Linux x86_64/32-bit, Windows x86/x64/ARM64, Intel macOS x64, and Apple Silicon macOS ARM64; the Linux ARMv7/ARM64 jobs cross-compile the native CLI tools and CLAP plugin without QEMU or ARM test execution. `sxg_original_play` and `sxg_vst_play` are standalone 32-bit builds on Windows/Linux x86; 64-bit Windows/Linux x86 builds launch 32-bit worker helpers, with the Linux workers executing the PE images natively without Wine. ARM builds skip the x86-only original-driver/VST targets; Windows ARM64 builds the native CLI tools and CLAP plugin only. macOS x64 and ARM64 build the portable native targets and CLAP bundle (ad-hoc signing remains future work).
-
-
 Of course, this repository only exists thanks to significant advancements in AI-assisted development, as well as other resources available over the years:
 
 - [omp](https://github.com/can1357/oh-my-pi) and [opencode console](https://opencode.ai/console/models)
@@ -141,6 +136,13 @@ Yamaha XG are trademarks of Yamaha Corporation, and are NOT affiliated with this
 
 <details>
 <summary>slop soup</summary>
+
+### Linux and macOS support
+
+The root `CMakeLists.txt` adds `original/` on x86/x64 Windows and Linux; non-x86 targets such as Windows ARM64 and Linux ARM (ARMv7 `armhf` and AArch64/ARM64) build only the portable native CLI tools and CLAP plugin because the original-driver/VST hooks are x86-only. 32-bit Windows/Linux builds link the original/VST hosts directly in-process; 64-bit Windows/Linux builds produce launchers that spawn the 32-bit worker helper. On Linux the worker is a native 32-bit ELF process that maps/executes the original PE driver and loads the VST PE DLL via a small in-process PE loader and Win32 shim layer; Wine is not required. See [`docs/10-platform-workers.md`](docs/10-platform-workers.md) for the protocol, build matrix, ARM cross-build instructions, and 32-bit Linux instructions. On Linux, install `cmake`, `ninja-build`, `g++`, `pkg-config`, and `libasound2-dev` (plus `g++-multilib` and `libasound2-dev:i386` for 32-bit x86 builds, or the `gcc-arm-linux-gnueabihf`/`gcc-aarch64-linux-gnu` cross toolchains with `libasound2-dev:armhf`/`libasound2-dev:arm64` for ARM). Cross-compilation toolchain files live under `cmake/toolchains/`. Windows ARM64 builds natively with the Visual Studio ARM64 toolchain (`-A ARM64 -DSXG_BUILD_VST2=OFF`). On macOS the native audio/MIDI backends link `AudioToolbox`, `CoreAudio`, `CoreMIDI`, and `CoreFoundation`; the CLAP target builds a bundled `SXG-Native.clap` (`Contents/MacOS`, `Info.plist`), with ad-hoc signing left as future work. Every player CLI exposes `--list-devices`; `sxg_native_play` supports `--audio-device N|NAME` in addition to `--midi-device N`.
+
+The portable native engine, CLAP plugin, and tests build on Linux (ALSA enabled when `libasound2-dev` is installed), including Linux ARMv7 (`armhf`) and ARM64 (AArch64) native-only cross-builds, and on macOS x64 and Apple Silicon ARM64 (AudioQueue/CoreAudio/CoreMIDI; PVL/SG use the high-address guest-base arena path on ARM64 without Rosetta or emulation). Nightly CI builds and tests Linux x86_64/32-bit, Windows x86/x64/ARM64, Intel macOS x64, and Apple Silicon macOS ARM64; the Linux ARMv7/ARM64 jobs cross-compile the native CLI tools and CLAP plugin without QEMU or ARM test execution. `sxg_original_play` and `sxg_vst_play` are standalone 32-bit builds on Windows/Linux x86; 64-bit Windows/Linux x86 builds launch 32-bit worker helpers, with the Linux workers executing the PE images natively without Wine. ARM builds skip the x86-only original-driver/VST targets; Windows ARM64 builds the native CLI tools and CLAP plugin only. macOS x64 and ARM64 build the portable native targets and CLAP bundle (ad-hoc signing remains future work).
+
 
 ## Emulator CLI and reference playback
 
