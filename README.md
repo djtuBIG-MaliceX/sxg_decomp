@@ -123,7 +123,8 @@ Of course, this repository only exists thanks to significant advancements in AI-
 - Yamaha Owner's Manuals for DB50XG, PLG100/150-VL, PLG100-SG (English translated)
 - [The Beggar's DB-50XG SysEx Guide](http://www.jososoft.dk/yamaha//pdf/Beggar_SysExGuide.pdf)
 - Studio4All Yamaha XG Programming [Webpage](https://www.studio4all.de/htmle/frameset090.html)
-- [DTM MIDI Reference Material](https://odasan.s48.xrea.com/dtm/) — General MIDI Level 2, GM/GS/XG controller, GS/XG NRPN, GS/XG RPN, and GS System Exclusive tables
+- [DTM MIDI Reference Material](https://odasan.s48.xrea.com/dtm/) for General MIDI Level 2, GM/GS/XG controller, GS/XG NRPN, GS/XG RPN, and GS System Exclusive tables
+- XG Level 1 specification [PDF](https://www.polyphone.io/doc/files/xg_spec.pdf)
 
 Special thanks:
 
