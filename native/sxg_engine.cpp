@@ -3233,6 +3233,12 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
     const uint8_t hi = static_cast<uint8_t>((address >> 16) & 0x7Fu);
     const uint8_t mid = static_cast<uint8_t>((address >> 8) & 0x7Fu);
     const uint8_t lo = static_cast<uint8_t>(address & 0x7Fu);
+    if (hi == 0x00 && mid == 0x00 && lo == 0x7F) {
+        // 88 Single Module Mode (payload 0) is classified as legacy GS Reset;
+        // 88 Double Module Mode (payload 1) is ignored by the original SGP2
+        // dispatch (no 16-part x2 module split), so it is an explicit no-op.
+        return;
+    }
     if (hi == 0x40 && mid == 0x00) {
         switch (lo) {
             case 0x00:
@@ -3257,6 +3263,10 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
                 for (int ch = 0; ch < 16; ++ch) refresh_voice_pitch(ch);
                 return;
             case 0x06: return;  // GS Master Panorama: original driver ignores it
+            case 0x7F:
+                // Exit GS Mode (40 00 7F 7F) is not handled by SGP2.OLD or
+                // the original parser; keep the handler explicit as a no-op.
+                return;
             default: return;
         }
     }
@@ -3612,34 +3622,47 @@ void NativeEngine::apply_universal_realtime09(uint8_t sub_id,
                                               const uint8_t* data,
                                               size_t len) {
     if (data == nullptr) return;
+    if (sub_id == 0x02) {
+        // SGP2.OLD's real-time 0x7F dispatch table (0x10057B20) implements
+        // only 09/01 (channel pressure) and 09/03 (CC); the poly-pressure
+        // destination form 09/02 is not handled, so keep it an explicit no-op.
+        return;
+    }
     if (sub_id == 0x01) {
-        if (len < 3) return;
+        if (len < 1) return;
         const int channel = static_cast<int>(data[0] & 0x0F);
-        const int param = static_cast<int>(data[1] & 0x7F);
-        const int value = static_cast<int>(data[2] & 0x7F);
         PartState& p = parts_[static_cast<size_t>(channel)];
-        // Second-byte handler (sub_3D241) resets the matrix to defaults.
-        p.xg_raw[0x4D] = 64;
-        p.xg_raw[0x4E] = 64;
-        p.xg_raw[0x4F] = 64;
-        p.xg_raw[0x50] = 0;
-        p.xg_raw[0x51] = 0;
-        p.xg_raw[0x52] = 0;
-        switch (param) {
-            case 0:
-                p.xg_raw[0x4D] = static_cast<uint8_t>(
-                    clamp_val(value, 40, 88));
-                break;
-            case 1: p.xg_raw[0x4E] = static_cast<uint8_t>(value); break;
-            case 2: p.xg_raw[0x4F] = static_cast<uint8_t>(value); break;
-            case 3: p.xg_raw[0x50] = static_cast<uint8_t>(value); break;
-            case 4:
-                p.xg_raw[0x51] = sysex_tables::kMasterControlTable51EA0[value];
-                break;
-            case 5:
-                p.xg_raw[0x52] = sysex_tables::kMasterControlTable51F20[value];
-                break;
-            default: break;
+        // Reference handler sub_10007240 resets all six destination depths
+        // to defaults, then scans the pp/rr pairs for each destination (the
+        // first matching pair wins; trailing pairs and unknown pp are ignored).
+        static constexpr uint8_t kDefaults[6] = {64, 64, 64, 0, 0, 0};
+        for (int i = 0; i < 6; ++i) p.xg_raw[0x4D + i] = kDefaults[i];
+        for (int i = 0; i < 6; ++i) {
+            int value = kDefaults[i];
+            for (size_t off = 1; off + 1 < len; off += 2) {
+                if (static_cast<int>(data[off] & 0x7F) == i) {
+                    value = static_cast<int>(data[off + 1] & 0x7F);
+                    break;
+                }
+            }
+            switch (i) {
+                case 0:
+                    p.xg_raw[0x4D] = static_cast<uint8_t>(
+                        clamp_val(value, 40, 88));
+                    break;
+                case 1: p.xg_raw[0x4E] = static_cast<uint8_t>(value); break;
+                case 2: p.xg_raw[0x4F] = static_cast<uint8_t>(value); break;
+                case 3: p.xg_raw[0x50] = static_cast<uint8_t>(value); break;
+                case 4:
+                    p.xg_raw[0x51] =
+                        sysex_tables::kMasterControlTable51EA0[value];
+                    break;
+                case 5:
+                    p.xg_raw[0x52] =
+                        sysex_tables::kMasterControlTable51F20[value];
+                    break;
+                default: break;
+            }
         }
         refresh_voice_pitch(channel);
         refresh_voice_gain(channel);
@@ -3647,11 +3670,9 @@ void NativeEngine::apply_universal_realtime09(uint8_t sub_id,
         return;
     }
     if (sub_id == 0x03) {
-        if (len < 4) return;
+        if (len < 2) return;
         const int channel = static_cast<int>(data[0] & 0x0F);
         const int cc_number = static_cast<int>(data[1] & 0x7F);
-        const int selector = static_cast<int>(data[2] & 0x7F);
-        const int value = static_cast<int>(data[3] & 0x7F);
         if (!(cc_number != 0 &&
               (cc_number < 0x20 || cc_number > 0x3F) &&
               cc_number < 0x60)) {
@@ -3662,27 +3683,34 @@ void NativeEngine::apply_universal_realtime09(uint8_t sub_id,
             p.ac_value[1] = 0;
             p.xg_raw[0x60] = static_cast<uint8_t>(cc_number);
         }
-        p.xg_raw[0x61] = 64;
-        p.xg_raw[0x62] = 64;
-        p.xg_raw[0x63] = 64;
-        p.xg_raw[0x64] = 0;
-        p.xg_raw[0x65] = 0;
-        p.xg_raw[0x66] = 0;
-        switch (selector) {
-            case 0:
-                p.xg_raw[0x61] = static_cast<uint8_t>(
-                    clamp_val(value, 40, 88));
-                break;
-            case 1: p.xg_raw[0x62] = static_cast<uint8_t>(value); break;
-            case 2: p.xg_raw[0x63] = static_cast<uint8_t>(value); break;
-            case 3: p.xg_raw[0x64] = static_cast<uint8_t>(value); break;
-            case 4:
-                p.xg_raw[0x65] = sysex_tables::kMasterControlTable51EA0[value];
-                break;
-            case 5:
-                p.xg_raw[0x66] = sysex_tables::kMasterControlTable51F20[value];
-                break;
-            default: break;
+        static constexpr uint8_t kDefaults[6] = {64, 64, 64, 0, 0, 0};
+        for (int i = 0; i < 6; ++i) p.xg_raw[0x61 + i] = kDefaults[i];
+        for (int i = 0; i < 6; ++i) {
+            int value = kDefaults[i];
+            for (size_t off = 2; off + 1 < len; off += 2) {
+                if (static_cast<int>(data[off] & 0x7F) == i) {
+                    value = static_cast<int>(data[off + 1] & 0x7F);
+                    break;
+                }
+            }
+            switch (i) {
+                case 0:
+                    p.xg_raw[0x61] = static_cast<uint8_t>(
+                        clamp_val(value, 40, 88));
+                    break;
+                case 1: p.xg_raw[0x62] = static_cast<uint8_t>(value); break;
+                case 2: p.xg_raw[0x63] = static_cast<uint8_t>(value); break;
+                case 3: p.xg_raw[0x64] = static_cast<uint8_t>(value); break;
+                case 4:
+                    p.xg_raw[0x65] =
+                        sysex_tables::kMasterControlTable51EA0[value];
+                    break;
+                case 5:
+                    p.xg_raw[0x66] =
+                        sysex_tables::kMasterControlTable51F20[value];
+                    break;
+                default: break;
+            }
         }
         refresh_voice_pitch(channel);
         refresh_voice_gain(channel);
@@ -3692,35 +3720,42 @@ void NativeEngine::apply_universal_realtime09(uint8_t sub_id,
 
 void NativeEngine::apply_universal_realtime0a(const uint8_t* data,
                                               size_t len) {
-    if (data == nullptr || len < 4) return;
+    if (data == nullptr || len < 2) return;
     const int channel = static_cast<int>(data[0] & 0x0F);
     const int note = static_cast<int>(data[1] & 0x7F);
-    const int selector = static_cast<int>(data[2] & 0x7F);
-    const int value = static_cast<int>(data[3] & 0x7F);
     if (note < 13 || note > 91) return;
     const PartState& p = parts_[static_cast<size_t>(channel)];
     if (p.part_mode <= 1) return;
     const int table = clamp_val(static_cast<int>(p.part_mode) - 2, 0, 7);
     DrumSetupOverride* d = drum_setup_table_mut(table, note);
     if (d == nullptr) return;
-    switch (selector) {
-        case 7:  // CC7 -> level
-            d->level = static_cast<uint8_t>(value);
-            d->mask |= 1u << 6;
-            break;
-        case 10: // CC10 -> pan (0 maps to 1)
-            d->pan = static_cast<uint8_t>(value == 0 ? 1 : value);
-            d->mask |= 1u << 7;
-            break;
-        case 91:
-            d->reverb_send = static_cast<uint8_t>(value);
-            d->mask |= 1u << 8;
-            break;
-        case 93:
-            d->chorus_send = static_cast<uint8_t>(value);
-            d->mask |= 1u << 9;
-            break;
-        default: break;
+    // Reference handler sub_10007430 processes every cc/vv pair after the
+    // channel+note header; unsupported selectors are explicit no-ops.
+    for (size_t off = 2; off + 1 < len; off += 2) {
+        const int selector = static_cast<int>(data[off] & 0x7F);
+        const int value = static_cast<int>(data[off + 1] & 0x7F);
+        switch (selector) {
+            case 7:  // CC7 -> level
+                d->level = static_cast<uint8_t>(value);
+                d->mask |= 1u << 6;
+                break;
+            case 10: // CC10 -> pan (0 maps to 1)
+                d->pan = static_cast<uint8_t>(value == 0 ? 1 : value);
+                d->mask |= 1u << 7;
+                break;
+            case 91:
+                d->reverb_send = static_cast<uint8_t>(value);
+                d->mask |= 1u << 8;
+                break;
+            case 93:
+                d->chorus_send = static_cast<uint8_t>(value);
+                d->mask |= 1u << 9;
+                break;
+            default:
+                // SGP2.OLD sub_100182C0 handles only selectors 7/10/91/93;
+                // other Key-Based Instrument Controller selectors are ignored.
+                break;
+        }
     }
 }
 

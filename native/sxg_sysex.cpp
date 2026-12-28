@@ -29,17 +29,24 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
                 case 0x05: info.kind = SysExKind::GlobalParameterControl; break;
                 default: info.kind = SysExKind::Other; break;
             }
-        } else if (bytes.size() >= 6 &&
-                   (bytes[3] == 0x09 || bytes[3] == 0x0A)) {
+        } else if (bytes.size() >= 6 && bytes[3] == 0x09) {
             info.payload.assign(bytes.begin() + 5, bytes.begin() + end);
-            info.kind = bytes[3] == 0x09
-                            ? SysExKind::UniversalRealtime09
-                            : SysExKind::UniversalRealtime0A;
+            info.kind = SysExKind::UniversalRealtime09;
+        } else if (bytes.size() >= 6 && bytes[3] == 0x0A &&
+                   bytes[4] == 0x01) {
+            info.payload.assign(bytes.begin() + 5, bytes.begin() + end);
+            info.kind = SysExKind::UniversalRealtime0A;
+        } else if (bytes.size() >= 6 && bytes[3] == 0x0A) {
+            // Only 0A 01 Key-Based Instrument Controllers is present in the
+            // original SGP2.OLD real-time 0x7F dispatch table; other 0A
+            // subIDs are intentionally ignored.
+            info.kind = SysExKind::Other;
         } else {
             // Universal Real-Time 08 08 Scale/Octave Tuning Adjust is
             // intentionally ignored: original S-YXG50 WDM and VST probes
-            // (F0 7F 7F 08 08 ... F7) are bit-identical to no message.
-            // Only the Universal Non-Real-Time 7E 08 08 form is applied.
+            // (F0 7F 7F 08 08 ... F7) are bit-identical to no message, and
+            // SGP2.OLD's real-time 0x7F dispatch table omits 08 08 (only the
+            // 7E non-real-time table carries it). Only 7E 08 08 is applied.
             info.kind = SysExKind::Other;
         }
         return info;

@@ -2320,6 +2320,169 @@ TEST_CASE("SGP2 velocity sense uses SGP2 fixed-point depth and offset") {
     REQUIRE(sensed2.second == direct2.second);
 }
 
+TEST_CASE("SGP2 Universal 09/01 and 09/03 apply all pairs and 09/02 is a no-op") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_looping_metadata());
+    const auto wave = make_loop_wave();
+    auto render = [&](const std::vector<std::vector<uint8_t>>& messages,
+                      int pressure, int ac2) {
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave, 44100, 32);
+        engine.control_change(0, 91, 0);
+        engine.control_change(0, 93, 0);
+        for (const auto& message : messages) engine.sysex(message);
+        REQUIRE(engine.note_on(0, 60, 100));
+        engine.channel_pressure(0, pressure);
+        engine.control_change(0, 0x50, ac2);
+        std::vector<int16_t> pcm(512 * 2, 0);
+        REQUIRE(engine.render_block(512, pcm.data()));
+        return pcm;
+    };
+    // 09/01 pair 0 = 64 is neutral; pair 2 = 127 maps channel pressure to
+    // amplitude. Only the multi-pair form should make pressure 127 differ
+    // from pressure 0 (and from the single-pair form).
+    const std::vector<uint8_t> pair_neutral = {
+        0xF0, 0x7F, 0x7F, 0x09, 0x01, 0x00, 0x00, 0x40, 0xF7};
+    const std::vector<uint8_t> multi_amp = {
+        0xF0, 0x7F, 0x7F, 0x09, 0x01, 0x00,
+        0x00, 0x40, 0x02, 0x7F, 0xF7};
+    const auto single0 = render({pair_neutral}, 0, 0);
+    const auto multi0 = render({multi_amp}, 0, 0);
+    const auto multi127 = render({multi_amp}, 127, 0);
+    REQUIRE(multi127 != multi0);
+    REQUIRE(multi127 != single0);
+
+    // 09/02 poly-pressure destination setting is an explicit no-op; it must
+    // not reset or alter the 09/01 channel-pressure amp matrix.
+    const auto no_0902 = render({multi_amp}, 127, 0);
+    const auto with_0902 = render(
+        {multi_amp, {0xF0, 0x7F, 0x7F, 0x09, 0x02, 0x00, 0x02, 0x00, 0xF7}},
+        127, 0);
+    REQUIRE(no_0902 == with_0902);
+
+    // 09/03 assigns AC2 controller 80 (0x50); pair 2 = 127 maps CC80 to
+    // amplitude, so CC80=127 must differ from CC80=0.
+    const std::vector<uint8_t> cc_multi = {
+        0xF0, 0x7F, 0x7F, 0x09, 0x03, 0x00, 0x50,
+        0x03, 0x00, 0x02, 0x7F, 0xF7};
+    const auto cc0 = render({cc_multi}, 0, 0);
+    const auto cc127 = render({cc_multi}, 0, 127);
+    REQUIRE(cc127 != cc0);
+}
+
+TEST_CASE("SGP2 Universal 0A/01 applies every key-based pair") {
+    auto bytes = make_metadata(true);
+    const auto le32 = [&](size_t off) {
+        return static_cast<uint32_t>(bytes[off]) |
+               (static_cast<uint32_t>(bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(bytes[off + 2]) << 16) |
+               (static_cast<uint32_t>(bytes[off + 3]) << 24);
+    };
+    const size_t sec8 = le32(0x18 + 8 * 4);
+    bytes.resize(sec8 + 18u * 79u * 24u, 0);
+    const size_t slot = sec8 + (0u * 79u + (60u - 13u)) * 24u;
+    bytes[slot + 0] = 64;
+    bytes[slot + 1] = 64;
+    bytes[slot + 2] = 127;
+    bytes[slot + 4] = 64;
+    bytes[slot + 5] = 127;
+    bytes[slot + 6] = 127;
+    bytes[slot + 10] = 1;
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(6000 + 400 * f);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    const auto meta = sxg::sgp2::Metadata::parse(bytes);
+    auto render = [&](const std::vector<uint8_t>& message) {
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave, 44100, 32);
+        engine.control_change(9, 91, 0);
+        engine.control_change(9, 93, 0);
+        engine.control_change(9, 7, 127);
+        engine.control_change(9, 10, 64);
+        engine.program_change(9, 0);
+        engine.sysex(message);
+        REQUIRE(engine.note_on(9, 60, 100));
+        std::vector<int16_t> pcm(256 * 2, 0);
+        REQUIRE(engine.render_block(256, pcm.data()));
+        return pcm;
+    };
+    const std::vector<uint8_t> level_zero = {
+        0xF0, 0x7F, 0x7F, 0x0A, 0x01, 0x09, 60, 0x07, 0x00, 0xF7};
+    const std::vector<uint8_t> multi_restore = {
+        0xF0, 0x7F, 0x7F, 0x0A, 0x01, 0x09, 60,
+        0x07, 0x00, 0x07, 0x7F, 0xF7};
+    const auto silent = render(level_zero);
+    const auto audible = render(multi_restore);
+    REQUIRE(std::all_of(silent.begin(), silent.end(),
+                        [](int16_t v) { return v == 0; }));
+    REQUIRE(std::any_of(audible.begin(), audible.end(),
+                        [](int16_t v) { return v != 0; }));
+}
+
+TEST_CASE("SGP2 GS controller depths and channel-pressure amp affect output") {
+    std::vector<uint8_t> varying_wave(128, 0);
+    for (size_t f = 2; f < 40; ++f) {
+        const int16_t value = static_cast<int16_t>(
+            (static_cast<int>(f) % 2 == 0 ? 1 : -1) * (2000 + 300 * f));
+        varying_wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        varying_wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    auto render = [&](const std::vector<uint8_t>& metadata_bytes,
+                      const std::vector<uint8_t>& wave_data,
+                      const std::vector<uint8_t>& message, int cc1,
+                      int pressure) {
+        const auto meta = sxg::sgp2::Metadata::parse(metadata_bytes);
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave_data, 44100, 32);
+        engine.control_change(0, 91, 0);
+        engine.control_change(0, 93, 0);
+        engine.control_change(0, 1, cc1);
+        engine.sysex(message);
+        REQUIRE(engine.note_on(0, 60, 100));
+        if (pressure != 0) engine.channel_pressure(0, pressure);
+        std::vector<int16_t> pcm(512 * 2, 0);
+        REQUIRE(engine.render_block(512, pcm.data()));
+        return pcm;
+    };
+    auto with_lfo_period = [](std::vector<uint8_t> bytes) {
+        const auto le32 = [&](size_t off) {
+            return static_cast<uint32_t>(bytes[off]) |
+                   (static_cast<uint32_t>(bytes[off + 1]) << 8) |
+                   (static_cast<uint32_t>(bytes[off + 2]) << 16) |
+                   (static_cast<uint32_t>(bytes[off + 3]) << 24);
+        };
+        const size_t param_off = le32(0x18 + 3 * 4) + 4;
+        const size_t leaf_off = param_off + 12;
+        REQUIRE(leaf_off + 16 <= bytes.size());
+        bytes[leaf_off + 1] = 20;  // non-zero LFO period index
+        return bytes;
+    };
+    const auto loop_meta = with_lfo_period(make_looping_metadata());
+    const auto filter_meta = with_lfo_period(make_filter_metadata());
+    const auto loop_wave = make_loop_wave();
+    auto gs_mod = [](int selector, int value) {
+        return std::vector<uint8_t>{
+            0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x21,
+            static_cast<uint8_t>(selector), static_cast<uint8_t>(value),
+            0x00, 0xF7};
+    };
+    // 40 2n 04: MW LFO pitch depth applies to CC1.
+    REQUIRE(render(loop_meta, varying_wave, gs_mod(0x04, 0x00), 127, 0) !=
+            render(loop_meta, varying_wave, gs_mod(0x04, 0x7F), 127, 0));
+    // 40 2n 05: MW LFO filter depth applies to CC1 when a filter is active.
+    REQUIRE(render(filter_meta, varying_wave, gs_mod(0x05, 0x00), 127, 0) !=
+            render(filter_meta, varying_wave, gs_mod(0x05, 0x7F), 127, 0));
+    // 40 2n 06: MW LFO amplitude depth applies to CC1.
+    REQUIRE(render(loop_meta, loop_wave, gs_mod(0x06, 0x00), 127, 0) !=
+            render(loop_meta, loop_wave, gs_mod(0x06, 0x7F), 127, 0));
+    // 40 2n 22: channel-pressure amplitude destination.
+    const auto amp = gs_mod(0x22, 0x7F);
+    REQUIRE(render(loop_meta, loop_wave, amp, 0, 127) !=
+            render(loop_meta, loop_wave, amp, 0, 0));
+}
+
 TEST_CASE("SGP2 key and velocity amplitude rate scaling match reference offsets") {
     auto base_bytes = make_metadata();
     auto le32_at = [&](size_t off) {

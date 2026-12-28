@@ -1174,6 +1174,64 @@ TEST_CASE("NativeEngine portamento uses the driver source-key sample base") {
     }
 }
 
+TEST_CASE("NativeEngine Universal 09/0A handlers apply all pairs and 09/02 is a no-op") {
+    ConfiguredEngine fixture;
+    auto& engine = fixture.engine;
+
+    // 09/01: reset six destination defaults, then apply every pp/rr pair
+    // (trailing pairs are not ignored). Pair 3 -> raw 0x50 = 0x11 and
+    // pair 2 -> raw 0x4F = 0x7F; untouched destinations stay at defaults.
+    engine.sysex({0xF0, 0x7F, 0x7F, 0x09, 0x01, 0x00,
+                  0x03, 0x11, 0x02, 0x7F, 0xF7});
+    CHECK(engine.part(0).xg_raw[0x4D] == 64);
+    CHECK(engine.part(0).xg_raw[0x4E] == 64);
+    CHECK(engine.part(0).xg_raw[0x4F] == 0x7F);
+    CHECK(engine.part(0).xg_raw[0x50] == 0x11);
+    CHECK(engine.part(0).xg_raw[0x51] == 0);
+    CHECK(engine.part(0).xg_raw[0x52] == 0);
+
+    // A pair-less 09/01 still resets all six destinations to defaults.
+    engine.sysex({0xF0, 0x7F, 0x7F, 0x09, 0x01, 0x00, 0xF7});
+    CHECK(engine.part(0).xg_raw[0x4D] == 64);
+    CHECK(engine.part(0).xg_raw[0x4E] == 64);
+    CHECK(engine.part(0).xg_raw[0x4F] == 64);
+    CHECK(engine.part(0).xg_raw[0x50] == 0);
+    CHECK(engine.part(0).xg_raw[0x51] == 0);
+    CHECK(engine.part(0).xg_raw[0x52] == 0);
+
+    // 09/02 (poly-pressure destination form) is not handled by SGP2.OLD;
+    // it must not alter the channel-pressure matrix.
+    engine.sysex({0xF0, 0x7F, 0x7F, 0x09, 0x01, 0x00,
+                  0x00, 0x58, 0x02, 0x7F, 0xF7});
+    const auto before_0902 = engine.part(0).xg_raw;
+    engine.sysex({0xF0, 0x7F, 0x7F, 0x09, 0x02, 0x00,
+                  0x02, 0x00, 0xF7});
+    CHECK(engine.part(0).xg_raw == before_0902);
+
+    // 09/03: channel 0, AC2 controller 80 (0x50), pairs 3 and 2.
+    engine.sysex({0xF0, 0x7F, 0x7F, 0x09, 0x03, 0x00, 0x50,
+                  0x03, 0x11, 0x02, 0x22, 0xF7});
+    CHECK(engine.part(0).xg_raw[0x60] == 0x50);
+    CHECK(engine.part(0).xg_raw[0x61] == 64);
+    CHECK(engine.part(0).xg_raw[0x62] == 64);
+    CHECK(engine.part(0).xg_raw[0x63] == 0x22);
+    CHECK(engine.part(0).xg_raw[0x64] == 0x11);
+    CHECK(engine.part(0).xg_raw[0x65] == 0);
+    CHECK(engine.part(0).xg_raw[0x66] == 0);
+
+    // 0A/01: every cc/vv pair is applied (last value wins); unsupported
+    // selectors are ignored. Set part mode 2 so the drum override applies.
+    engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x08, 0x00, 0x07, 0x02, 0xF7});
+    CHECK(engine.part(0).part_mode == 2);
+    engine.sysex({0xF0, 0x7F, 0x7F, 0x0A, 0x01, 0x00, 60,
+                  0x07, 0x11, 0x0A, 0x22, 0x01, 0x7F,
+                  0x07, 0x33, 0xF7});
+    CHECK(engine.drum_setup(60).level == 0x33);
+    CHECK((engine.drum_setup(60).mask & (1u << 6)) != 0);
+    CHECK(engine.drum_setup(60).pan == 0x22);
+    CHECK((engine.drum_setup(60).mask & (1u << 7)) != 0);
+}
+
 TEST_CASE("NativeEngine lag_free_controllers gates rotation and dirty paths") {
     sxg::ParamTables params = sxg::parse_param_tables(
         sxg::embedded::param_tables, sxg::embedded::param_tables_size);

@@ -59,18 +59,18 @@ unified controller table in §2 and the unified RPN table in §4.
 | Function | Message / mechanism | N | S | Notes |
 |---|---|---|---|---|
 | Pitch Bend (initial `40H/00H`) | Channel `E0` | DONE | DONE | 14-bit center 8192; range from RPN `00 00`; Native caches bend cents at the Pitch Bend message (`sub_3459E`). |
-| Channel Pressure (initial 0) | Channel `D0` | DONE | PARTIAL | Native stores and applies the full pitch/filter/amp matrix. SGP2 stores it and wires pitch/filter matrix fields (`4D/4E`); remaining pressure destinations (`4F–52`) are stored but not consumed. |
+| Channel Pressure (initial 0) | Channel `D0` | DONE | DONE | Native stores and applies the full pitch/filter/amp matrix. SGP2 now consumes the channel-pressure matrix destinations: pitch/filter/amp direct (`4D–4F`) and LFO depths (`50–52`), verified by probes and `SGP2 GS controller depths and channel-pressure amp affect output`. |
 | Active Sensing (required) | `FE` / 300 ms timeout | DONE | DONE | Both engines record active sensing and perform All Notes Off after a 300 ms render-time timeout. |
 | Master Volume | `F0 7F <dev> 04 01 ll mm F7` | DONE | DONE | Both use the second payload byte (`mm`) as the reference does. |
 | Master Fine Tuning | `F0 7F <dev> 04 03 ll mm F7` | DONE | DONE | 14-bit centered at 8192 → ±100 cents. |
 | Master Coarse Tuning | `F0 7F <dev> 04 04 ll mm F7` | DONE | DONE | Second payload byte centered at 64 → ±12 semitones. |
 | Reverb Parameters: Reverb Type, Reverb Time | Global Parameter Control `F0 7F <dev> 04 05 01 01 01 01 01 ss vv F7` | DONE | DONE | Mode `01 01`; selector 0 = reverb type, selector 1 = reverb time. |
 | Chorus Parameters: Chorus Type, Mod Rate, Mod Depth, Feedback, Send to Reverb | Global Parameter Control `F0 7F <dev> 04 05 01 01 01 01 02 ss vv F7` | DONE | DONE | Mode `01 02`; selectors 0–4 map to chorus type, param0 (rate), param1 (depth), param2 (feedback), send-to-reverb. |
-| Controller Destination Setting | `F0 7F <dev> 09 01 0n pp rr [pp rr ...] F7` | PARTIAL | PARTIAL | Channel-pressure form (`09/01`): resets the destination matrix to defaults and applies only the first `pp rr` pair (all trailing pairs ignored). Poly-pressure form `09/02` is not classified. SGP2 only consumes the pitch/filter matrix destinations. |
-| Control Change (GM2) | `F0 7F <dev> 09 03 0n cc pp rr [pp rr ...] F7` | PARTIAL | PARTIAL | Assigns one AC2 controller (`cc` 1–1F or 40–5F) and applies only the first destination pair; trailing pairs ignored. SGP2 wires pitch/filter matrix paths. |
+| Controller Destination Setting | `F0 7F <dev> 09 01 0n pp rr [pp rr ...] F7` | DONE | DONE | Channel-pressure form (`09/01`): resets all six destination defaults (`64,64,64,0,0,0`) and applies every `pp rr` pair (first matching pair per destination; trailing pairs/unknown destinations ignored), matching SGP2.OLD `sub_10007240`. SGP2 uses `kSgp2ControllerScale` for destination selector 5 and `value>>1` for selector 4. Poly-pressure form `09/02` is not in SGP2.OLD's real-time dispatch table and is an explicit no-op in both engines. |
+| Control Change (GM2) | `F0 7F <dev> 09 03 0n cc pp rr [pp rr ...] F7` | DONE | DONE | Assigns one AC2 controller (`cc` 1–1F or 40–5F), resets all six AC2 destinations to defaults, and applies every `pp rr` pair (first matching pair per destination), matching SGP2.OLD `sub_10007320`. SGP2 uses the same destination scaling as `09/01`. |
 | Scale/Octave Tuning Adjust | `F0 7E <dev> 08 08 ff gg hh ss*12 F7` | DONE | DONE | Non-real-time 1-byte form; per-channel mask and 12 semitone offsets (-64..+63). Native refreshes voices immediately; SGP2 applies part scale tuning in per-block pitch updates. Real-time `7F ... 08 08` form is confirmed ignored by original WDM/VST (baseline-identical), so it remains an intentional no-op/classifier comment. |
-| Key-Based Instrument Controllers | `F0 7F <dev> 0A 01 0n kk cc vv F7` | PARTIAL | PARTIAL | Notes 13–91 on drum-setup parts; only selectors 7 (level), 10 (pan), 91 (reverb send), 93 (chorus send) map to drum-setup overrides. Other selectors/pairs ignored. |
-| GM2 System On | `F0 7E 7F 09 03 F7` | DONE | PARTIAL | Native sets `gm_mode_ = 2`, keeps Bank Select enabled, selects bank 121 melodic / 120 drum and arms reverb `(1,7)` / chorus `(0x41,5)`. SGP2 sets bank 121/120 and resets, but does not retain a GM2 mode flag (`gm_mode_` stays false), so later behavior follows XG defaults. |
+| Key-Based Instrument Controllers | `F0 7F <dev> 0A 01 0n kk cc vv F7` | DONE | DONE | Notes 13–91 on drum-setup parts; every `cc vv` pair applies (selectors 7 level, 10 pan, 91 reverb send, 93 chorus send). SGP2.OLD dispatches only `0A 01` and its `sub_100182C0` supports only selectors 7/10/91/93; other selectors and other `0A` subIDs are explicit no-ops. Verified by `SGP2 Universal 0A/01 applies every key-based pair` and `NativeEngine Universal 09/0A handlers apply all pairs and 09/02 is a no-op`. |
+| GM2 System On | `F0 7E 7F 09 03 F7` | DONE | PARTIAL | Native sets `gm_mode_ = 2`, keeps Bank Select enabled, selects bank 121 melodic / 120 drum and arms reverb `(1,7)` / chorus `(0x41,5)`. SGP2 matches SGP2.OLD: reset type 2 selects bank 121/120 and resets, but there is no persistent GM2 mode flag in the original, so later behavior follows XG defaults. |
 | GM1 System On | `F0 7E 7F 09 01 F7` | DONE | DONE | Resets state; disables Bank Select and NRPN receives (`xg_raw 0x40/0x37 = 0`). Native keeps NRPN hard-ignored in GM1 even if the receive switch is re-enabled. |
 | GM System Off | `F0 7E 7F 09 02 F7` | DONE | DONE | Resets to normal XG/default mode and effects. |
 
@@ -212,9 +212,9 @@ TG300B On (`F0 43 71 7E 09 01 F7`) into the same GS mode path as GS Reset.
 | GM System On | GM | `F0 7E 7F 09 01 F7` | DONE | DONE | GM1 reset: disables Bank Select and NRPN; resets parts/effects. |
 | GM System Off | GM | `F0 7E 7F 09 02 F7` | DONE | DONE | Resets to normal XG/default state. |
 | GS Reset | GS/TG300B | `F0 41 10 42 12 40 00 7F 00 41 F7` | DONE | DONE | Switches to GS mode, resets parts/effects, sets part-10 Map1/single-assign and GS reverb/chorus defaults. Legacy address `00 00 7F 00` is accepted identically. |
-| Exit GS Mode | GS/TG300B | `F0 41 10 42 12 40 00 7F 7F 41 F7` | MISSING | MISSING | Classified as GS parameter (payload[0]=7F) and ignored; no exit-to-XG/GS-off handling. |
-| 88 Single Module Mode | GS/TG300B | `F0 41 10 42 12 00 00 7F 00 01 F7` | PARTIAL | PARTIAL | Address `00 00 7F` with payload byte 0 = 00 is classified as legacy GS Reset and resets GS mode; no SC-88 2-port/32-part split is implemented. |
-| 88 Double Module Mode | GS/TG300B | `F0 41 10 42 12 00 00 7F 01 00 F7` | MISSING | MISSING | Classified as GS parameter and ignored; no 16-part ×2 module mode. |
+| Exit GS Mode | GS/TG300B | `F0 41 10 42 12 40 00 7F 7F 41 F7` | IGNORED | IGNORED | Original SGP2.OLD requires data byte 0 in its GS-reset branch and ignores `40 00 7F 7F`; explicit no-op in both engines, no exit-to-XG/GS-off handling. |
+| 88 Single Module Mode | GS/TG300B | `F0 41 10 42 12 00 00 7F 00 01 F7` | PARTIAL | PARTIAL | Address `00 00 7F` with payload byte 0 = 00 is classified as legacy GS Reset and resets GS mode (matches SGP2.OLD); no SC-88 2-port/32-part split is implemented. |
+| 88 Double Module Mode | GS/TG300B | `F0 41 10 42 12 00 00 7F 01 00 F7` | IGNORED | IGNORED | Classified as GS parameter and explicitly ignored; original SGP2.OLD ignores `00 00 7F 01` (it only accepts the exact 11-byte reset message with data 0); no 16-part ×2 module mode. |
 
 ### 5.2 Reverb Macro (GS/TG300B)
 
@@ -270,27 +270,30 @@ channel 1 (`40 21`).
 
 | Function | Value (hex) | Range | Message (hex) | Initial | N | S |
 |---|---|---|---|---|---:|---|
-| Pitch Depth | 00 | 0 cent | `F0 41 10 42 12 40 21 04 00 9B F7` | 0AH | DONE | STORED |
-| Pitch Depth | 20 | 150 cent | `F0 41 10 42 12 40 21 04 20 7B F7` | 0AH | DONE | STORED |
-| Pitch Depth | 40 | 300 cent | `F0 41 10 42 12 40 21 04 40 5B F7` | 0AH | DONE | STORED |
-| Pitch Depth | 60 | 450 cent | `F0 41 10 42 12 40 21 04 60 3B F7` | 0AH | DONE | STORED |
-| Pitch Depth | 7F | 600 cent | `F0 41 10 42 12 40 21 04 7F 1C F7` | 0AH | DONE | STORED |
-| TVF Depth | 00 | 0 cent | `F0 41 10 42 12 40 21 05 00 9A F7` | 00H | DONE | STORED |
-| TVF Depth | 20 | 600 cent | `F0 41 10 42 12 40 21 05 20 7A F7` | 00H | DONE | STORED |
-| TVF Depth | 40 | 1200 cent | `F0 41 10 42 12 40 21 05 40 5A F7` | 00H | DONE | STORED |
-| TVF Depth | 60 | 1800 cent | `F0 41 10 42 12 40 21 05 60 3A F7` | 00H | DONE | STORED |
-| TVF Depth | 7F | 2400 cent | `F0 41 10 42 12 40 21 05 7F 1B F7` | 00H | DONE | STORED |
-| TVA Depth | 00 | 0 % | `F0 41 10 42 12 40 21 06 00 99 F7` | 00H | DONE | STORED |
-| TVA Depth | 20 | 25 % | `F0 41 10 42 12 40 21 06 20 79 F7` | 00H | DONE | STORED |
-| TVA Depth | 40 | 50 % | `F0 41 10 42 12 40 21 06 40 59 F7` | 00H | DONE | STORED |
-| TVA Depth | 60 | 75 % | `F0 41 10 42 12 40 21 06 60 39 F7` | 00H | DONE | STORED |
-| TVA Depth | 7F | 100 % | `F0 41 10 42 12 40 21 06 7F 1A F7` | 00H | DONE | STORED |
+| Pitch Depth | 00 | 0 cent | `F0 41 10 42 12 40 21 04 00 9B F7` | 0AH | DONE | DONE |
+| Pitch Depth | 20 | 150 cent | `F0 41 10 42 12 40 21 04 20 7B F7` | 0AH | DONE | DONE |
+| Pitch Depth | 40 | 300 cent | `F0 41 10 42 12 40 21 04 40 5B F7` | 0AH | DONE | DONE |
+| Pitch Depth | 60 | 450 cent | `F0 41 10 42 12 40 21 04 60 3B F7` | 0AH | DONE | DONE |
+| Pitch Depth | 7F | 600 cent | `F0 41 10 42 12 40 21 04 7F 1C F7` | 0AH | DONE | DONE |
+| TVF Depth | 00 | 0 cent | `F0 41 10 42 12 40 21 05 00 9A F7` | 00H | DONE | DONE |
+| TVF Depth | 20 | 600 cent | `F0 41 10 42 12 40 21 05 20 7A F7` | 00H | DONE | DONE |
+| TVF Depth | 40 | 1200 cent | `F0 41 10 42 12 40 21 05 40 5A F7` | 00H | DONE | DONE |
+| TVF Depth | 60 | 1800 cent | `F0 41 10 42 12 40 21 05 60 3A F7` | 00H | DONE | DONE |
+| TVF Depth | 7F | 2400 cent | `F0 41 10 42 12 40 21 05 7F 1B F7` | 00H | DONE | DONE |
+| TVA Depth | 00 | 0 % | `F0 41 10 42 12 40 21 06 00 99 F7` | 00H | DONE | DONE |
+| TVA Depth | 20 | 25 % | `F0 41 10 42 12 40 21 06 20 79 F7` | 00H | DONE | DONE |
+| TVA Depth | 40 | 50 % | `F0 41 10 42 12 40 21 06 40 59 F7` | 00H | DONE | DONE |
+| TVA Depth | 60 | 75 % | `F0 41 10 42 12 40 21 06 60 39 F7` | 00H | DONE | DONE |
+| TVA Depth | 7F | 100 % | `F0 41 10 42 12 40 21 06 7F 1A F7` | 00H | DONE | DONE |
 
 Native maps the three depths to `xg_raw[0x20]` (MW LFO pitch), `xg_raw[0x21]`
 (MW LFO filter) and `xg_raw[0x22]` (MW LFO amp), applies them to the LFO
-matrices, and refreshes voices. SGP2 stores the same `xg_raw` fields but its
-LFO path never consumes them (stored only); the page's tremolo example only
-works in NativeEngine.
+matrices, and refreshes voices. SGP2 stores the same `xg_raw` fields and now
+consumes them through the ported `matrix_lfo_depths` curves
+(`sub_1001A370`/`sub_1001AE30`/`sub_1001AEE0`/`sub_1001AF90`), alongside
+channel-pressure/poly-pressure/AC LFO depths; probe and
+`SGP2 GS controller depths and channel-pressure amp affect output` verify all
+three MW LFO depth paths.
 
 ### 5.6 Use For Rhythm Part (GS/TG300B)
 
@@ -358,11 +361,13 @@ NativeEngine tracked gaps:
   (`01 24/25/30–3F`, drum `24/25/30–3F/40/41`) have explicit no-op handlers
   (`IGNORED`; no corresponding DSP/tuning-table implementation exists,
   matching the original driver).
-- GS Exit GS Mode and 88 Double Module Mode missing; 88 Single Module Mode
-  only acts as legacy GS Reset.
+- GS Exit GS Mode and 88 Double Module Mode are explicit no-ops matching
+  original SGP2.OLD; 88 Single Module Mode only acts as legacy GS Reset.
 - CC94 maps to XG Variation Send rather than GS celeste/detune depth.
-- GM2 Controller Destination Setting/Control Change/Key-Based Instrument
-  Controllers are partial (first destination pair/selectors only).
+- GM2 Controller Destination Setting (`09/01`, `09/03`), Key-Based
+  Instrument Controllers (`0A/01`) now apply all pairs in both engines;
+  `09/02` is an explicit no-op (absent from SGP2.OLD), and unsupported `0A`
+  selectors/subIDs are explicit no-ops.
 - GM2 Scale/Octave real-time `7F ... 08 08` confirmed ignored by original/VST (non-real-time `7E ... 08 08` is applied).
 
 Sgp2Engine tracked gaps:
@@ -373,14 +378,17 @@ Sgp2Engine tracked gaps:
 - XG RPN `00 03/04/05` and optional NRPN HPF/EQ/drum velocity-sensitivity
   blocks (`01 24/25/30–3F`, drum `24/25/30–3F/40/41`) have explicit no-op
   handlers (`IGNORED`; no corresponding implementation exists in Sgp2Engine).
-- GS `40 2n 04/05/06` modulation depths stored only (not consumed by LFO).
+- GS `40 2n 04/05/06` modulation depths are `DONE` (consumed by the matrix
+  LFO pitch/filter/amp paths; channel pressure `4F–52` and poly-pressure
+  matrix paths also active).
 - NRPN `01 0A` delay applied only at voice start; CC84 only resets
   portamento source (does not use CC84 value).
-- GM2 Controller Destination Setting/Control Change/Key-Based Instrument
-  Controllers partial (pitch/filter paths only, first pair/limited selectors);
-  NRPN drum overrides require part mode 2–9 and note 13–91.
-- GS Exit GS Mode and 88 Double Module Mode missing; 88 Single Module Mode
-  only acts as legacy GS Reset.
+- GM2 Controller Destination Setting (`09/01`, `09/03`) and Key-Based
+  Instrument Controllers (`0A/01`) apply all pairs with the documented
+  selector restrictions; `09/02` and unsupported selectors/subIDs are explicit
+  no-ops. NRPN drum overrides require part mode 2–9 and note 13–91.
+- GS Exit GS Mode and 88 Double Module Mode are explicit no-ops matching
+  original SGP2.OLD; 88 Single Module Mode only acts as legacy GS Reset.
 - GS Effect1 block `40 01 30..3F` is mapped into Effect1 in current SGP2
   source, but lacks dedicated SGP2 regression coverage (test-coverage gap;
   §5.8).
@@ -400,5 +408,8 @@ base pitch LFO`, `NativeEngine XG RPN/NRPN missing handlers`) and
 pedal-up`, `SGP2 soft pedal shifts the filter velocity curve at note-on`,
 `SGP2 partial reserve protects per-part voice floors`, `SGP2 Active Sensing
 timeout sends All Notes Off`, `SGP2 missing XG RPN and optional NRPN handlers
-are no-ops`), along with existing GM/GM2/GS/XG reset, bank select, RPN/NRPN
-selector, GS part/effect/drum setup, and RPN pitch-bend cases.
+are no-ops`, `SGP2 Universal 09/01 and 09/03 apply all pairs and 09/02 is a no-op`,
+`SGP2 Universal 0A/01 applies every key-based pair`, `SGP2 GS controller depths
+and channel-pressure amp affect output`), along with existing GM/GM2/GS/XG
+reset, bank select, RPN/NRPN selector, GS part/effect/drum setup, and RPN
+pitch-bend cases.

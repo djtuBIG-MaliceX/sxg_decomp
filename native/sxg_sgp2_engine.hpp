@@ -169,11 +169,6 @@ private:
         int data_entry_msb = 0;      // CC6 latch for active RPN/NRPN
         int data_entry_lsb = 0;      // CC38 latch for active RPN/NRPN
         int modulation = 0;
-        // Part modulation curve values used by the SGP2 LFO setup
-        // (partCtx+5140 curve types 3/4/5). CC1 drives curve 3 (pitch).
-        int mod_curve3 = 0;
-        int mod_curve4 = 0;
-        int mod_curve5 = 0;
         int vibrato_rate = 64;      // CC76, default 64
         int vibrato_depth = 0;      // CC77
         int vibrato_delay = 0;      // CC78
@@ -297,7 +292,6 @@ private:
         // Reference SGP2 LFO object (voice+116) and pitch modulation output.
         bool lfo_available = false;
         int lfo_wave_type = 6;
-        int lfo_leaf0 = 70;
         uint32_t lfo_phase = 0;
         uint32_t lfo_phase_inc = 0;
         int lfo_base_period = 509;
@@ -340,9 +334,15 @@ private:
         // Reference dry-bus Q12 attenuation levels (element+532 + pan).
         // Chorus sends use the same level with the CC93 attenuation table.
         int dry_base_level = 0;
+        int part_curve_level = 0;
+        int pan_sum_l = 0;
+        int pan_sum_r = 0;
         int base_pan_position = 64;
         int dry_level_l = 0;
         int dry_level_r = 0;
+        // Immediate controller-matrix amplitude offset (word_1006A5E0);
+        // added to part_curve_level before the setup-level clamp.
+        int amp_matrix_offset = 0;
         double pitch_ratio = 1.0;
         double filter_alpha = 1.0;
         double gain = 0.0;
@@ -428,6 +428,13 @@ private:
                            int program);
     void apply_part_gains(int channel);
     void apply_registered_parameter(int channel);
+    struct MatrixLfoDepths {
+        int pitch = 0;
+        int filter = 0;
+        int amp = 0;
+    };
+    MatrixLfoDepths matrix_lfo_depths(const Part& part, int note) const;
+    int matrix_amp_offset(const Part& part, int note) const;
     void update_voice_pitch(Voice& voice, double bend_semitones);
     void update_lfo_tick(Voice& voice);
     void update_pitch_eg_tick(Voice& voice);

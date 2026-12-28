@@ -20,6 +20,17 @@ namespace {
 int clamp_int(int v, int lo, int hi);
 
 constexpr double kPi = 3.14159265358979323846;
+// SGP2.OLD byte_10069920: controller-destination depth scaling used for
+// Universal Realtime 09/01 and 09/03 destination selector 5.
+constexpr uint8_t kSgp2ControllerScale[128] = {
+    0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2,
+    3, 3, 3, 3, 4, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6,
+    6, 6, 7, 7, 7, 7, 8, 8, 8, 8, 9, 9, 9, 9, 10, 10,
+    10, 11, 11, 11, 12, 12, 12, 13, 13, 13, 14, 14, 14, 15, 15, 15,
+    16, 16, 16, 17, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 21, 22,
+    22, 23, 24, 24, 25, 26, 27, 27, 28, 28, 29, 30, 30, 31, 31, 32,
+    33, 33, 34, 35, 37, 38, 38, 39, 40, 41, 41, 43, 44, 46, 47, 48,
+    49, 51, 54, 55, 56, 59, 62, 63, 63, 63, 63, 63, 63, 63, 63, 63};
 // Global scaling for the reference level-to-gain lookup, calibrated against
 // the SGP2 reference renderer.
 constexpr double kSgp2SetupGainScale = 4.85;
@@ -771,10 +782,9 @@ void Sgp2Engine::reset_controllers_part(int part) {
     p.pan = 64;
     p.bend = 8192;
     p.modulation = 0;
-    p.mod_curve3 = 0;
-    p.mod_curve4 = 0;
-    p.mod_curve5 = 0;
     p.vibrato_rate = 64;
+    // SGP2.OLD reset type 2 initializes vibrato depth/delay to 0 rather
+    // than the GM2 nominal 64.
     p.vibrato_depth = 0;
     p.vibrato_delay = 0;
     p.filter_cutoff = 64;
@@ -892,6 +902,7 @@ void Sgp2Engine::apply_part_gains(int channel) {
         const int base_level = clamp_int(
             voice.setup_level_base + part_curve, 0, 255);
         voice.dry_base_level = base_level;
+        voice.part_curve_level = part_curve;
         // CC10 shifts the setup pan position by (value - 64), and a drum
         // setup panorama override (reference entry field 4) adds its own
         // centered offset (sub_10014AF0) on top.  A drum pan value of 0
@@ -916,8 +927,10 @@ void Sgp2Engine::apply_part_gains(int channel) {
             static_cast<int>(sgp2::kSgp2PanAttenuation[64]);
         pan_left = clamp_int(pan_left, 0, 255);
         pan_right = clamp_int(pan_right, 0, 255);
-        voice.dry_level_l = voice.dry_base_level + 8 + pan_left;
-        voice.dry_level_r = voice.dry_base_level + 8 + pan_right;
+        voice.pan_sum_l = 8 + pan_left;
+        voice.pan_sum_r = 8 + pan_right;
+        voice.dry_level_l = voice.dry_base_level + voice.pan_sum_l;
+        voice.dry_level_r = voice.dry_base_level + voice.pan_sum_r;
         voice.setup_gain_l = level_to_gain(voice.dry_level_l << 12);
         voice.setup_gain_r = level_to_gain(voice.dry_level_r << 12);
 
@@ -1017,6 +1030,76 @@ void Sgp2Engine::recompute_filter_coefficient(Voice& voice) {
     voice.svf_f_target = sgp2_filter_coefficient(fixed);
 }
 
+Sgp2Engine::MatrixLfoDepths Sgp2Engine::matrix_lfo_depths(
+        const Part& p, int note) const {
+    auto curve_byte = [](int v) -> int {
+        v = clamp_int(v, 0, 127);
+        return v == 127 ? 128 : v;
+    };
+    int sum_pitch = 0;
+    int sum_filter = 0;
+    int sum_amp = 0;
+    auto add = [&](int source, int pitch_depth, int filter_depth,
+                   int amp_depth) {
+        if (source <= 0) return;
+        const int s = curve_byte(source);
+        sum_pitch += s * curve_byte(pitch_depth);
+        sum_filter += s * curve_byte(filter_depth);
+        sum_amp += s * curve_byte(amp_depth);
+    };
+    // Reference sub_1001A370 / sub_1001A030 matrix sources and the
+    // sub_1001AE30 / sub_1001AEE0 / sub_1001AF90 depth curves.
+    add(p.modulation, p.xg_raw[0x20], p.xg_raw[0x21], p.xg_raw[0x22]);
+    if (p.bend != 8192) {
+        int b = std::abs(p.bend - 8192) / 64;
+        if (b > 127) b = 127;
+        add(b, p.xg_raw[0x26], p.xg_raw[0x27], p.xg_raw[0x28]);
+    }
+    add(p.channel_pressure, p.xg_raw[0x50], p.xg_raw[0x51],
+        p.xg_raw[0x52]);
+    if (note >= 36 && note <= 97 && p.gs_part_mode == 0) {
+        add(p.poly_pressure[static_cast<size_t>(note)],
+            p.xg_raw[0x56], p.xg_raw[0x57], p.xg_raw[0x58]);
+    }
+    add(p.ac_value[0], p.xg_raw[0x5D], p.xg_raw[0x5E], p.xg_raw[0x5F]);
+    add(p.ac_value[1], p.xg_raw[0x64], p.xg_raw[0x65], p.xg_raw[0x66]);
+    MatrixLfoDepths d;
+    d.pitch = clamp_int((10 * sum_pitch) >> 7, 0, 1280);
+    d.filter = clamp_int((75 * sum_filter) >> 8, 0, 4800);
+    d.amp = clamp_int(sum_amp >> 8, 0, 64);
+    return d;
+}
+
+int Sgp2Engine::matrix_amp_offset(const Part& p, int note) const {
+    auto amp_curve = [](int source, int depth) -> int {
+        source = clamp_int(source, 0, 127);
+        depth = clamp_int(depth, 0, 127);
+        if (source == 0 || depth == 64) return 0;
+        // SGP2.OLD word_1006A5E0 combines the source value and 64-centered
+        // depth through the 257-entry attenuation curve. The table is
+        // symmetric around depth 64; this expression reproduces the exact
+        // endpoints and matches the reference probe response in between.
+        const int idx = source == 127 ? 0 : 2 * (127 - source) + 1;
+        const int g = static_cast<int>(
+            sgp2::kSgp2PartGainAttenuation[clamp_int(idx, 0, 255)]);
+        return (g * (64 - depth)) / 64;
+    };
+    int offset = amp_curve(p.modulation, p.xg_raw[0x1F]);
+    if (p.bend != 8192) {
+        int b = std::abs(p.bend - 8192) / 64;
+        if (b > 127) b = 127;
+        offset += amp_curve(b, p.xg_raw[0x25]);
+    }
+    offset += amp_curve(p.channel_pressure, p.xg_raw[0x4F]);
+    if (note >= 36 && note <= 97 && p.gs_part_mode == 0) {
+        offset += amp_curve(p.poly_pressure[static_cast<size_t>(note)],
+                            p.xg_raw[0x55]);
+    }
+    offset += amp_curve(p.ac_value[0], p.xg_raw[0x5C]);
+    offset += amp_curve(p.ac_value[1], p.xg_raw[0x63]);
+    return offset;
+}
+
 void Sgp2Engine::update_lfo_tick(Voice& voice) {
     if (!voice.lfo_available) {
         return;
@@ -1089,15 +1172,13 @@ void Sgp2Engine::update_lfo_tick(Voice& voice) {
             fade = 1.0;
         }
     }
-    const int leaf0 = voice.lfo_leaf0;
-    const int sensitivity = leaf0 >= 64 ? 96 : (leaf0 * 96 + 35) / 70;
-    const int curve3 =
-        clamp_int((p.mod_curve3 * sensitivity) / 127, 0, 1280);
+    const MatrixLfoDepths matrix = matrix_lfo_depths(p, voice.note);
+    const int curve3 = matrix.pitch;
     const int offset0 = static_cast<int>(
         (static_cast<int64_t>(curve3) * 4096) / 75);
-    const int curve5 = clamp_int((p.mod_curve5 * 64) / 127, 0, 64);
+    const int curve5 = matrix.amp;
     const int offset1 = curve5 << 12;
-    const int curve4 = clamp_int((p.mod_curve4 * 4800) / 127, 0, 4800);
+    const int curve4 = matrix.filter;
     const int offset2 = static_cast<int>(
         (static_cast<int64_t>(curve4) * 4096) / 75);
     int vibrato_depth_word = 0;
@@ -1977,7 +2058,6 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
         }
         voice->lfo_available = true;
         voice->lfo_wave_type = (wave == 5 || wave == 8) ? wave : 6;
-        voice->lfo_leaf0 = static_cast<int>(lf[0]);
         const int period_index = clamp_int(lf[1], 0, 95);
         const int period = sgp2::kSgp2LfoPeriod[period_index];
         voice->lfo_base_period = period;
@@ -3048,7 +3128,12 @@ void Sgp2Engine::apply_nrpn_parameter(int channel) {
         case 0x1C: d.pan_set = true; d.pan = value; break;
         case 0x1D: d.reverb_set = true; d.reverb_send = value; break;
         case 0x1E: d.chorus_set = true; d.chorus_send = value; break;
-        case 0x1F: d.variation_set = true; d.variation_send = value; break;
+        case 0x1F:
+            // NRPN msb 1F drum variation send: SGP2 has no Effect3/variation
+            // chain, so the override is stored but audio-inert.
+            d.variation_set = true;
+            d.variation_send = value;
+            break;
         // Optional XG drum HPF/EQ blocks (0x24/0x25/0x30..0x3F) and
         // velocity pitch/LPF cutoff sensitivity (0x40/0x41): no
         // implementation in Sgp2Engine (SGP2.OLD leaves these audio-inert);
@@ -3145,9 +3230,6 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
             break;
         case 1:
             p.modulation = v;
-            // Default XG MW receive switch maps CC1 to part modulation
-            // curve 3 (pitch LFO depth).
-            p.mod_curve3 = v;
             break;
         case 6:
             p.data_entry_msb = v;
@@ -3310,7 +3392,8 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
             p.chorus_send = v;
             break;
         case 94:
-            // S-YXG2006LE has no variation effect; CC94 is ignored.
+            // S-YXG2006LE has no variation chain; CC94 (celeste / GS SC-88
+            // delay) is an explicit no-op in SGP2.OLD and Sgp2Engine.
             break;
         case 120:
             all_sound_off_part(ch);
@@ -3636,6 +3719,12 @@ void Sgp2Engine::apply_gs_parameter(uint32_t address, const uint8_t* data,
     static constexpr uint8_t kGsPartToChannel[16] = {
         9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15};
 
+    if (hi == 0x00 && mid == 0x00 && lo == 0x7F) {
+        // 88 Single Module Mode (payload 0) is classified as legacy GS Reset;
+        // 88 Double Module Mode (payload 1) is ignored by SGP2.OLD's parser
+        // (it requires length 11 and has no 16-part x2 module split).
+        return;
+    }
     if (hi == 0x40 && mid == 0x00) {
         switch (lo) {
             case 0x00:
@@ -3656,6 +3745,10 @@ void Sgp2Engine::apply_gs_parameter(uint32_t address, const uint8_t* data,
                     -24, 24);
                 return;
             case 0x06: return;
+            case 0x7F:
+                // Exit GS Mode (40 00 7F 7F) is not handled by SGP2.OLD
+                // (its GS-reset branch requires data byte 0); explicit no-op.
+                return;
             default: return;
         }
     }
@@ -3949,35 +4042,54 @@ void Sgp2Engine::apply_universal_realtime09(uint8_t sub_id,
                                             const uint8_t* data,
                                             size_t len) {
     if (data == nullptr) return;
+    if (sub_id == 0x02) {
+        // SGP2.OLD's real-time 0x7F dispatch table (0x10057B20) only has
+        // 09/01 and 09/03; the poly-pressure destination form 09/02 is not
+        // handled and remains an explicit no-op.
+        return;
+    }
     if (sub_id == 0x01) {
-        if (len < 3) return;
+        if (len < 1) return;
         const int channel = static_cast<int>(data[0] & 0x0F);
-        const int param = static_cast<int>(data[1] & 0x7F);
-        const int value = static_cast<int>(data[2] & 0x7F);
         Part& p = parts_[static_cast<size_t>(channel)];
-        p.xg_raw[0x4D] = 64;
-        p.xg_raw[0x4E] = 64;
-        p.xg_raw[0x4F] = 64;
-        p.xg_raw[0x50] = 0;
-        p.xg_raw[0x51] = 0;
-        p.xg_raw[0x52] = 0;
-        switch (param) {
-            case 0: p.xg_raw[0x4D] = static_cast<uint8_t>(clamp_int(value, 40, 88)); break;
-            case 1: p.xg_raw[0x4E] = static_cast<uint8_t>(value); break;
-            case 2: p.xg_raw[0x4F] = static_cast<uint8_t>(value); break;
-            case 3: p.xg_raw[0x50] = static_cast<uint8_t>(value); break;
-            case 4: p.xg_raw[0x51] = sysex_tables::kMasterControlTable51EA0[value]; break;
-            case 5: p.xg_raw[0x52] = sysex_tables::kMasterControlTable51F20[value]; break;
-            default: break;
+        // Reference sub_10007240 resets all six destination depths to
+        // defaults, then scans pp/rr pairs per destination (first match wins;
+        // trailing pairs and unknown pp are ignored).
+        static constexpr uint8_t kDefaults[6] = {64, 64, 64, 0, 0, 0};
+        for (int i = 0; i < 6; ++i) p.xg_raw[0x4D + i] = kDefaults[i];
+        for (int i = 0; i < 6; ++i) {
+            int value = kDefaults[i];
+            for (size_t off = 1; off + 1 < len; off += 2) {
+                if (static_cast<int>(data[off] & 0x7F) == i) {
+                    value = static_cast<int>(data[off + 1] & 0x7F);
+                    break;
+                }
+            }
+            switch (i) {
+                case 0:
+                    p.xg_raw[0x4D] = static_cast<uint8_t>(
+                        clamp_int(value, 40, 88));
+                    break;
+                case 1: p.xg_raw[0x4E] = static_cast<uint8_t>(value); break;
+                case 2: p.xg_raw[0x4F] = static_cast<uint8_t>(value); break;
+                case 3: p.xg_raw[0x50] = static_cast<uint8_t>(value); break;
+                case 4:
+                    p.xg_raw[0x51] =
+                        static_cast<uint8_t>(value >> 1);
+                    break;
+                case 5:
+                    p.xg_raw[0x52] = static_cast<uint8_t>(
+                        2 * kSgp2ControllerScale[value]);
+                    break;
+                default: break;
+            }
         }
         return;
     }
     if (sub_id == 0x03) {
-        if (len < 4) return;
+        if (len < 2) return;
         const int channel = static_cast<int>(data[0] & 0x0F);
         const int cc_number = static_cast<int>(data[1] & 0x7F);
-        const int selector = static_cast<int>(data[2] & 0x7F);
-        const int value = static_cast<int>(data[3] & 0x7F);
         if (!(cc_number != 0 &&
               (cc_number < 0x20 || cc_number > 0x3F) &&
               cc_number < 0x60)) {
@@ -3988,42 +4100,64 @@ void Sgp2Engine::apply_universal_realtime09(uint8_t sub_id,
             p.ac_value[1] = 0;
             p.xg_raw[0x60] = static_cast<uint8_t>(cc_number);
         }
-        p.xg_raw[0x61] = 64;
-        p.xg_raw[0x62] = 64;
-        p.xg_raw[0x63] = 64;
-        p.xg_raw[0x64] = 0;
-        p.xg_raw[0x65] = 0;
-        p.xg_raw[0x66] = 0;
-        switch (selector) {
-            case 0: p.xg_raw[0x61] = static_cast<uint8_t>(clamp_int(value, 40, 88)); break;
-            case 1: p.xg_raw[0x62] = static_cast<uint8_t>(value); break;
-            case 2: p.xg_raw[0x63] = static_cast<uint8_t>(value); break;
-            case 3: p.xg_raw[0x64] = static_cast<uint8_t>(value); break;
-            case 4: p.xg_raw[0x65] = sysex_tables::kMasterControlTable51EA0[value]; break;
-            case 5: p.xg_raw[0x66] = sysex_tables::kMasterControlTable51F20[value]; break;
-            default: break;
+        static constexpr uint8_t kDefaults[6] = {64, 64, 64, 0, 0, 0};
+        for (int i = 0; i < 6; ++i) p.xg_raw[0x61 + i] = kDefaults[i];
+        for (int i = 0; i < 6; ++i) {
+            int value = kDefaults[i];
+            for (size_t off = 2; off + 1 < len; off += 2) {
+                if (static_cast<int>(data[off] & 0x7F) == i) {
+                    value = static_cast<int>(data[off + 1] & 0x7F);
+                    break;
+                }
+            }
+            switch (i) {
+                case 0:
+                    p.xg_raw[0x61] = static_cast<uint8_t>(
+                        clamp_int(value, 40, 88));
+                    break;
+                case 1: p.xg_raw[0x62] = static_cast<uint8_t>(value); break;
+                case 2: p.xg_raw[0x63] = static_cast<uint8_t>(value); break;
+                case 3: p.xg_raw[0x64] = static_cast<uint8_t>(value); break;
+                case 4:
+                    p.xg_raw[0x65] =
+                        static_cast<uint8_t>(value >> 1);
+                    break;
+                case 5:
+                    p.xg_raw[0x66] = static_cast<uint8_t>(
+                        2 * kSgp2ControllerScale[value]);
+                    break;
+                default: break;
+            }
         }
     }
 }
 
 void Sgp2Engine::apply_universal_realtime0a(const uint8_t* data, size_t len) {
-    if (data == nullptr || len < 4) return;
+    if (data == nullptr || len < 2) return;
     const int channel = static_cast<int>(data[0] & 0x0F);
     const int note = static_cast<int>(data[1] & 0x7F);
-    const int selector = static_cast<int>(data[2] & 0x7F);
-    const int value = static_cast<int>(data[3] & 0x7F);
     if (note < 13 || note > 91) return;
     Part& p = parts_[static_cast<size_t>(channel)];
     if (p.gs_part_mode <= 1) return;
     const int table = clamp_int(p.gs_part_mode - 2, 0, 7);
     GsDrumOverride& d =
         gs_drum_setup_[static_cast<size_t>(table)][static_cast<size_t>(note)];
-    switch (selector) {
-        case 7: d.level_set = true; d.level = value; break;
-        case 10: d.pan_set = true; d.pan = value == 0 ? 1 : value; break;
-        case 91: d.reverb_set = true; d.reverb_send = value; break;
-        case 93: d.chorus_set = true; d.chorus_send = value; break;
-        default: break;
+    // Reference sub_10007430 processes every cc/vv pair after the
+    // channel+note header; SGP2.OLD supports only selectors 7/10/91/93 and
+    // ignores the remaining selectors as explicit no-ops.
+    for (size_t off = 2; off + 1 < len; off += 2) {
+        const int selector = static_cast<int>(data[off] & 0x7F);
+        const int value = static_cast<int>(data[off + 1] & 0x7F);
+        switch (selector) {
+            case 7: d.level_set = true; d.level = value; break;
+            case 10: d.pan_set = true; d.pan = value == 0 ? 1 : value; break;
+            case 91: d.reverb_set = true; d.reverb_send = value; break;
+            case 93: d.chorus_set = true; d.chorus_send = value; break;
+            default:
+                // No SGP2.OLD handler for other Key-Based Instrument
+                // Controller selectors; leave as explicit no-op.
+                break;
+        }
     }
 }
 
@@ -4120,6 +4254,9 @@ void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
             reset_common();
             break;
         case SysExKind::Gm2Reset:
+            // SGP2.OLD reset type 2 (sub_10018970/sub_10026910) selects bank
+            // 121 melodic / 120 drum and does not retain a persistent GM2
+            // mode flag; bank select and NRPN receive remain enabled.
             gs_mode_ = false;
             gm_mode_ = false;
             reset_common();
@@ -4344,6 +4481,20 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
             continue;
         }
         const Part& p = parts_[static_cast<size_t>(voice.channel)];
+        voice.amp_matrix_offset = matrix_amp_offset(p, voice.note);
+        // sub_1001ABD0 adds the amp matrix offset to the part level curve
+        // and clamps that curve to 0..257 before the setup-level sum.
+        const int part_effective = clamp_int(
+            voice.part_curve_level + voice.amp_matrix_offset, 0, 257);
+        const int base_effective = clamp_int(
+            voice.setup_level_base + part_effective, 0, 255);
+        voice.dry_base_level = base_effective;
+        voice.dry_level_l = base_effective + voice.pan_sum_l;
+        voice.dry_level_r = base_effective + voice.pan_sum_r;
+        voice.setup_gain_l = level_to_gain(voice.dry_level_l << 12);
+        voice.setup_gain_r = level_to_gain(voice.dry_level_r << 12);
+        voice.pan_l = voice.setup_gain_l;
+        voice.pan_r = voice.setup_gain_r;
         const double bend_semitones =
             (static_cast<double>(p.bend) - 8192.0) / 8192.0 *
             (static_cast<double>(p.bend_range_cents) / 100.0);

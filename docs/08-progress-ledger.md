@@ -12,6 +12,61 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-29 GM2 Universal SysEx and SGP2 GS controller matrix parity
+
+- **Original SGP2.OLD dispatch audit (REA/IDA):** real-time Universal sysEx
+  `F0 7F <dev>` table `0x10057B20` has exactly seven entries:
+  `04 01`, `04 03`, `04 04`, `04 05`, `09 01`, `09 03`, `0A 01`.
+  Non-real-time `F0 7E` table `0x10057B74` has `08 08`, `09 01`, `09 02`,
+  `09 03`; Roland `F0 43` table `0x10057BA4` carries `30 00` master tuning.
+  `09 02`, other `0A` subIDs, and real-time `7F 08 08` are absent.
+- **Universal `09/01` and `09/03` (DONE/DONE):** both engines now reset all
+  six destination defaults (`64,64,64,0,0,0`) and apply every `pp rr` pair
+  (first matching pair per destination; unknown destinations ignored),
+  matching `sub_10007240`/`sub_10007320`. SGP2 applies the SGP2.OLD
+  controller-scale table (`kSgp2ControllerScale`, `2*scale` for selector 5;
+  `value>>1` for selector 4). `09/02` (poly-pressure destination form) is an
+  explicit no-op in both engines.
+- **Universal `0A/01` (DONE/DONE):** every `cc vv` pair applies; SGP2.OLD
+  dispatches only `0A 01`, and `sub_100182C0` supports only selectors
+  7/10/91/93 (drum setup level/pan/reverb/chorus). Other selectors and other
+  `0A` subIDs are explicit no-ops. Probe confirmed program change clears the
+  active GS drum setup override, so program change must precede `0A 01`.
+- **GS parser mode and mode-set probes:** GS SysEx is accepted only after a GS
+  reset switches the parser mode; XG SysEx is ignored while in GS parser mode.
+  `40 00 7F 00` (GS Reset) and legacy `00 00 7F 00` work; `40 00 7F 7F`
+  (Exit GS Mode) and `00 00 7F 01` (88 Double Module) are ignored by original
+  SGP2.OLD; 88 Single (`00 00 7F 00` payload 0) acts as legacy GS Reset.
+  Both engines now have explicit no-op handlers/comments for Exit/88 Double.
+- **GS `40 2n 04/05/06` modulation depths and pressure matrix (DONE):** SGP2
+  now consumes the MW pitch/filter/amp LFO depths through ported
+  `matrix_lfo_depths` curves (`sub_1001A370`/`sub_1001AE30`/`sub_1001AEE0`/
+  `sub_1001AF90`), plus channel-pressure (`4D–52`), poly-pressure, AC1 and
+  AC2 direct/LFO destinations. Probe results (SGP2.OLD vs SGP2Engine):
+  GS medium-depth LFO centroid 885.1/1168.2/1050.7 vs 922.8/1198.4/1074.6;
+  TVF depth127 centroid 803.5 vs 818.2; TVA depth127 RMS 0.00954 vs 0.00944;
+  channel-pressure amp RMS at pressure 0/16/32/64/127:
+  0.02410/0.03214/0.04017/0.04017/0.04017 original vs
+  0.02341/0.02965/0.03901/0.03901/0.03901 native (matching saturation).
+- **SGP2 amp matrix approximation:** direct amplitude inputs use a helper
+  derived from `word_1006A5E0` (`kSgp2PartGainAttenuation`; curve
+  `(g*(64-depth))/64`), applied to the part level curve (`part_curve_level +
+  amp_matrix_offset`, clamped 0..257, setup sum clamped 0..255) rather than
+  total dry level; this fixed runaway gain and matches reference saturation.
+  The exact 128×128 signed table is not extracted; the helper is documented
+  as an approximation with matching endpoints/probe response.
+- **Tests added:** `NativeEngine Universal 09/0A handlers apply all pairs and
+  09/02 is a no-op` (`tests/engine_alloc_test.cpp`); SGP2
+  `Universal 09/01 and 09/03 apply all pairs and 09/02 is a no-op`,
+  `Universal 0A/01 applies every key-based pair`, and `GS controller depths
+  and channel-pressure amp affect output` (`tests/sgp2_test.cpp`).
+- Remaining reference-equiv/no-op items: GM2 System On has no persistent GM2
+  flag in SGP2.OLD (reset type 2 only selects bank 121/120; bank/NRPN receive
+  stay enabled); channel-10 melodic bank select remains opt-in; NRPN `01 0A`
+  delay is voice-start only in SGP2; CC84 only resets SGP2 portamento source;
+  SGP2 CC94 variation is ignored; GS Effect1 `40 01 30..3F` lacks a dedicated
+  SGP2 regression test.
+
 ## 2026-12-29 SGP2 pedals, Partial Reserve, Active Sensing, and Native vibrato delay
 
 - **SGP2 CC66 Sostenuto (DONE):** captures sounding voices on pedal-down,
