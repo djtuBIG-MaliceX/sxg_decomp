@@ -107,6 +107,7 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
     float v126 = 0, v127 = 0, v128 = 0, v129 = 0, v130 = 0, v131 = 0, v132 = 0, v133 = 0;
     i32 v134 = 0;
 
+    alignas(16) float scratch[128];
     do {
         i32 chunk = 128;
         bool run_control = true;
@@ -348,28 +349,43 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
         SI(a1, 12, v82);
         v83 = reinterpret_cast<uint8_t*>(env.output) + 8 * static_cast<int64_t>(v82);
         constexpr i32 sample_bytes = Is16 ? 2 : 1;
+        // Declare before the goto so Clang accepts LABEL_105 without
+        // bypassing initialized declarations; assign after the one-shot check.
+        const uint8_t* wave_ptr;
+        u32 pitch_increment;
+        u32 loop_increment;
+        i32 sample_end;
+        i32 loop_start;
         if ((0x10000u & static_cast<u32>(v79)) != 0) {
             goto LABEL_105;
         }
         v84 = I(a1, 36);
+        // The interior wave loops write through uint8_t* voice ring storage,
+        // so the compiler cannot assume voice fields or env.wave stay
+        // invariant across samples. Cache them before entering the loop.
+        wave_ptr = env.wave;
+        pitch_increment = static_cast<u32>(I(a1, 56));
+        loop_increment = static_cast<u32>(I(a1, 52));
+        sample_end = I(a1, 44);
+        loop_start = I(a1, 48);
         while (1) {
             if constexpr (!Is16) {
-                i32 s0 = env.wave[static_cast<size_t>(v78)];
-                i32 s1 = env.wave[static_cast<size_t>(v84)];
+                i32 s0 = wave_ptr[static_cast<size_t>(v78)];
+                i32 s1 = wave_ptr[static_cast<size_t>(v84)];
                 v85 = (s0 ^ 0x5C) << 8;
                 v86 = (s1 ^ 0x5C) << 8;
             } else {
-                v85 = static_cast<i32>(ldu16(env.wave, v78) ^ 0x5CDC);
-                v86 = static_cast<i32>(ldu16(env.wave, v84) ^ 0x5CDC);
+                v85 = static_cast<i32>(ldu16(wave_ptr, v78) ^ 0x5CDC);
+                v86 = static_cast<i32>(ldu16(wave_ptr, v84) ^ 0x5CDC);
             }
             v87 = ((v80 * (v86 - v85)) >> 15) + v85 - 0x8000;
-            v88 = static_cast<u32>(I(a1, 56) + v80);
+            v88 = static_cast<u32>(pitch_increment + v80);
             v79 = v87 >> 2;
             v80 = static_cast<i32>(v88 & 0x7FFF);
-            stf(v83 + 8 * v81 + 8196, static_cast<float>(v79));
+            scratch[chunk + v81] = static_cast<float>(v79);
             v78 += static_cast<i32>(v88 >> 15) * sample_bytes;
             v84 = v78 + sample_bytes;
-            if (v78 - I(a1, 44) + sample_bytes >= 0) break;
+            if (v78 - sample_end + sample_bytes >= 0) break;
         LABEL_95:
             if (++v81 == 0) {
                 SI(a1, 40, v80);
@@ -378,23 +394,23 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
                 goto LABEL_106;
             }
         }
-        v79 = I(a1, 44) - I(a1, 48);
+        v79 = sample_end - loop_start;
         if (v79 != 0) {
-            if (v78 - I(a1, 44) < 0) goto LABEL_101;
+            if (v78 - sample_end < 0) goto LABEL_101;
             do {
-                v89 = static_cast<u32>(I(a1, 52) + v80);
+                v89 = static_cast<u32>(loop_increment + v80);
                 v78 += static_cast<i32>(v89 >> 15) * (Is16 ? 2 : 1) - v79;
                 v80 = static_cast<i32>(v89 & 0x7FFF);
-            } while (v78 - I(a1, 44) >= 0);
-            v79 = I(a1, 44);
+            } while (v78 - sample_end >= 0);
+            v79 = sample_end;
             v84 = v78 + (Is16 ? 2 : 1);
             if (v78 - v79 + (Is16 ? 2 : 1) >= 0) {
             LABEL_101:
-                v84 = I(a1, 48);
+                v84 = loop_start;
             }
             goto LABEL_95;
         }
-        if (v78 - I(a1, 44) < 0) {
+        if (v78 - sample_end < 0) {
             v84 = v78;
             goto LABEL_95;
         }
@@ -406,31 +422,34 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
 
     LABEL_105:
         do {
-            sti(v83 + 8 * v81 + 8196, 0);
+            scratch[chunk + v81] = 0.0f;
         } while (++v81 != 0);
 
     LABEL_106:
         v90 = I(a1, 24);
         v91 = -chunk;
         if ((v90 & 0x8000000) != 0 && (v90 & 0x8000) != 0) {
+            const float filter_damp = F(a1, 124);
+            const float filter_inc = F(a1, 144);
             v92 = F(a1, 136);
             v93 = F(a1, 128);
             v94 = F(a1, 132);
             do {
-                v95 = v93 + (ldf(v83 + 8 * v91 + 8196) - v94 - v93 * F(a1, 124)) * v92;
+                const int k = chunk + v91;
+                v95 = v93 + (scratch[k] - v94 - v93 * filter_damp) * v92;
                 v96 = v94 + v95 * v92;
-                stf(v83 + 8 * v91 + 8196, v96);
-                v97 = v95 + (ldf(v83 + 8 * v91 + 8204) - v96 - v95 * F(a1, 124)) * v92;
+                scratch[k] = v96;
+                v97 = v95 + (scratch[k + 1] - v96 - v95 * filter_damp) * v92;
                 v98 = v96 + v97 * v92;
-                stf(v83 + 8 * v91 + 8204, v98);
-                v99 = v97 + (ldf(v83 + 8 * v91 + 8212) - v98 - v97 * F(a1, 124)) * v92;
+                scratch[k + 1] = v98;
+                v99 = v97 + (scratch[k + 2] - v98 - v97 * filter_damp) * v92;
                 v100 = v98 + v99 * v92;
-                stf(v83 + 8 * v91 + 8212, v100);
-                v93 = v99 + (ldf(v83 + 8 * v91 + 8220) - v100 - v99 * F(a1, 124)) * v92;
+                scratch[k + 2] = v100;
+                v93 = v99 + (scratch[k + 3] - v100 - v99 * filter_damp) * v92;
                 v101 = v93 * v92;
-                v92 = v92 + F(a1, 144);
+                v92 = v92 + filter_inc;
                 v94 = v100 + v101;
-                stf(v83 + 8 * v91 + 8220, v94);
+                scratch[k + 3] = v94;
                 v91 += 4;
             } while (v91 != 0);
             SF(a1, 132, v94);
@@ -438,26 +457,33 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
             SF(a1, 136, v92);
         }
         if (I(a1, 108) - 2040 < 0) {
+            const float dry_step_l = F(a1, 156);
+            const float dry_step_r = F(a1, 168);
             v102 = -chunk;
             v103 = F(a1, 148);
             v104 = F(a1, 160);
             do {
-                v105 = ldf(v83 + 8 * v102 + 8196) * v104 + ldf(v83 + 8 * v102 + 4);
-                v106 = ldf(v83 + 8 * v102 + 8204) * v103 + ldf(v83 + 8 * v102 + 8);
-                v107 = ldf(v83 + 8 * v102 + 8204) * v104 + ldf(v83 + 8 * v102 + 12);
-                stf(v83 + 8 * v102, ldf(v83 + 8 * v102 + 8196) * v103 + ldf(v83 + 8 * v102));
+                const int k = chunk + v102;
+                const float x0 = scratch[k];
+                const float x1 = scratch[k + 1];
+                const float x2 = scratch[k + 2];
+                const float x3 = scratch[k + 3];
+                v105 = x0 * v104 + ldf(v83 + 8 * v102 + 4);
+                v106 = x1 * v103 + ldf(v83 + 8 * v102 + 8);
+                v107 = x1 * v104 + ldf(v83 + 8 * v102 + 12);
+                stf(v83 + 8 * v102, x0 * v103 + ldf(v83 + 8 * v102));
                 stf(v83 + 8 * v102 + 4, v105);
                 stf(v83 + 8 * v102 + 12, v107);
                 stf(v83 + 8 * v102 + 8, v106);
-                v108 = ldf(v83 + 8 * v102 + 8212) * v104 + ldf(v83 + 8 * v102 + 20);
-                v109 = ldf(v83 + 8 * v102 + 8220) * v103 + ldf(v83 + 8 * v102 + 24);
-                v110 = ldf(v83 + 8 * v102 + 8220) * v104 + ldf(v83 + 8 * v102 + 28);
-                stf(v83 + 8 * v102 + 16, ldf(v83 + 8 * v102 + 8212) * v103 + ldf(v83 + 8 * v102 + 16));
+                v108 = x2 * v104 + ldf(v83 + 8 * v102 + 20);
+                v109 = x3 * v103 + ldf(v83 + 8 * v102 + 24);
+                v110 = x3 * v104 + ldf(v83 + 8 * v102 + 28);
+                stf(v83 + 8 * v102 + 16, x2 * v103 + ldf(v83 + 8 * v102 + 16));
                 stf(v83 + 8 * v102 + 20, v108);
                 stf(v83 + 8 * v102 + 28, v110);
                 stf(v83 + 8 * v102 + 24, v109);
-                v104 = v104 + F(a1, 168);
-                v103 = v103 + F(a1, 156);
+                v104 = v104 + dry_step_r;
+                v103 = v103 + dry_step_l;
                 v102 += 4;
             } while (v102 != 0);
             SF(a1, 160, v104);
@@ -465,74 +491,90 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
         }
         if ((I(a1, 24) & 0x40000000) != 0) {
             if (I(a1, 104) - 2040 < 0) {
+                const float slice1_step = F(a1, 180);
                 v111 = -chunk;
                 v112 = F(a1, 172);
                 do {
-                    v113 = ldf(v83 + 8 * v111 + 8204) * v112 + ldf(v83 + 8 * v111 + 8200);
-                    v114 = ldf(v83 + 8 * v111 + 8212) * v112 + ldf(v83 + 8 * v111 + 8208);
-                    v115 = ldf(v83 + 8 * v111 + 8220) * v112 + ldf(v83 + 8 * v111 + 8216);
+                    const int k = chunk + v111;
+                    v113 = scratch[k + 1] * v112 + ldf(v83 + 8 * v111 + 8200);
+                    v114 = scratch[k + 2] * v112 + ldf(v83 + 8 * v111 + 8208);
+                    v115 = scratch[k + 3] * v112 + ldf(v83 + 8 * v111 + 8216);
                     stf(v83 + 8 * v111 + 0x2000,
-                        ldf(v83 + 8 * v111 + 8196) * v112 + ldf(v83 + 8 * v111 + 0x2000));
+                        scratch[k] * v112 + ldf(v83 + 8 * v111 + 0x2000));
                     stf(v83 + 8 * v111 + 8200, v113);
                     stf(v83 + 8 * v111 + 8216, v115);
                     stf(v83 + 8 * v111 + 8208, v114);
-                    v112 = v112 + F(a1, 180);
+                    v112 = v112 + slice1_step;
                     v111 += 4;
                 } while (v111 != 0);
                 SF(a1, 172, v112);
             }
             if (I(a1, 24) < 0) {
                 if (I(a1, 112) - 2040 < 0) {
+                    const float slice2_step_l = F(a1, 192);
+                    const float slice2_step_r = F(a1, 204);
                     v116 = -chunk;
                     v117 = F(a1, 184);
                     v118 = F(a1, 196);
                     do {
-                        v119 = ldf(v83 + 8 * v116 + 8196) * v118 + ldf(v83 + 8 * v116 + 16388);
-                        v120 = ldf(v83 + 8 * v116 + 8204) * v117 + ldf(v83 + 8 * v116 + 16392);
-                        v121 = ldf(v83 + 8 * v116 + 8204) * v118 + ldf(v83 + 8 * v116 + 16396);
+                        const int k = chunk + v116;
+                        const float x0 = scratch[k];
+                        const float x1 = scratch[k + 1];
+                        const float x2 = scratch[k + 2];
+                        const float x3 = scratch[k + 3];
+                        v119 = x0 * v118 + ldf(v83 + 8 * v116 + 16388);
+                        v120 = x1 * v117 + ldf(v83 + 8 * v116 + 16392);
+                        v121 = x1 * v118 + ldf(v83 + 8 * v116 + 16396);
                         stf(v83 + 8 * v116 + 0x4000,
-                            ldf(v83 + 8 * v116 + 8196) * v117 + ldf(v83 + 8 * v116 + 0x4000));
+                            x0 * v117 + ldf(v83 + 8 * v116 + 0x4000));
                         stf(v83 + 8 * v116 + 16388, v119);
                         stf(v83 + 8 * v116 + 16396, v121);
                         stf(v83 + 8 * v116 + 16392, v120);
-                        v122 = ldf(v83 + 8 * v116 + 8212) * v118 + ldf(v83 + 8 * v116 + 16404);
-                        v123 = ldf(v83 + 8 * v116 + 8220) * v117 + ldf(v83 + 8 * v116 + 16408);
-                        v124 = ldf(v83 + 8 * v116 + 8220) * v118 + ldf(v83 + 8 * v116 + 16412);
+                        v122 = x2 * v118 + ldf(v83 + 8 * v116 + 16404);
+                        v123 = x3 * v117 + ldf(v83 + 8 * v116 + 16408);
+                        v124 = x3 * v118 + ldf(v83 + 8 * v116 + 16412);
                         stf(v83 + 8 * v116 + 16400,
-                            ldf(v83 + 8 * v116 + 8212) * v117 + ldf(v83 + 8 * v116 + 16400));
+                            x2 * v117 + ldf(v83 + 8 * v116 + 16400));
                         stf(v83 + 8 * v116 + 16404, v122);
                         stf(v83 + 8 * v116 + 16412, v124);
                         stf(v83 + 8 * v116 + 16408, v123);
-                        v118 = v118 + F(a1, 204);
-                        v117 = v117 + F(a1, 192);
+                        v118 = v118 + slice2_step_r;
+                        v117 = v117 + slice2_step_l;
                         v116 += 4;
                     } while (v116 != 0);
                     SF(a1, 196, v118);
                     SF(a1, 184, v117);
                 }
                 if (I(a1, 116) - 2040 < 0) {
+                    const float slice3_step_l = F(a1, 216);
+                    const float slice3_step_r = F(a1, 228);
                     v125 = -chunk;
                     v126 = F(a1, 208);
                     v127 = F(a1, 220);
                     do {
-                        v128 = ldf(v83 + 8 * v125 + 8196) * v127 + ldf(v83 + 8 * v125 + 24580);
-                        v129 = ldf(v83 + 8 * v125 + 8204) * v126 + ldf(v83 + 8 * v125 + 24584);
-                        v130 = ldf(v83 + 8 * v125 + 8204) * v127 + ldf(v83 + 8 * v125 + 24588);
+                        const int k = chunk + v125;
+                        const float x0 = scratch[k];
+                        const float x1 = scratch[k + 1];
+                        const float x2 = scratch[k + 2];
+                        const float x3 = scratch[k + 3];
+                        v128 = x0 * v127 + ldf(v83 + 8 * v125 + 24580);
+                        v129 = x1 * v126 + ldf(v83 + 8 * v125 + 24584);
+                        v130 = x1 * v127 + ldf(v83 + 8 * v125 + 24588);
                         stf(v83 + 8 * v125 + 24576,
-                            ldf(v83 + 8 * v125 + 8196) * v126 + ldf(v83 + 8 * v125 + 24576));
+                            x0 * v126 + ldf(v83 + 8 * v125 + 24576));
                         stf(v83 + 8 * v125 + 24580, v128);
                         stf(v83 + 8 * v125 + 24588, v130);
                         stf(v83 + 8 * v125 + 24584, v129);
-                        v131 = ldf(v83 + 8 * v125 + 8212) * v127 + ldf(v83 + 8 * v125 + 24596);
-                        v132 = ldf(v83 + 8 * v125 + 8220) * v126 + ldf(v83 + 8 * v125 + 24600);
-                        v133 = ldf(v83 + 8 * v125 + 8220) * v127 + ldf(v83 + 8 * v125 + 24604);
+                        v131 = x2 * v127 + ldf(v83 + 8 * v125 + 24596);
+                        v132 = x3 * v126 + ldf(v83 + 8 * v125 + 24600);
+                        v133 = x3 * v127 + ldf(v83 + 8 * v125 + 24604);
                         stf(v83 + 8 * v125 + 24592,
-                            ldf(v83 + 8 * v125 + 8212) * v126 + ldf(v83 + 8 * v125 + 24592));
+                            x2 * v126 + ldf(v83 + 8 * v125 + 24592));
                         stf(v83 + 8 * v125 + 24596, v131);
                         stf(v83 + 8 * v125 + 24604, v133);
                         stf(v83 + 8 * v125 + 24600, v132);
-                        v127 = v127 + F(a1, 228);
-                        v126 = v126 + F(a1, 216);
+                        v127 = v127 + slice3_step_r;
+                        v126 = v126 + slice3_step_l;
                         v125 += 4;
                     } while (v125 != 0);
                     SF(a1, 220, v127);

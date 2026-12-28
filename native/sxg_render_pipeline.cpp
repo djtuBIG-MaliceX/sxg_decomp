@@ -1,5 +1,6 @@
 #include "sxg_render_pipeline.hpp"
 #include "sxg_effect_mode2.hpp"
+#include "sxg_voice_render_chunk.hpp"
 
 #include <array>
 #include <cstring>
@@ -207,6 +208,8 @@ bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
     // boundary; otherwise schedule complete 128-frame voice chunks.
     const int32_t scheduled_frames =
         voice_env.fast_midi ? internal_frames : ((internal_frames + 127) & ~127);
+    std::array<int32_t, 512> voice_frames_arr;
+    std::array<int32_t, 512> start_offsets;
     for (size_t i = 0; i < voice_count; ++i) {
         int32_t pending = voices[i].pending_start;
         int32_t voice_frames = scheduled_frames;
@@ -221,13 +224,49 @@ bool render_pcm_block(NativeVoiceSlot* voices, size_t voice_count,
         }
         voices[i].pending_start = pending;
         const int32_t start_offset = scheduled_frames - voice_frames;
+        voice_frames_arr[i] = voice_frames;
+        start_offsets[i] = start_offset;
         if (voices[i].state != nullptr) {
             std::memcpy(voices[i].state->bytes.data() + 12, &start_offset,
                         sizeof(int32_t));
+            if (voice_frames != 0) {
+                std::memcpy(voices[i].state->bytes.data() + 16, &voice_frames,
+                            sizeof(int32_t));
+            }
         }
-        if (voice_frames != 0) {
-            render_voice_to_ring(voices[i], env, voice_frames);
+    }
+    auto batch_eligible = [&](size_t index) {
+        return !voice_env.fast_midi && env.segment_remaining == nullptr &&
+               env.tables != nullptr && voice_frames_arr[index] > 0 &&
+               (voice_frames_arr[index] % 128) == 0 &&
+               voices[index].state != nullptr;
+    };
+    for (size_t i = 0; i < voice_count;) {
+        const int32_t voice_frames = voice_frames_arr[i];
+        if (voice_frames == 0) {
+            ++i;
+            continue;
         }
+        if (batch_eligible(i)) {
+            size_t group = 1;
+            while (group < 4 && i + group < voice_count &&
+                   voice_frames_arr[i + group] == voice_frames &&
+                   start_offsets[i + group] == start_offsets[i] &&
+                   batch_eligible(i + group)) {
+                ++group;
+            }
+            if (group == 4) {
+                uint8_t* states[4];
+                for (size_t g = 0; g < 4; ++g) {
+                    states[g] = voices[i + g].state->bytes.data();
+                }
+                render_voice_batch4(states, env, voice_frames, 4);
+                i += 4;
+                continue;
+            }
+        }
+        render_voice_to_ring(voices[i], env, voice_frames);
+        ++i;
     }
     add_plugin_bus_to_ring(ring, frames, mix_ratio, plugin_bus);
     // Effects run on the internal voice clock (33.075 kHz at 44.1 kHz
@@ -269,6 +308,8 @@ bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_e
             fast_env.fast_midi = true;
             fast_env.output = ring;
             std::memset(ring, 0, 4 * 2048 * sizeof(float));
+            std::array<NativeVoiceSlot, 512> slots;
+            std::array<int, 512> indices;
             int32_t internal_done = 0;
             while (internal_done < total_internal) {
                 const int32_t step_internal =
@@ -280,8 +321,6 @@ bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_e
                         : static_cast<int64_t>(internal_done);
                     callback(callback_context, output_offset);
                 }
-                std::array<NativeVoiceSlot, 512> slots{};
-                std::array<int, 512> indices{};
                 size_t count = 0;
                 for (int group = 0; group < 16; ++group) {
                     uint32_t bits = engine.active_mask[static_cast<size_t>(group)];
@@ -356,8 +395,8 @@ bool render_engine_block(VoiceParamEngine& engine, const VoiceRenderEnv& voice_e
                                    effect_state, nullptr, nullptr, mode2_state,
                                    plugin_bus);
     }
-    std::array<NativeVoiceSlot, 512> slots{};
-    std::array<int, 512> indices{};
+    std::array<NativeVoiceSlot, 512> slots;
+    std::array<int, 512> indices;
     size_t count = 0;
     for (int group = 0; group < 16; ++group) {
         uint32_t bits = engine.active_mask[static_cast<size_t>(group)];

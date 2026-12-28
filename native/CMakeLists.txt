@@ -43,6 +43,7 @@ set(SXG_CORE_SOURCES
     sxg_engine.cpp
     sxg_voice.cpp
     sxg_voice_render.cpp
+    sxg_voice_render_chunk.cpp
     sxg_render_pipeline.cpp
     sxg_reverb.cpp
     sxg_effect_presets.cpp

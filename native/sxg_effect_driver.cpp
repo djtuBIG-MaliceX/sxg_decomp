@@ -126,6 +126,9 @@ constexpr uint32_t kWordCBA90 = 0xCBA90;
 }  // namespace
 
 EffectDriver::EffectDriver() {
+    // Smoothing/parameter words are queued once per block or control change;
+    // keep the event queue allocation-free in steady-state rendering.
+    effect_events_.reserve(64);
     reset(3);
 }
 

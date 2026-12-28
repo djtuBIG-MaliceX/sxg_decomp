@@ -39,11 +39,48 @@ parity.
   `1.020/.935/.984`). Added regression test `NativeEngine pitch-bend keeps
   raw LFO depth and live vibrato offset`; `sxg_engine_alloc_tests` 254
   assertions / 13 cases pass.
-- **Open TODOs (2026-12-28):**
-  - Profile NativeEngine's higher CPU use versus original and `Sgp2Native` on
-    `DDRExtreme_MusicRollCreditsXG.mid`, especially around measure 12 where
-    MIDI channels 4 and 5 rapidly trigger toms; optimize the fast-note/tom
-    path.
+
+## 2026-12-28 NativeEngine rapid-note/long-release CPU and allocation audit
+
+- **Profile**: on `DDRExtreme_MusicRollCreditsXG.mid` (measure 12, ticks
+  5280-5760, ch4 rapid duplicated toms with ch5 long release) active voices
+  peaked around 286; on `TalesofEternia_Luishka.mid` active voices stayed
+  around 175 with loud long-release tails. Idle/effects were already faster
+  than original; the excess cost was mode-1 voice DSP scaling with active
+  voices (filter ~50% of voice time, sample generation ~26%, dry/slice mixes
+  ~23%). Original default playback selects its MMX mode-2 voice kernels.
+- **Per-note/per-block heap audit**: `NativeEngine::resolve_parts()` returned
+  a freshly allocated `std::vector<int>` for every Note On/Off/CC/program/
+  bend/pressure call; replaced with fixed stack `PartTargets` (16 entries,
+  preserving invalid-channel and no-listener drop semantics). Audited the
+  remaining note/render hot paths: `spawn_voice`, `refresh_voice_*`,
+  `render_block`, `render_pcm_block`, `render_voice_*`, DSP/effects, and
+  `sxg_render_pipeline.cpp` contain no per-note or per-block heap allocations.
+  `temp_.resize` only grows on a larger block size, `EffectDriver`'s event
+  queue is now reserved at construction, and the fast-MIDI player's per-block
+  `std::function` dispatch closure was replaced with a stack context (its
+  per-4-frame slot arrays are also no longer zero-initialized every segment).
+- **Voice renderer fixes**: `native/sxg_voice_render.cpp` caches loop-invariant
+  voice fields/gain/filter steps and uses a local 128-frame scratch buffer
+  instead of ring-resident strided scratch. Added
+  `native/sxg_voice_render_chunk.cpp` with batched rendering of up to four
+  eligible voices (same frame count/start offset) in lockstep: control/sample/
+  mix phases stay per-voice, while the filter phase runs four lanes in SSE2
+  (scalar fallback on non-SSE2/ARM/wasm). Per-lane LFO zero-table selection,
+  per-lane state progression, and per-frame ring addition order are preserved,
+  so rendered audio is bit-exact (`MD5` unchanged from pre-optimization for
+  full DDR 21 s, Luishka 30 s, and isolated ch4 measure-12 probes). The
+  normal pipeline also skips unnecessary slot-array initialization.
+- **Verification**: Windows x64 Release `ctest` 5/5 pass. DDR 21 s native
+  median `0.83 s` vs original default `0.82 s` (was ~`1.15 s` native;
+  original mode-1 ~`1.47 s`, Sgp2Native ~`1.12 s`; repeated runs show ~28-30%
+  native reduction and near parity with original MMX). Luishka 30 s native
+  median `0.78 s` vs original default `0.72 s` (was ~`1.00 s` native;
+  original mode-1 ~`1.22 s`, Sgp2Native ~`1.52 s`). Isolated ch4 measure-12
+  3 s probe `0.11 s` native vs `0.13 s` original. Full-song outputs remain
+  bit-exact to the pre-optimization native baseline (`MD5` `807b9c2b...` DDR,
+  `9d9c227c...` Luishka). Emscripten 7.0.5 rebuild and Node WASM smoke/CLI
+  help checks pass with the new chunk renderer (scalar fallback).
 
 ## 2026-12-28 Emscripten 7.0.5 nightly build fix
 

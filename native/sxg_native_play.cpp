@@ -24,7 +24,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
-#include <functional>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -782,22 +781,24 @@ int run_playback(const Options& opt) {
             n = static_cast<int>(std::min<int64_t>(step, remaining));
             const int n_render = ((n + 15) / 16) * 16;
             struct FastPlaybackContext {
-                std::function<void(int64_t)> dispatch;
+                const std::vector<sxg::SmfEvent>& events;
+                const std::vector<int64_t>& event_frames;
+                size_t& event_index;
+                int64_t block_base;
+                decltype(dispatch_fast_event)& dispatch_event;
             };
-            FastPlaybackContext ctx;
-            const int64_t block_base = rendered;
-            ctx.dispatch = [&](int64_t local_offset) {
-                const int64_t frame = block_base + local_offset;
-                while (event_index < smf.events.size() &&
-                       event_index < event_frames.size() &&
-                       event_frames[event_index] <= frame) {
-                    dispatch_fast_event(smf.events[event_index]);
-                    ++event_index;
-                }
-            };
+            FastPlaybackContext ctx{smf.events, event_frames, event_index,
+                                    rendered, dispatch_fast_event};
             auto callback = [](void* context, int64_t local_offset) {
-                static_cast<FastPlaybackContext*>(context)
-                    ->dispatch(local_offset);
+                FastPlaybackContext& c =
+                    *static_cast<FastPlaybackContext*>(context);
+                const int64_t frame = c.block_base + local_offset;
+                while (c.event_index < c.events.size() &&
+                       c.event_index < c.event_frames.size() &&
+                       c.event_frames[c.event_index] <= frame) {
+                    c.dispatch_event(c.events[c.event_index]);
+                    ++c.event_index;
+                }
             };
             engine.render_block(n_render, block.data(), 4, 4080, 4080,
                                 callback, &ctx, nullptr);
