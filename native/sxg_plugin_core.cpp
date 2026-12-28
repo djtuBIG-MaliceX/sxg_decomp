@@ -139,6 +139,7 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
             config.allow_extended_pitch_bend);
         engine_.set_fix_broken_legato_porta(
             config.fix_broken_legato_porta);
+        engine_.set_lag_free_controllers(config.lag_free_controllers);
         // The plugin stream adapter feeds arbitrary host block sizes in
         // 16-frame aligned chunks; fast-midi keeps the 128-frame voice
         // control cadence and dispatches scheduled events inside each block.

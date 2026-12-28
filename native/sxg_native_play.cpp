@@ -580,6 +580,8 @@ int run_playback(const Options& opt) {
             opt.native_config.allow_extended_pitch_bend);
         engine.native.set_fix_broken_legato_porta(
             opt.native_config.fix_broken_legato_porta);
+        engine.native.set_lag_free_controllers(
+            opt.native_config.lag_free_controllers);
         fast_midi_offline = !live && opt.native_config.fast_midi;
         engine.native.set_fast_midi(fast_midi_offline);
     }

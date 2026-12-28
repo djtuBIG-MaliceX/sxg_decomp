@@ -12,6 +12,147 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-28 F-Zero per-channel parity findings (final)
+
+- **Reference setup**: `F-Zero_GX_Intro.mid` filtered per MIDI channel with all
+  19 SysEx events preserved; original WDM (`sxgxgwdm.sys`) and Win9x VxD
+  (`xg9x/Sxgxgknl.vxd`) outputs are bit-identical on tested full/ch0/ch8
+  renders (MD5 equal; `wdm_vxd` spectral/rms 1.0000 on every active channel).
+  Original mode-1 voice/filter isolation uses `SXG_CPU_MODE=1 --no-pvl --no-sg`;
+  the default native player uses the plugin router (early block-start MIDI
+  dispatch matching the original player) and is compared against VST as the
+  audible gold standard.
+- **Melodic sample-record key transform (implemented)**:
+  Driver `sub_3BE91` + `sub_3BF26` do not pass the raw MIDI note to
+  `sub_3F56F`. The lookup key is the element key-scaled key (element byte 15
+  curve around byte 16 center; byte 15 == 5 leaves byte 16) plus
+  `element[13] - 64`, part note shift, and master transpose, clamped 0..127.
+  Evidence from direct mode-1 driver dumps:
+  - PC31/bank LSB64 (element 13=52, selector 78) has records 439 key0-63,
+    440 key64-74, 441 key75-96, 442 key97-127; driver selects record 440 at
+    note85 because effective key is 85-12=73, while native previously selected
+    record 441 (record end-anchor 176 vs 218).
+  - PC7/bank LSB65 has two elements with different selectors/transposes:
+    element0 selector 81 (elem13=64) picks raw-note record 451 for note50;
+    element1 selector 215 (elem13=83) picks record 978 (key54-77) for note50
+    because effective key is 50+19=69. Driver slot-1 anchor matches record 978.
+  - PC16/bank0 (selector 83, elem13=52) switches records at driver notes
+    97 and 111 (effective keys 85 and 99), proving the -12 shift.
+  - XG master transpose +2 shifts the PC31 record boundary from note76 to
+    note74, confirming the master-transpose term. Element byte 8=5 (PC81)
+    does not shift the lookup key.
+  - Static PC31/bank64 note85 probe after the fix matches direct mode-1
+    driver exactly (`rms=0.9999`, `env=1.000`, `spec=1.000`, `wcorr=1.000`,
+    lag 0). Dry workset deltas vs direct mode 1: ch10
+    `rms 0.8823 -> 0.9968`, `env 0.9449 -> 0.9962`,
+    `spec 0.9820 -> 0.9997`; ch11 `spec 0.9915 -> 0.9997`,
+    `rms 0.9543 -> 0.9910`. Remaining ch7 residual is dynamic automation, not
+    static sample selection.
+- **Driver work-item controller refresh cadence (implemented behind
+  `lag_free_controllers`)**: `sub_30504` (command-17 drain) calls
+  `sub_32BF5(4)`. Each call advances `word_F4528` modulo 32 four times and
+  each step processes the 16 work items at `word_F4528 + 32*k` (k=0..15), so
+  every one of the 512 work items is refreshed once every 8 driver drains.
+  One drain corresponds to a 432/448-frame output render chunk (~10 ms at
+  44.1 kHz), giving an effective ~80 ms refresh period for part-derived
+  gain/sends/pan/LFO/envelope parameters queued by `sub_328A7`
+  (`sub_357FB` spawn is immediate; `sub_3431F` marks work-item dirty flags,
+  and `sub_324E8`/`sub_32599` process filter/pitch EG updates for all work
+  items on every drain).
+  - Probe: PC7/bank65 note50 with CC11 changed every 16 ticks (33 ms); driver
+    `f76`/`f244` stepped only at ~0.64, 0.72, 0.80, 0.88, 0.96, 1.04, 1.12,
+    1.20 s (~80 ms cadence), skipping intermediate CC11 values.
+  - In contrast, dynamic CC74 dumps show `f72` filter cutoff changing every
+    ~20 ms dump via the `sub_324E8` dirty path; CC74 is not on the 8-drain
+    rotation.
+  - F-Zero ch7 dry vs direct mode 1 is `rms=0.9016`, `env=0.9584`,
+    `spec=0.9926`, while static single-note PC7/bank65 note50 (CC74=8,
+    CC71=72) matches (`rms=0.9911`, `spec=0.9998`). Variant `fix74` (CC74
+    fixed to 8) raises full-dry RMS to `1.0175` but leaves the first-note
+    tail error (`worst=46.0s/0.54`); variant `no11` (CC11=127) gives
+    `rms=0.9754`, `spec=0.9969` and moves the worst window to 133 s. Thus two
+    residuals are present: CC11/gain 8-drain rotation lag and dynamic
+    CC74/filter-smoothing cadence.
+  - Implemented in `NativeEngine`: a 513-slot FIFO work-item ring reproduces
+    the driver's `sub_390D0`/`sub_39138`/`sub_39107` allocation, and a
+    432/448-frame frame-clock scheduler (`eg_tick_schedule_`, matching the
+    driver `0x56F18` schedule starting at index 1) advances the 32-residue
+    work-item rotation and processes per-channel dirty refresh masks
+    (pitch/filter/envelope/EG-rate) on every drain. The audio block is not
+    split into 432/448 chunks (the native voice renderer's 128-frame segment
+    rounding would drop tail frames and distort spectra).
+  - `[native] lag_free_controllers`: `false` (new default) applies gain/pan/
+    sends/LFO through the 8-drain rotation and pitch/filter/envelope dirty
+    refreshes on the next drain; `true` restores the previous native
+    immediate-update behavior and flushes pending dirty channels. Verified
+    dynamic CC11 probe against WDM: default native `rms=1.0000`,
+    `env=0.9989`, `spec=0.9999`; lag-free `rms=0.9738`, `env=0.9835`
+    (expected immediate-vs-rotated difference). Dynamic CC1/pan/send/CC74/
+    pitch-bend probes confirm rotation vs next-drain timing respectively.
+  - Dry F-Zero channel parity vs direct mode-1 WDM after controller/sample
+    fixes: ch7 `rms=1.0226`, `env=0.9944`, `spec=0.9992`, worst 0.134;
+    ch10 `rms=1.0047`, `env=0.9971`, `spec=0.9997`, worst 0.140;
+    ch11 `rms=0.9910`, `env=0.9942`, `spec=0.9997`, worst 0.275.
+- **Portamento source-key parity (implemented)**: driver `sub_3A483` selects
+  the portamento source key from the previous note (part+203, default 60) or
+  an active gliding work item; `sub_3BE91` under portamento uses the higher of
+  source/target as the sample-lookup/pitch key (descending: source;
+  ascending: target), while `sub_36971` computes
+  `v5 = byte_50D18[elem[15]] * (target - source)` and either glides from 0 to
+  `v5` (descending) or from `-v5` to 0 (ascending), snapping when CC5=0.
+  `NativeEngine::note_on_part` now selects the record/pitch base with the
+  effective key, bakes the descending shift into the voice base, and starts
+  the portamento offset at `-v5`. Evidence: program 7/bank 65 multi-sample
+  pairs (62->50, 50->62, 62->57, 57->50) now match driver RMS/tails and end
+  at driver pitch words (`62->50`: source record + `-1200 c`; 50->62 target
+  record); first note 50 with CC65 already enabled uses default source 60 and
+  matches VST's lower-pitched tail (`end 0.72 s` both). F-Zero ch7 late
+  segment 124-137 s improved from `rms=0.7921`, `env=0.8913`,
+  `spec=0.9698`, worst 46.7% to `rms=1.0646`, `env=0.9878`, `spec=0.9939`,
+  worst 9.3% vs direct mode-1 WDM; disabling portamento gives `rms=1.0482`,
+  `env=0.9946`, `spec=0.9987`.
+- **Ch9 analog-kit cymbal report (investigated, not reproducible on 4MB/SGP2
+  note 61)**: Analog Kit is bank 127/0 MIDI program 25 (1-based PC26). Note
+  61 maps to drum descriptor offset `0x5a0` (`root=78`, 16-bit sample anchored
+  at `0x2c08c0`, `a_before=3468`, `b_after=0`, `desc[14]=16`,
+  `desc[15]=126`, one-shot/ignores Note Off). Isolated probes across 4MB
+  (`sxgbin41`), 2MB (`sxgbin21`), big-layout `SXGMU1KX`, GS/GM/XG resets,
+  velocities, CC72/73/75, effects on/off, repeated 16th-note rolls and
+  SGP2.OLD/native SGP2 all gave identical note-61 durations (`0.72 s` absolute
+  from 0.5 s onset) and RMS within a few percent vs WDM/VST; the sample is
+  short (0.157 s) and its envelope tail is not extended by Note Off or note
+  length. Analog-kit cymbal keys 49/51/52/53/55/57/59 do show VST's
+  near-silent retirement threshold cutting ~0.1-0.6 s earlier than WDM/native
+  (e.g. key 49: VST 1.44 s vs native 1.77 s, WDM mode-1 1.85 s, WDM mode-2
+  1.57 s) while envelopes and spectra agree until near silence (<0.1% FS).
+  No audible longer ring-out was found for note 61; if the report refers to a
+  different kit/note or a non-default ROM, that context is needed.
+- **Final F-Zero per-channel verification (Release x64 native vs WDM/VST;
+  full 175 s renders retaining all 19 SysEx)**: `rms/env/spec` (worst relative
+  window ratio):
+  | channel | vs WDM | vs VST |
+  |---|---|---|
+  | full | `1.0154/0.9800/0.9976` (worst 3.28) | `0.9790/0.9665/0.9970` (worst 1.51) |
+  | ch0 | `1.0027/1.0000/1.0000` | `0.9761/0.9844/1.0000` |
+  | ch1 | `1.0085/0.9783/0.9980` | `0.9543/0.9695/0.9976` |
+  | ch2 | `1.0053/0.9971/0.9997` | `0.9531/0.9884/0.9983` |
+  | ch3 | `1.0138/0.9940/0.9987` | `0.9377/0.9914/0.9972` |
+  | ch4 | `1.0052/0.9974/0.9998` | `0.9724/0.9926/0.9993` |
+  | ch5 | `1.0142/0.9932/0.9983` | `0.9441/0.9914/0.9967` |
+  | ch6 (plugin route) | `0.3714/0.8631/0.9331` | `0.7845/0.9791/0.9921` |
+  | ch7 | `1.0414/0.9951/0.9934` | `1.0011/0.9953/0.9968` |
+  | ch8 | `0.9867/0.9938/0.9751` | `0.9213/0.9923/0.9742` |
+  | ch9 | `1.0091/0.9970/0.9982` | `0.9546/0.9923/0.9975` |
+  | ch10 | `1.0595/0.9915/0.9805` | `0.9694/0.9844/0.9930` |
+  | ch11 | `1.0029/0.9989/0.9994` | `0.8964/0.9958/0.9949` |
+  Channels 12-15 are inactive. WDM vs VxD reference WAVs remain byte-identical
+  on full/ch0/ch8 (MD5 equality; full `954bb317c9310b5c96b62932391f9757`).
+  New regression tests in `tests/engine_alloc_test.cpp` cover sample lookup
+  key transforms (element transpose/note shift/key scale), portamento
+  source-key/descending base and default source 60, and lag-free vs
+  rotation/dirty scheduling; `sxg_engine_alloc_tests` 16 cases / 294
+  assertions and `sxg_tests` 3 cases / 38 assertions pass.
+
 ## 2026-12-28 NativeEngine pitch-bend vibrato parity
 
 - **Bend LFO matrix depth**: `part_lfo_pmod_ctrl` / `part_lfo_fmod_ctrl` /

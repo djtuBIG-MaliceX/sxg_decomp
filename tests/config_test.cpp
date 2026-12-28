@@ -29,6 +29,7 @@ TEST_CASE("NativeConfig defaults", "[config]") {
     CHECK_FALSE(config.fast_midi);
     CHECK_FALSE(config.allow_extended_pitch_bend);
     CHECK(config.fix_broken_legato_porta);
+    CHECK_FALSE(config.lag_free_controllers);
     CHECK(config.native_pvl);
     CHECK(config.native_sg);
 }
@@ -47,6 +48,7 @@ TEST_CASE("config values can be overridden", "[config]") {
                "fast_midi = true\n"
                "allow_extended_pitch_bend = true\n"
                "fix_broken_legato_porta = false\n"
+               "lag_free_controllers = true\n"
                "pvl = true\n"
                "sg = true\n"
                "[original]\n"
@@ -68,6 +70,7 @@ TEST_CASE("config values can be overridden", "[config]") {
     CHECK(config.fast_midi);
     CHECK(config.allow_extended_pitch_bend);
     CHECK_FALSE(config.fix_broken_legato_porta);
+    CHECK(config.lag_free_controllers);
     REQUIRE(config.original_driver.has_value());
     CHECK(*config.original_driver == "Sxgxgknl.vxd");
     CHECK(config.native_pvl);

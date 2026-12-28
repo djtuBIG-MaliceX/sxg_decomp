@@ -535,6 +535,44 @@ void pitch_eg_release(PitchEgState& s, const PartState& p) {
     }
 }
 
+// Driver sub_3BE91 + sub_3BF26: convert the played key into the key used
+// to select a 16-byte sample record in section 16.  Element byte 15 selects
+// the key-scaling curve around element byte 16; element byte 13 is a
+// signed transpose (64 = no shift); part note shift and master transpose
+// are applied afterwards.
+int melodic_sample_lookup_key(const uint8_t* elem, int note,
+                              int note_shift, int transpose) {
+    if (elem == nullptr) {
+        return 0;
+    }
+    const int center = static_cast<int>(static_cast<int8_t>(elem[16]));
+    const int scale_index = static_cast<int>(elem[15]);
+    int key = center;
+    if (scale_index != 5) {
+        if (scale_index == 0) {
+            key = note;
+        } else {
+            static constexpr int kPitchKeyScale[8] = {
+                100, 50, 20, 10, 5, 0, 0, 0};
+            const int pct = kPitchKeyScale[scale_index & 7];
+            const int delta = note - center;
+            const int product = delta * pct;
+            if (delta >= 0) {
+                key = product / 100 + center;
+            } else {
+                const int magnitude = -product;
+                const int quotient = magnitude / 100;
+                const int remainder = magnitude % 100;
+                key = center - quotient - (remainder != 0 ? 1 : 0);
+            }
+        }
+    }
+    key += static_cast<int>(elem[13]) - 64 + note_shift + transpose;
+    if (key < 0) key = 0;
+    if (key > 127) key = 127;
+    return key;
+}
+
 int melodic_sound117(const PreVoiceInfo& info, const uint8_t* elem, int note) {
     if (elem == nullptr) {
         return 0;
@@ -4071,7 +4109,7 @@ void NativeEngine::configure(const ParamTables& param_tables,
     voice_attack_time_.fill(64);
     voice_decay_time_.fill(64);
     part_last_note_.fill(-1);
-    part_last_pressed_note_.fill(-1);
+    part_last_pressed_note_.fill(60);
     voice_porta_offset_cents_.fill(0);
     voice_porta_accum_.fill(0);
     voice_porta_active_.fill(0);
@@ -4081,6 +4119,9 @@ void NativeEngine::configure(const ParamTables& param_tables,
     for (auto& st : pitch_eg_) st = PitchEgState{};
     eg_tick_index_ = 0;
     eg_frames_until_tick_ = 0;
+    controller_tick_index_ = 0;
+    controller_chunk_remaining_ = 0;
+    reset_work_item_scheduler();
     reset_all_parts();
     reset_all_voices(params_);
 
@@ -4149,7 +4190,7 @@ void NativeEngine::reset_voices() {
     voice_attack_time_.fill(64);
     voice_decay_time_.fill(64);
     part_last_note_.fill(-1);
-    part_last_pressed_note_.fill(-1);
+    part_last_pressed_note_.fill(60);
     voice_porta_offset_cents_.fill(0);
     voice_porta_accum_.fill(0);
     voice_porta_active_.fill(0);
@@ -4159,6 +4200,7 @@ void NativeEngine::reset_voices() {
     for (auto& st : pitch_eg_) st = PitchEgState{};
     eg_tick_index_ = 0;
     eg_frames_until_tick_ = 0;
+    reset_work_item_scheduler();
 }
 
 void NativeEngine::configure(const ParamTables& param_tables,
@@ -4221,10 +4263,89 @@ void NativeEngine::set_polyphony(int voices) {
     }
 }
 
+void NativeEngine::reset_work_item_scheduler() {
+    for (int i = 0; i < 512; ++i) {
+        work_item_free_slots_[static_cast<size_t>(i)] =
+            static_cast<int16_t>(i);
+    }
+    work_item_free_slots_[512] = -2;
+    work_item_head_ = 0;
+    work_item_tail_ = 512;
+    work_refresh_word_ = 0;
+    controller_pitch_dirty_ = 0;
+    controller_filter_dirty_ = 0;
+    controller_envelope_dirty_ = 0;
+    controller_eg_rates_dirty_ = 0;
+    voice_work_item_.fill(-1);
+}
+
+void NativeEngine::set_lag_free_controllers(bool lag_free) {
+    if (lag_free == lag_free_controllers_) return;
+    lag_free_controllers_ = lag_free;
+    if (lag_free_controllers_) {
+        // Switching back to immediate mode: flush any deferred updates rather
+        // than leaving the last controller change unapplied.
+        const uint16_t pitch = controller_pitch_dirty_;
+        const uint16_t filter = controller_filter_dirty_;
+        const uint16_t envelope = controller_envelope_dirty_;
+        const uint16_t eg_rates = controller_eg_rates_dirty_;
+        controller_pitch_dirty_ = 0;
+        controller_filter_dirty_ = 0;
+        controller_envelope_dirty_ = 0;
+        controller_eg_rates_dirty_ = 0;
+        for (int ch = 0; ch < 16; ++ch) {
+            const uint16_t bit = static_cast<uint16_t>(1u << ch);
+            if ((pitch & bit) != 0) apply_voice_pitch_refresh(ch);
+            if ((filter & bit) != 0) apply_voice_filter_refresh(ch);
+            if ((envelope & bit) != 0) apply_voice_envelope_refresh(ch);
+            if ((eg_rates & bit) != 0) apply_voice_eg_rates_refresh(ch);
+        }
+    }
+}
+
+void NativeEngine::advance_controller_scheduler_frames(int frames) {
+    if (lag_free_controllers_ || frames <= 0) return;
+    int remaining = frames;
+    while (remaining > 0) {
+        if (controller_chunk_remaining_ <= 0) {
+            run_controller_dirty_tick();
+            run_controller_rotation_tick();
+            ++controller_tick_index_;
+            controller_chunk_remaining_ =
+                eg_tick_schedule_[controller_tick_index_ & 15u];
+        }
+        const int take = std::min(remaining, controller_chunk_remaining_);
+        controller_chunk_remaining_ -= take;
+        remaining -= take;
+    }
+}
+
+int NativeEngine::alloc_work_item() {
+    const int slot = work_item_head_;
+    int value = work_item_free_slots_[static_cast<size_t>(slot)];
+    work_item_free_slots_[static_cast<size_t>(slot)] = -2;
+    ++work_item_head_;
+    if (work_item_head_ > 512) work_item_head_ = 0;
+    if (value < 0 || value >= 512) value = 0;
+    return value;
+}
+
+void NativeEngine::release_voice_work_item(int index) {
+    if (index < 0 || index >= 512) return;
+    const int work = voice_work_item_[static_cast<size_t>(index)];
+    if (work < 0) return;
+    voice_work_item_[static_cast<size_t>(index)] = -1;
+    work_item_free_slots_[static_cast<size_t>(work_item_tail_)] =
+        static_cast<int16_t>(work);
+    ++work_item_tail_;
+    if (work_item_tail_ > 512) work_item_tail_ = 0;
+}
+
 void NativeEngine::clear_voice_metadata(int index) {
     if (index < 0 || index >= 512) {
         return;
     }
+    release_voice_work_item(index);
     voice_note_[static_cast<size_t>(index)] = -1;
     voice_channel_[static_cast<size_t>(index)] = -1;
     voice_low_priority_[static_cast<size_t>(index)] = 0;
@@ -4576,7 +4697,7 @@ void NativeEngine::reset_all_parts() {
         table.fill(DrumSetupOverride{});
     }
     part_last_note_.fill(-1);
-    part_last_pressed_note_.fill(-1);
+    part_last_pressed_note_.fill(60);
 }
 
 void NativeEngine::reset_controllers() {
@@ -4859,6 +4980,15 @@ void NativeEngine::advance_eg_tick() {
 
 void NativeEngine::refresh_voice_eg_rates(int channel) {
     if (channel < 0 || channel >= 16) return;
+    if (!lag_free_controllers_) {
+        controller_eg_rates_dirty_ |= static_cast<uint16_t>(1u << channel);
+        return;
+    }
+    apply_voice_eg_rates_refresh(channel);
+}
+
+void NativeEngine::apply_voice_eg_rates_refresh(int channel) {
+    if (channel < 0 || channel >= 16) return;
     const PartState& part = parts_[static_cast<size_t>(channel)];
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
@@ -4908,7 +5038,64 @@ void NativeEngine::refresh_voice_eg_rates(int channel) {
     }
 }
 
+void NativeEngine::apply_voice_lfo_update(int index, int channel,
+                                          float elapsed) {
+    if (index < 0 || index >= 512 || channel < 0 || channel >= 16) return;
+    VoiceParamState* voice = params_.voices[static_cast<size_t>(index)];
+    if (voice == nullptr) return;
+    const PartState& rp = parts_[static_cast<size_t>(channel)];
+    const int note_i = voice_note_[static_cast<size_t>(index)];
+    const uint8_t* elem = voice_element_[static_cast<size_t>(index)];
+    const bool legacy_drum =
+        voice_is_drum_[static_cast<size_t>(index)] != 0 &&
+        voice_ext_drum_[static_cast<size_t>(index)] == 0;
+    if (elem == nullptr || legacy_drum) return;
+    put_u32(*voice, 348,
+            static_cast<uint32_t>(32 * lfo_amp_depth_index(rp, elem, note_i)));
+    put_u32(*voice, 352,
+            static_cast<uint32_t>(4 * lfo_filter_depth_index(rp, elem, note_i)));
+    put_u32(*voice, 344,
+            static_cast<uint32_t>(lfo_pitch_depth_index(
+                rp, elem, note_i, voice_mode_ != 0, legacy_drum,
+                lfo_base_depth_enabled(rp, elapsed))));
+    if (params_.tables != nullptr) {
+        put_u32(*voice, 300,
+                envelope_rate_scale(params_.rate_hz) *
+                    params_.tables->table47d40[
+                        static_cast<size_t>(lfo_speed_index(rp, elem)) & 0x3Fu]);
+    }
+}
+
 void NativeEngine::refresh_voice_pitch(int channel) {
+    if (channel < 0 || channel >= 16) return;
+    if (!lag_free_controllers_) {
+        controller_pitch_dirty_ |= static_cast<uint16_t>(1u << channel);
+        return;
+    }
+    apply_voice_pitch_refresh(channel);
+}
+
+void NativeEngine::run_controller_dirty_tick() {
+    if (lag_free_controllers_) return;
+    const uint16_t pitch = controller_pitch_dirty_;
+    const uint16_t filter = controller_filter_dirty_;
+    const uint16_t envelope = controller_envelope_dirty_;
+    const uint16_t eg_rates = controller_eg_rates_dirty_;
+    controller_pitch_dirty_ = 0;
+    controller_filter_dirty_ = 0;
+    controller_envelope_dirty_ = 0;
+    controller_eg_rates_dirty_ = 0;
+    for (int ch = 0; ch < 16; ++ch) {
+        const uint16_t bit = static_cast<uint16_t>(1u << ch);
+        if ((pitch & bit) != 0) apply_voice_pitch_refresh(ch);
+        if ((filter & bit) != 0) apply_voice_filter_refresh(ch);
+        if ((envelope & bit) != 0) apply_voice_envelope_refresh(ch);
+        if ((eg_rates & bit) != 0) apply_voice_eg_rates_refresh(ch);
+    }
+}
+
+void NativeEngine::apply_voice_pitch_refresh(int channel) {
+    if (channel < 0 || channel >= 16) return;
     const PartState& rp = parts_[static_cast<size_t>(channel)];
     const int offset = part_pitch_offset_cents(rp) +
                        static_cast<int>(rp.note_shift) * 100 +
@@ -4936,29 +5123,8 @@ void NativeEngine::refresh_voice_pitch(int channel) {
         const int32_t new_rate = pitch_rate_from_word(word, params_.rate_hz);
         put_u32(*voice, 340, word);
         put_u32(*voice, 60, static_cast<uint32_t>(new_rate));
-        const uint8_t* elem = voice_element_[static_cast<size_t>(i)];
-        const bool legacy_drum =
-            voice_is_drum_[static_cast<size_t>(i)] != 0 &&
-            voice_ext_drum_[static_cast<size_t>(i)] == 0;
-        if (elem != nullptr && !legacy_drum) {
-            put_u32(*voice, 348,
-                    static_cast<uint32_t>(
-                        32 * lfo_amp_depth_index(rp, elem, note_i)));
-            put_u32(*voice, 352,
-                    static_cast<uint32_t>(
-                        4 * lfo_filter_depth_index(rp, elem, note_i)));
-            put_u32(*voice, 344,
-                    static_cast<uint32_t>(lfo_pitch_depth_index(
-                        rp, elem, note_i, voice_mode_ != 0, legacy_drum,
-                        lfo_base_depth_enabled(
-                            rp, voice_lfo_phase_[static_cast<size_t>(i)]))));
-            if (params_.tables != nullptr) {
-                put_u32(*voice, 300,
-                        envelope_rate_scale(params_.rate_hz) *
-                            params_.tables->table47d40[
-                                static_cast<size_t>(
-                                    lfo_speed_index(rp, elem)) & 0x3Fu]);
-            }
+        if (lag_free_controllers_) {
+            apply_voice_lfo_update(i, channel, voice_lfo_phase_[static_cast<size_t>(i)]);
         }
         refresh_pitch_lfo(*voice, params_.rate_hz);
         sync_lfo_gate(*voice);
@@ -4976,45 +5142,86 @@ void NativeEngine::refresh_voice_pitch(int channel) {
 }
 
 
-void NativeEngine::refresh_voice_gain(int channel) {
-    if (channel < 0 || channel >= 16) return;
-    const PartState& part = parts_[static_cast<size_t>(channel)];
-    for (int i = 0; i < 512; ++i) {
-        if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
-        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
-        if (voice == nullptr) continue;
-        PartState level_part = part;
-        const int note = voice_note_[static_cast<size_t>(i)];
-        if (voice_is_drum_[static_cast<size_t>(i)] != 0 && note >= 0) {
-            const DrumSetupOverride& d = drum_setup_[static_cast<size_t>(note)];
-            if ((d.mask & (1u << 6)) != 0) {
-                level_part.volume = d.level;
-                level_part.expression = 127;
-                level_part.soft_pedal = 0;
+void NativeEngine::run_controller_rotation_tick() {
+    if (lag_free_controllers_) return;
+    // Driver sub_32BF5(4): word_F4528 advances four residues per command-17
+    // drain; each residue processes 16 work items (indices residue + 32*k),
+    // so every work item is refreshed once every eight driver ticks.
+    for (int step = 0; step < 4; ++step) {
+        ++work_refresh_word_;
+        if (work_refresh_word_ >= 32) work_refresh_word_ = 0;
+        for (int i = 0; i < 512; ++i) {
+            if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+                 (1u << (i & 31))) == 0) continue;
+            const int work = voice_work_item_[static_cast<size_t>(i)];
+            if (work < 0 || (work & 31) != static_cast<int>(work_refresh_word_)) {
+                continue;
             }
+            const int channel = voice_channel_[static_cast<size_t>(i)];
+            if (channel < 0 || channel >= 16) continue;
+            apply_voice_gain_update(i, channel);
+            apply_voice_pan_update(i, channel);
+            apply_voice_sends_update(i, channel);
+            apply_voice_lfo_update(i, channel,
+                                   voice_lfo_phase_[static_cast<size_t>(i)]);
         }
-        const bool variation_inserted =
-            xg_effects_[2].connection == 0 &&
-            xg_effects_[2].part != 127 &&
-            xg_effects_[2].part < 16 &&
-            static_cast<int>(xg_effects_[2].part) == channel;
-        int master_for_gain = static_cast<int>(master_volume_);
-        if (variation_inserted) {
-            level_part.volume = 127;
+    }
+}
+
+void NativeEngine::apply_voice_gain_update(int index, int channel) {
+    if (index < 0 || index >= 512 || channel < 0 || channel >= 16) return;
+    VoiceParamState* voice = params_.voices[static_cast<size_t>(index)];
+    if (voice == nullptr) return;
+    const PartState& part = parts_[static_cast<size_t>(channel)];
+    PartState level_part = part;
+    const int note = voice_note_[static_cast<size_t>(index)];
+    if (voice_is_drum_[static_cast<size_t>(index)] != 0 && note >= 0) {
+        const DrumSetupOverride& d = drum_setup_[static_cast<size_t>(note)];
+        if ((d.mask & (1u << 6)) != 0) {
+            level_part.volume = d.level;
             level_part.expression = 127;
             level_part.soft_pedal = 0;
-            master_for_gain = 127;
         }
-        const uint32_t gain = part_gain_index(
-            level_part, voice_sound117_[static_cast<size_t>(i)],
-            voice_sound118_[static_cast<size_t>(i)],
-            part_aftertouch_amp_atten(part, note), master_for_gain);
-        put_u32(*voice, 76, gain);
-        put_u32(*voice, 244, gain);
+    }
+    const bool variation_inserted =
+        xg_effects_[2].connection == 0 &&
+        xg_effects_[2].part != 127 &&
+        xg_effects_[2].part < 16 &&
+        static_cast<int>(xg_effects_[2].part) == channel;
+    int master_for_gain = static_cast<int>(master_volume_);
+    if (variation_inserted) {
+        level_part.volume = 127;
+        level_part.expression = 127;
+        level_part.soft_pedal = 0;
+        master_for_gain = 127;
+    }
+    const uint32_t gain = part_gain_index(
+        level_part, voice_sound117_[static_cast<size_t>(index)],
+        voice_sound118_[static_cast<size_t>(index)],
+        part_aftertouch_amp_atten(part, note), master_for_gain);
+    put_u32(*voice, 76, gain);
+    put_u32(*voice, 244, gain);
+}
+
+void NativeEngine::refresh_voice_gain(int channel) {
+    if (channel < 0 || channel >= 16) return;
+    if (!lag_free_controllers_) return;
+    for (int i = 0; i < 512; ++i) {
+        if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
+        apply_voice_gain_update(i, channel);
     }
 }
 
 void NativeEngine::refresh_voice_filter(int channel) {
+    if (channel < 0 || channel >= 16) return;
+    if (!lag_free_controllers_) {
+        controller_filter_dirty_ |= static_cast<uint16_t>(1u << channel);
+        return;
+    }
+    apply_voice_filter_refresh(channel);
+}
+
+void NativeEngine::apply_voice_filter_refresh(int channel) {
     if (channel < 0 || channel >= 16) return;
     const PartState& part = parts_[static_cast<size_t>(channel)];
     for (int i = 0; i < 512; ++i) {
@@ -5061,6 +5268,15 @@ void NativeEngine::refresh_voice_filter(int channel) {
 
 void NativeEngine::refresh_voice_envelope(int channel) {
     if (channel < 0 || channel >= 16) return;
+    if (!lag_free_controllers_) {
+        controller_envelope_dirty_ |= static_cast<uint16_t>(1u << channel);
+        return;
+    }
+    apply_voice_envelope_refresh(channel);
+}
+
+void NativeEngine::apply_voice_envelope_refresh(int channel) {
+    if (channel < 0 || channel >= 16) return;
     const PartState& part = parts_[static_cast<size_t>(channel)];
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
@@ -5099,135 +5315,147 @@ void NativeEngine::refresh_voice_envelope(int channel) {
     }
 }
 
+void NativeEngine::apply_voice_pan_update(int index, int channel) {
+    if (index < 0 || index >= 512 || channel < 0 || channel >= 16) return;
+    VoiceParamState* voice = params_.voices[static_cast<size_t>(index)];
+    if (voice == nullptr) return;
+    const PartState& part = parts_[static_cast<size_t>(channel)];
+    uint32_t left = 64, right = 64;
+    int pan = part.pan;
+    const int note = voice_note_[static_cast<size_t>(index)];
+    const uint8_t* elem = voice_element_[static_cast<size_t>(index)];
+    const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(index)];
+    const DrumSetupOverride* d =
+        (voice_is_drum_[static_cast<size_t>(index)] != 0 && note >= 0)
+            ? drum_setup_for(channel, note) : nullptr;
+    if (d != nullptr && (d->mask & (1u << 7)) != 0) {
+        pan = d->pan;
+    }
+    part_pan_levels(pan, elem, left, right);
+    const bool variation_inserted =
+        xg_effects_[2].connection == 0 &&
+        xg_effects_[2].part != 127 &&
+        xg_effects_[2].part < 16 &&
+        static_cast<int>(xg_effects_[2].part) == channel;
+    if (variation_inserted) {
+        part_pan_levels(64, elem, left, right);
+        left = left > 64 ? left - 64 : 0;
+        right = right > 64 ? right - 64 : 0;
+    }
+    if (voice_is_drum_[static_cast<size_t>(index)] != 0 &&
+        voice_ext_drum_[static_cast<size_t>(index)] == 0 &&
+        desc != nullptr &&
+        (d == nullptr || (d->mask & (1u << 7)) == 0)) {
+        const int dp = desc[4];
+        if (dp != 0) {
+            int l = kDrumPanOffset[dp & 0x7F] + kPanNibble[pan];
+            int r = kDrumPanOffset[127 - (dp & 0x7F)] + kPanNibble[127 - pan];
+            if (l > 15) l = 15;
+            if (r > 15) r = 15;
+            left = 32u * static_cast<uint32_t>(l);
+            right = 32u * static_cast<uint32_t>(r);
+        }
+    }
+    put_u32(*voice, 80, left);
+    put_u32(*voice, 84, right);
+    put_u32(*voice, 248, left);
+    put_u32(*voice, 252, right);
+}
+
 void NativeEngine::refresh_voice_pan(int channel) {
     if (channel < 0 || channel >= 16) return;
-    const PartState& part = parts_[static_cast<size_t>(channel)];
+    if (!lag_free_controllers_) return;
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
-        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
-        if (voice == nullptr) continue;
-        uint32_t left = 64, right = 64;
-        int pan = part.pan;
-        const int note = voice_note_[static_cast<size_t>(i)];
-        const uint8_t* elem = voice_element_[static_cast<size_t>(i)];
-        const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
-        const DrumSetupOverride* d =
-            (voice_is_drum_[static_cast<size_t>(i)] != 0 && note >= 0)
-                ? drum_setup_for(channel, note) : nullptr;
-        if (d != nullptr && (d->mask & (1u << 7)) != 0) {
-            pan = d->pan;
-        }
-        part_pan_levels(pan, elem, left, right);
-        const bool variation_inserted =
-            xg_effects_[2].connection == 0 &&
-            xg_effects_[2].part != 127 &&
-            xg_effects_[2].part < 16 &&
-            static_cast<int>(xg_effects_[2].part) == channel;
-        if (variation_inserted) {
-            part_pan_levels(64, elem, left, right);
-            left = left > 64 ? left - 64 : 0;
-            right = right > 64 ? right - 64 : 0;
-        }
-        if (voice_is_drum_[static_cast<size_t>(i)] != 0 &&
-            voice_ext_drum_[static_cast<size_t>(i)] == 0 &&
-            desc != nullptr &&
-            (d == nullptr || (d->mask & (1u << 7)) == 0)) {
-            const int dp = desc[4];
-            if (dp != 0) {
-                int l = kDrumPanOffset[dp & 0x7F] + kPanNibble[pan];
-                int r = kDrumPanOffset[127 - (dp & 0x7F)] + kPanNibble[127 - pan];
-                if (l > 15) l = 15;
-                if (r > 15) r = 15;
-                left = 32u * static_cast<uint32_t>(l);
-                right = 32u * static_cast<uint32_t>(r);
-            }
-        }
-        put_u32(*voice, 80, left);
-        put_u32(*voice, 84, right);
-        put_u32(*voice, 248, left);
-        put_u32(*voice, 252, right);
+        apply_voice_pan_update(i, channel);
     }
+}
+
+void NativeEngine::apply_voice_sends_update(int index, int channel) {
+    if (index < 0 || index >= 512 || channel < 0 || channel >= 16) return;
+    VoiceParamState* voice = params_.voices[static_cast<size_t>(index)];
+    if (voice == nullptr) return;
+    const PartState& part = parts_[static_cast<size_t>(channel)];
+    uint8_t rev = part.reverb_send;
+    uint8_t cho = part.chorus_send;
+    uint8_t var = part.variation_send;
+    const int note = voice_note_[static_cast<size_t>(index)];
+    const DrumSetupOverride* d =
+        (voice_is_drum_[static_cast<size_t>(index)] != 0 && note >= 0)
+            ? drum_setup_for(channel, note) : nullptr;
+    const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(index)];
+    if (voice_is_drum_[static_cast<size_t>(index)] != 0 &&
+        voice_ext_drum_[static_cast<size_t>(index)] == 0 &&
+        (desc != nullptr || d != nullptr)) {
+        // Drum setup send bytes are per-note scaling factors applied to
+        // the part send, matching sub_36F41 (default: descriptor bytes).
+        int rev_scale = desc != nullptr ? desc[5] : 127;
+        int cho_scale = desc != nullptr ? desc[6] : 127;
+        int var_scale = desc != nullptr ? desc[7] : 127;
+        if (d != nullptr && d->mask != 0) {
+            if ((d->mask & (1u << 8)) != 0) rev_scale = d->reverb_send;
+            if ((d->mask & (1u << 9)) != 0) cho_scale = d->chorus_send;
+            if ((d->mask & (1u << 10)) != 0) var_scale = d->variation_send;
+        }
+        rev = static_cast<uint8_t>((static_cast<int>(part.reverb_send) * rev_scale) >> 7);
+        cho = static_cast<uint8_t>((static_cast<int>(part.chorus_send) * cho_scale) >> 7);
+        var = static_cast<uint8_t>((static_cast<int>(part.variation_send) * var_scale) >> 7);
+    }
+    const bool variation_inserted =
+        xg_effects_[2].connection == 0 &&
+        xg_effects_[2].part != 127 &&
+        static_cast<int>(xg_effects_[2].part) == channel;
+    if (xg_effects_[2].connection == 0) {
+        // Driver sub_36F41: the inserted part is routed exclusively
+        // through the variation slot. Its direct dry path and its
+        // reverb/chorus sends are zeroed; non-selected parts keep dry and
+        // reverb/chorus sends but have zero variation send.
+        if (variation_inserted) {
+            rev = 0;
+            cho = 0;
+            var = 127;
+        } else {
+            var = 0;
+        }
+    }
+    // Insertion wiring (Variation Connection 0, selected Variation Part)
+    // replaces the part's direct dry path with the variation slot; the
+    // variation kernel owns the dry/wet balance. Original/VST probe:
+    // variation type 0 on an inserted part is silent instead of dry.
+    put_u32(*voice, 108,
+            static_cast<uint32_t>(variation_inserted ? 2040u : 0u));
+    put_u32(*voice, 104, static_cast<uint32_t>(kSendLevel[rev & 0x7F]) * 8u);
+    const uint32_t cho_index = voice_is_drum_[static_cast<size_t>(index)] != 0
+        ? static_cast<uint32_t>(cho & 0x7F)
+        : static_cast<uint32_t>((cho >> 1) & 0x7F);
+    int element_pan = 64;
+    const uint8_t* elem = voice_element_[static_cast<size_t>(index)];
+    if (elem != nullptr) {
+        const int code = elem[65] & 0x7F;
+        if (code < 15) element_pan = kElementPanOffset[code];
+    }
+    const int send_pan_off = kSendPanOffset[element_pan & 0x7F];
+    const bool routing43 = (xg_effects_[1].type_msb & 0x7Fu) == 0x43u;
+    auto send_byte = [&](uint32_t value, bool add_pan) -> uint32_t {
+        int v = static_cast<int>(kSendLevel[value & 0x7Fu]) +
+                (add_pan ? send_pan_off : 0);
+        if (v > 255) v = 255;
+        return static_cast<uint32_t>(v);
+    };
+    const bool var_add_pan =
+        xg_effects_[2].connection == 1 && variation_f4542() == 0;
+    put_u32(*voice, 112,
+            send_byte(cho_index, !routing43) * 8u);
+    put_u32(*voice, 116,
+            send_byte(var & 0x7Fu, var_add_pan) * 8u);
 }
 
 void NativeEngine::refresh_voice_sends(int channel) {
     if (channel < 0 || channel >= 16) return;
-    const PartState& part = parts_[static_cast<size_t>(channel)];
+    if (!lag_free_controllers_) return;
     for (int i = 0; i < 512; ++i) {
         if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
-        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
-        if (voice == nullptr) continue;
-        uint8_t rev = part.reverb_send;
-        uint8_t cho = part.chorus_send;
-        uint8_t var = part.variation_send;
-        const int note = voice_note_[static_cast<size_t>(i)];
-        const DrumSetupOverride* d =
-            (voice_is_drum_[static_cast<size_t>(i)] != 0 && note >= 0)
-                ? drum_setup_for(channel, note) : nullptr;
-        const uint8_t* desc = voice_drum_desc_[static_cast<size_t>(i)];
-        if (voice_is_drum_[static_cast<size_t>(i)] != 0 &&
-            voice_ext_drum_[static_cast<size_t>(i)] == 0 &&
-            (desc != nullptr || d != nullptr)) {
-            // Drum setup send bytes are per-note scaling factors applied to
-            // the part send, matching sub_36F41 (default: descriptor bytes).
-            int rev_scale = desc != nullptr ? desc[5] : 127;
-            int cho_scale = desc != nullptr ? desc[6] : 127;
-            int var_scale = desc != nullptr ? desc[7] : 127;
-            if (d != nullptr && d->mask != 0) {
-                if ((d->mask & (1u << 8)) != 0) rev_scale = d->reverb_send;
-                if ((d->mask & (1u << 9)) != 0) cho_scale = d->chorus_send;
-                if ((d->mask & (1u << 10)) != 0) var_scale = d->variation_send;
-            }
-            rev = static_cast<uint8_t>((static_cast<int>(part.reverb_send) * rev_scale) >> 7);
-            cho = static_cast<uint8_t>((static_cast<int>(part.chorus_send) * cho_scale) >> 7);
-            var = static_cast<uint8_t>((static_cast<int>(part.variation_send) * var_scale) >> 7);
-        }
-        const bool variation_inserted =
-            xg_effects_[2].connection == 0 &&
-            xg_effects_[2].part != 127 &&
-            static_cast<int>(xg_effects_[2].part) == channel;
-        if (xg_effects_[2].connection == 0) {
-            // Driver sub_36F41: the inserted part is routed exclusively
-            // through the variation slot. Its direct dry path and its
-            // reverb/chorus sends are zeroed; non-selected parts keep dry and
-            // reverb/chorus sends but have zero variation send.
-            if (variation_inserted) {
-                rev = 0;
-                cho = 0;
-                var = 127;
-            } else {
-                var = 0;
-            }
-        }
-        // Insertion wiring (Variation Connection 0, selected Variation Part)
-        // replaces the part's direct dry path with the variation slot; the
-        // variation kernel owns the dry/wet balance. Original/VST probe:
-        // variation type 0 on an inserted part is silent instead of dry.
-        put_u32(*voice, 108,
-                static_cast<uint32_t>(variation_inserted ? 2040u : 0u));
-        put_u32(*voice, 104, static_cast<uint32_t>(kSendLevel[rev & 0x7F]) * 8u);
-        const uint32_t cho_index = voice_is_drum_[static_cast<size_t>(i)] != 0
-            ? static_cast<uint32_t>(cho & 0x7F)
-            : static_cast<uint32_t>((cho >> 1) & 0x7F);
-        int element_pan = 64;
-        const uint8_t* elem = voice_element_[static_cast<size_t>(i)];
-        if (elem != nullptr) {
-            const int code = elem[65] & 0x7F;
-            if (code < 15) element_pan = kElementPanOffset[code];
-        }
-        const int send_pan_off = kSendPanOffset[element_pan & 0x7F];
-        const bool routing43 = (xg_effects_[1].type_msb & 0x7Fu) == 0x43u;
-        auto send_byte = [&](uint32_t value, bool add_pan) -> uint32_t {
-            int v = static_cast<int>(kSendLevel[value & 0x7Fu]) +
-                    (add_pan ? send_pan_off : 0);
-            if (v > 255) v = 255;
-            return static_cast<uint32_t>(v);
-        };
-        const bool var_add_pan =
-            xg_effects_[2].connection == 1 && variation_f4542() == 0;
-        put_u32(*voice, 112,
-                send_byte(cho_index, !routing43) * 8u);
-        put_u32(*voice, 116,
-                send_byte(var & 0x7Fu, var_add_pan) * 8u);
+        apply_voice_sends_update(i, channel);
     }
 }
 
@@ -5809,6 +6037,22 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
     // saved mono slots with the new note's zone/sample and a fresh envelope.
     const bool mono_retune_fix =
         fix_broken_legato_porta_ && part.portamento != 0;
+    // The XG portamento starting pitch is the last real Note On, including
+    // after the previous note has been released. Capture it before recording
+    // this Note On so newly spawned voices glide from the previous key.
+    const int portamento_source_note =
+        static_cast<int>(part_last_pressed_note_[static_cast<size_t>(channel)]);
+    const int porta_source = part.portamento_control != 0xFF
+        ? static_cast<int>(part.portamento_control)
+        : portamento_source_note;
+    const bool portamento_key_active =
+        !is_drum && part.portamento != 0 && porta_source >= 0 &&
+        porta_source != note;
+    // Driver sub_3BE91 under portamento: descending uses the source key and
+    // ascending uses the target key for the transformed sample-lookup/pitch
+    // key, i.e. always the higher of the two played keys.
+    const int melodic_pitch_note =
+        portamento_key_active ? std::max(porta_source, note) : note;
     SampleRecord drum_record{};
     int drum_pitch_cents = 0;
     int drum_release_base = 0;
@@ -5895,8 +6139,11 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                 velocity < e[3] || velocity > e[4]) {
                 continue;
             }
-            const SampleRecord* r =
-                find_sample_record(*metadata_, e, static_cast<uint8_t>(note));
+            const int lookup_key = melodic_sample_lookup_key(
+                e, melodic_pitch_note, static_cast<int>(part.note_shift),
+                transpose_semitones_);
+            const SampleRecord* r = find_sample_record(
+                *metadata_, e, static_cast<uint8_t>(lookup_key));
             if (r == nullptr) {
                 continue;
             }
@@ -5909,11 +6156,6 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         }
     }
 
-    // The XG portamento starting pitch is the last real Note On, including
-    // after the previous note has been released. Capture it before recording
-    // this Note On so newly spawned voices glide from the previous key.
-    const int portamento_source_note =
-        static_cast<int>(part_last_pressed_note_[static_cast<size_t>(channel)]);
     // RPN/CC Mono Mode (CC126): monophonic parts release the previous note
     // before starting the new one. Poly mode (default) keeps full polyphony.
     // Held notes are kept in an 8-entry stack so Note Off can restore the
@@ -6054,6 +6296,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                 voice_index = 0;
             } else {
                 steal_voice(params_, voice_index);
+                release_voice_work_item(voice_index);
                 voice_note_[static_cast<size_t>(voice_index)] = -1;
                 voice_channel_[static_cast<size_t>(voice_index)] = -1;
                 voice_low_priority_[static_cast<size_t>(voice_index)] = 0;
@@ -6063,6 +6306,9 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         if (voice == nullptr) {
             return false;
         }
+        release_voice_work_item(voice_index);
+        voice_work_item_[static_cast<size_t>(voice_index)] =
+            static_cast<int16_t>(alloc_work_item());
         init_note_template(*voice, envelope_rate_scale(params_.rate_hz), elem,
                            note, part, velocity, *params_.tables,
                            voice_mode_ != 0, is_drum && !ext_drum_voice);
@@ -6236,7 +6482,8 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         const int element_tune = elem != nullptr
             ? static_cast<int>(elem[14]) - 64
             : 0;
-        const int pitch_note = ext_drum_voice ? 64 : note;
+        const int pitch_note =
+            ext_drum_voice ? 64 : melodic_pitch_note;
         // sub_3BE91: element byte 15 selects the pitch key-scale table
         // {100%, 50%, 20%, 10%, 5%, 0%} around element byte 16's center
         // key.  This is what makes SFX patches (Seashore, Synth Drum,
@@ -6430,6 +6677,26 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         const int peg_cents =
             legacy_drum_voice ? 0
                               : static_cast<int>(pitch_eg_[static_cast<size_t>(voice_index)].level) >> 2;
+        // Driver sub_36971: v5 = byte_50D18[elem[15]] * (target - source).
+        // Descending portamento keeps the source key's sample/pitch base and
+        // glides by v5; ascending uses the target base and starts at -v5.
+        // Native stores a fixed final base plus an offset that always glides
+        // to zero, so bake the negative descending shift into the base and
+        // start at -v5. CC5=0 snaps to the final base.
+        int porta_shift = 0;
+        int porta_offset = 0;
+        if (portamento_key_active && elem != nullptr) {
+            static constexpr int kDriverKeyScale[16] = {
+                100, 50, 20, 10, 5, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7};
+            const int scale_index = static_cast<int>(elem[15]);
+            const int pct = scale_index < 16
+                ? kDriverKeyScale[scale_index & 15] : 0;
+            porta_shift = pct * (note - porta_source);
+            if (porta_shift < -32767) porta_shift = -32767;
+            if (porta_shift > 32767) porta_shift = 32767;
+            if (porta_shift < 0) pitch_cents += porta_shift;
+            if (part.portamento_time > 0) porta_offset = -porta_shift;
+        }
         int total_pitch_cents = pitch_cents + peg_cents + part_pitch_offset_cents(part) +
                                 static_cast<int>(part.note_shift) * 100 +
                                 master_pitch_offset_cents();
@@ -6438,17 +6705,6 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                 part.scale_tuning[static_cast<size_t>(note % 12)]);
         }
         total_pitch_cents += part_aftertouch_pitch_cents(part, note);
-        int porta_offset = 0;
-        if (!is_drum && part.portamento != 0 && part.portamento_time > 0) {
-            int src_note = part.portamento_control != 0xFF
-                ? static_cast<int>(part.portamento_control)
-                : portamento_source_note;
-            if (src_note >= 0 && src_note != note) {
-                porta_offset = (src_note - note) * 100;
-                if (porta_offset < -32767) porta_offset = -32767;
-                if (porta_offset > 32767) porta_offset = 32767;
-            }
-        }
         const int start_pitch_cents = total_pitch_cents + porta_offset;
         // The driver sets voice flag bit 31 when chorus/variation sends are
         // active; the renderer only emits slices 2/3 for those voices.
@@ -6575,6 +6831,9 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         voice_lfo_phase_[static_cast<size_t>(voice_index)] = 0.0f;
         voice_attack_time_[static_cast<size_t>(voice_index)] = part.attack_time;
         voice_decay_time_[static_cast<size_t>(voice_index)] = part.decay_time;
+        if (!lag_free_controllers_) {
+            apply_voice_lfo_update(voice_index, channel, 0.0f);
+        }
         if (note >= 0 && note < 128) {
             part_last_note_[static_cast<size_t>(channel)] = static_cast<int8_t>(note);
         }
@@ -6770,56 +7029,51 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
         }
     }
     render_frame_ += static_cast<uint64_t>(frames);
-    advance_mode2_smoothing(frames);
-    const float block_seconds = output_rate_hz_ > 0
-        ? static_cast<float>(frames) / static_cast<float>(output_rate_hz_) : 0.0f;
-    // Ported driver kernels receive XG variation control depths through the
-    // driver's parameter update path (advance_variation_control ->
-    // sub_38F80/sub_3F0AC), not as a wet-drive gain. Only the non-driver
-    // simple fallback uses the legacy normalized control scalar.
-    if (variation_simple_selected_) {
-        float control_sum = 0.0f;
-        const XgEffectState& var_fx = xg_effects_[2];
-        for (int ch = 0; ch < 16; ++ch) {
-            if (var_fx.connection == 0 && var_fx.part != 127 &&
-                static_cast<int>(var_fx.part) != ch) {
-                continue;
-            }
-            const PartState& p = parts_[static_cast<size_t>(ch)];
-            const float vals[5] = {
-                static_cast<float>(p.modulation) / 127.0f,
-                (static_cast<float>(p.pitch_bend) - 8192.0f) / 8192.0f,
-                static_cast<float>(p.channel_pressure) / 127.0f,
-                static_cast<float>(p.ac_value[0]) / 127.0f,
-                static_cast<float>(p.ac_value[1]) / 127.0f,
-            };
-            for (int i = 0; i < 5; ++i) {
-                control_sum +=
-                    (static_cast<float>(var_fx.control_depth[static_cast<size_t>(i)]) /
-                     64.0f) * vals[i];
-            }
-        }
-        var_simple_.control[0] =
-            std::max(-1.0f, std::min(1.0f, control_sum));
-    }
-    var_simple_.sample_rate = params_.rate_hz > 0
-        ? params_.rate_hz : output_rate_hz_;
-    effects_.slice3_l = variation_send_l_;
-    effects_.slice3_r = variation_send_r_;
-    // XG/GS master volume is folded into each voice's part level in the
-    // original driver (sub_376C6 part[282]/[283]); inserted parts bypass
-    // that path and carry master/volume/expression through variation routing.
+    (void)ratio;
+    const int mix_ratio = output_rate_hz_ == 44100 ? 3 : 4;
+    const int output_ratio = mix_ratio;
     const int ml = master_l;
     const int mr = master_r;
-    // Follow the driver's 432/448-frame render/drain schedule. The EG work
-    // items advance at each command-17(0) drain, so render in schedule-sized
-    // chunks and refresh filter/pitch voice state between chunks.
-    bool eg_tick = false;
-    while (eg_frames_until_tick_ <= 0) {
-        advance_eg_tick();
-        eg_tick = true;
-    }
-    if (eg_tick) {
+
+    auto prepare_effect_control = [&]() {
+        // Ported driver kernels receive XG variation control depths through
+        // the driver's parameter update path (advance_variation_control ->
+        // sub_38F80/sub_3F0AC), not as a wet-drive gain. Only the non-driver
+        // simple fallback uses the legacy normalized control scalar.
+        if (variation_simple_selected_) {
+            float control_sum = 0.0f;
+            const XgEffectState& var_fx = xg_effects_[2];
+            for (int ch = 0; ch < 16; ++ch) {
+                if (var_fx.connection == 0 && var_fx.part != 127 &&
+                    static_cast<int>(var_fx.part) != ch) {
+                    continue;
+                }
+                const PartState& p = parts_[static_cast<size_t>(ch)];
+                const float vals[5] = {
+                    static_cast<float>(p.modulation) / 127.0f,
+                    (static_cast<float>(p.pitch_bend) - 8192.0f) / 8192.0f,
+                    static_cast<float>(p.channel_pressure) / 127.0f,
+                    static_cast<float>(p.ac_value[0]) / 127.0f,
+                    static_cast<float>(p.ac_value[1]) / 127.0f,
+                };
+                for (int i = 0; i < 5; ++i) {
+                    control_sum +=
+                        (static_cast<float>(
+                             var_fx.control_depth[static_cast<size_t>(i)]) /
+                         64.0f) *
+                        vals[i];
+                }
+            }
+            var_simple_.control[0] =
+                std::max(-1.0f, std::min(1.0f, control_sum));
+        }
+        var_simple_.sample_rate = params_.rate_hz > 0
+            ? params_.rate_hz : output_rate_hz_;
+        effects_.slice3_l = variation_send_l_;
+        effects_.slice3_r = variation_send_r_;
+    };
+
+    auto process_delayed_decay = [&]() {
         for (int i = 0; i < 512; ++i) {
             if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
                  (1u << (i & 31))) == 0) continue;
@@ -6862,99 +7116,103 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
                 }
             }
         }
-    }
-    // Apply the driver-tick portamento offset after the EG-tick refresh;
-    // otherwise the per-tick voice pitch refresh overwrites the pitch.
-    for (int i = 0; i < 512; ++i) {
-        if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
-             (1u << (i & 31))) == 0) continue;
-        const int ch = voice_channel_[static_cast<size_t>(i)];
-        if (ch < 0 || ch >= 16) continue;
-        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
-        if (voice == nullptr) continue;
-        const PartState& part = parts_[static_cast<size_t>(ch)];
-        const int porta_note_i = voice_note_[static_cast<size_t>(i)];
-        const int base = static_cast<int>(voice_base_pitch_cents_[static_cast<size_t>(i)]) +
-                   (static_cast<int>(pitch_eg_[static_cast<size_t>(i)].level) >> 2) +
-                   part_pitch_offset_cents(part) +
-                   static_cast<int>(part.note_shift) * 100 +
-                   master_pitch_offset_cents() +
-                   ((porta_note_i >= 0 && porta_note_i < 128)
-                        ? static_cast<int>(part.scale_tuning[
-                              static_cast<size_t>(porta_note_i % 12)])
-                        : 0) +
-                   part_aftertouch_pitch_cents(part, porta_note_i);
-        const int total =
-            base + static_cast<int>(voice_porta_offset_cents_[static_cast<size_t>(i)]);
-        const uint16_t word = pitch_word_from_cents(total);
-        put_u32(*voice, 340, word);
-        put_u32(*voice, 60, pitch_rate_from_word(word, params_.rate_hz));
-        const uint8_t* elem = voice_element_[static_cast<size_t>(i)];
-        const bool legacy_drum =
-            voice_is_drum_[static_cast<size_t>(i)] != 0 &&
-            voice_ext_drum_[static_cast<size_t>(i)] == 0;
-        const float elapsed = voice_lfo_phase_[static_cast<size_t>(i)] + block_seconds;
-        voice_lfo_phase_[static_cast<size_t>(i)] = elapsed;
-        if (elem != nullptr && !legacy_drum) {
-            put_u32(*voice, 348,
-                    static_cast<uint32_t>(
-                        32 * lfo_amp_depth_index(part, elem, voice_note_[static_cast<size_t>(i)])));
-            put_u32(*voice, 352,
-                    static_cast<uint32_t>(
-                        4 * lfo_filter_depth_index(part, elem, voice_note_[static_cast<size_t>(i)])));
-            put_u32(*voice, 344,
-                    static_cast<uint32_t>(lfo_pitch_depth_index(
-                        part, elem, voice_note_[static_cast<size_t>(i)],
-                        voice_mode_ != 0, legacy_drum,
-                        lfo_base_depth_enabled(part, elapsed))));
-            if (params_.tables != nullptr) {
-                put_u32(*voice, 300,
-                        envelope_rate_scale(params_.rate_hz) *
-                            params_.tables->table47d40[
-                                static_cast<size_t>(
-                                    lfo_speed_index(part, elem)) & 0x3Fu]);
+    };
+
+    auto prepare_voice_state = [&](int chunk_frames) {
+        const float block_seconds = output_rate_hz_ > 0
+            ? static_cast<float>(chunk_frames) /
+                  static_cast<float>(output_rate_hz_) : 0.0f;
+        // Apply the driver-tick portamento offset after the EG-tick refresh;
+        // otherwise the per-tick voice pitch refresh overwrites the pitch.
+        for (int i = 0; i < 512; ++i) {
+            if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+                 (1u << (i & 31))) == 0) continue;
+            const int ch = voice_channel_[static_cast<size_t>(i)];
+            if (ch < 0 || ch >= 16) continue;
+            VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
+            if (voice == nullptr) continue;
+            const PartState& part = parts_[static_cast<size_t>(ch)];
+            const int porta_note_i = voice_note_[static_cast<size_t>(i)];
+            const int base = static_cast<int>(voice_base_pitch_cents_[static_cast<size_t>(i)]) +
+                       (static_cast<int>(pitch_eg_[static_cast<size_t>(i)].level) >> 2) +
+                       part_pitch_offset_cents(part) +
+                       static_cast<int>(part.note_shift) * 100 +
+                       master_pitch_offset_cents() +
+                       ((porta_note_i >= 0 && porta_note_i < 128)
+                            ? static_cast<int>(part.scale_tuning[
+                                  static_cast<size_t>(porta_note_i % 12)])
+                            : 0) +
+                       part_aftertouch_pitch_cents(part, porta_note_i);
+            const int total =
+                base + static_cast<int>(voice_porta_offset_cents_[static_cast<size_t>(i)]);
+            const uint16_t word = pitch_word_from_cents(total);
+            put_u32(*voice, 340, word);
+            put_u32(*voice, 60, pitch_rate_from_word(word, params_.rate_hz));
+            const float elapsed =
+                voice_lfo_phase_[static_cast<size_t>(i)] + block_seconds;
+            voice_lfo_phase_[static_cast<size_t>(i)] = elapsed;
+            if (lag_free_controllers_) {
+                apply_voice_lfo_update(i, ch, elapsed);
+            }
+            refresh_pitch_lfo(*voice, params_.rate_hz);
+            sync_lfo_gate(*voice);
+        }
+    };
+
+    auto post_render_maintenance = [&]() {
+        for (int i = 0; i < 512; ++i) {
+            if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+                 (1u << (i & 31))) == 0) continue;
+            VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
+            if (voice == nullptr) continue;
+            // sub_17A14: once the EG enters the near-silent region
+            // (field64 > 0x05FF0000) while still short of its current stage
+            // target, the driver steals the voice into the spare/work list so
+            // the active slot is immediately reusable. Without this, voices
+            // with high sustain targets accumulate until the pool fills.
+            const uint32_t stage = get_u32(*voice, 272);
+            if (stage < 2u) {
+                const uint32_t current = get_u32(*voice, 64);
+                const uint32_t stage_target =
+                    get_u32(*voice, static_cast<int>(276u + 4u * stage));
+                if (current < stage_target && current > 0x05FF0000u) {
+                    steal_voice(params_, i);
+                    clear_voice_metadata(i);
+                    continue;
+                }
+            }
+            if (get_u32(*voice, 24) & 0x20000u) {
+                deactivate_index(i);
             }
         }
-        refresh_pitch_lfo(*voice, params_.rate_hz);
-        sync_lfo_gate(*voice);
+    };
+
+    auto render_chunk = [&](int chunk_frames) -> bool {
+        prepare_effect_control();
+        prepare_voice_state(chunk_frames);
+        VoiceRenderEnv block_env = env_;
+        block_env.fast_midi = fast_midi_mode_;
+        const bool silent_chunk = render_engine_block(
+            params_, block_env, chunk_frames, ring_.data(), ring_states_,
+            out_state_, temp_.data(), pcm,
+            mix_ratio, output_ratio, ml, mr, &effects_, &effect_state_,
+            callback, callback_context,
+            mode2_ready_ ? &mode2_chain_ : nullptr, plugin_bus);
+        post_render_maintenance();
+        return silent_chunk;
+    };
+
+    if (!lag_free_controllers_) {
+        advance_controller_scheduler_frames(frames);
     }
-    (void)ratio;
-    const int mix_ratio = output_rate_hz_ == 44100 ? 3 : 4;
-    // The original driver runs effects at the internal voice clock and uses
-    // the output converter to resample 33.075 kHz -> 44.1 kHz (ratio 3).
-    const int output_ratio = mix_ratio;
-    VoiceRenderEnv block_env = env_;
-    block_env.fast_midi = fast_midi_mode_;
-    const bool silent = render_engine_block(
-        params_, block_env, frames, ring_.data(), ring_states_,
-        out_state_, temp_.data(), pcm, mix_ratio, output_ratio, ml, mr,
-        &effects_, &effect_state_, callback, callback_context,
-        mode2_ready_ ? &mode2_chain_ : nullptr, plugin_bus);
-    for (int i = 0; i < 512; ++i) {
-        if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
-             (1u << (i & 31))) == 0) continue;
-        VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
-        if (voice == nullptr) continue;
-        // sub_17A14: once the EG enters the near-silent region
-        // (field64 > 0x05FF0000) while still short of its current stage
-        // target, the driver steals the voice into the spare/work list so
-        // the active slot is immediately reusable. Without this, voices with
-        // high sustain targets accumulate until the pool fills.
-        const uint32_t stage = get_u32(*voice, 272);
-        if (stage < 2u) {
-            const uint32_t current = get_u32(*voice, 64);
-            const uint32_t stage_target =
-                get_u32(*voice, static_cast<int>(276u + 4u * stage));
-            if (current < stage_target && current > 0x05FF0000u) {
-                steal_voice(params_, i);
-                clear_voice_metadata(i);
-                continue;
-            }
-        }
-        if (get_u32(*voice, 24) & 0x20000u) {
-            deactivate_index(i);
-        }
+    advance_mode2_smoothing(frames);
+    bool eg_tick = false;
+    while (eg_frames_until_tick_ <= 0) {
+        advance_eg_tick();
+        eg_tick = true;
     }
+    if (eg_tick) process_delayed_decay();
+    const bool silent = render_chunk(frames);
     eg_frames_until_tick_ -= frames;
     return silent;
 }

@@ -159,6 +159,58 @@ std::vector<uint8_t> make_native_big_ext_drum_metadata(uint8_t level) {
     return data;
 }
 
+std::vector<uint8_t> make_native_melodic_split_metadata(
+    uint8_t scale_index, uint8_t center, uint8_t transpose,
+    uint8_t split_high = 63) {
+    std::array<uint32_t, 17> sizes{};
+    sizes[8] = 128;         // XG bank MSB map
+    sizes[12] = 256;        // XG voice index
+    sizes[13] = 2 + 78;     // pre-voice: header + one element
+    sizes[15] = 2;          // sample selector
+    sizes[16] = 32;         // two sample records
+    size_t total = 0;
+    for (uint32_t size : sizes) total += size;
+    std::vector<uint8_t> data(0x64 + total, 0);
+    std::memcpy(data.data(), "S-YXG50", 7);
+    std::array<size_t, 17> offsets{};
+    size_t offset = 0x64;
+    for (size_t i = 0; i < 17; ++i) {
+        offsets[i] = offset;
+        put_le32(data, 0x20 + i * 4, sizes[i]);
+        offset += sizes[i];
+    }
+    std::fill(data.begin() + offsets[8], data.begin() + offsets[8] + 128,
+              0xFF);
+    data[offsets[8]] = 0;  // bank MSB 0 -> row 0
+    uint8_t* pre = data.data() + offsets[13];
+    pre[0] = 99;
+    pre[1] = 1;
+    uint8_t* elem = pre + 2;
+    elem[0] = 0;    // sample selector 0
+    elem[1] = 0;    // key low
+    elem[2] = 127;  // key high
+    elem[3] = 0;    // velocity low
+    elem[4] = 127;  // velocity high
+    elem[13] = transpose;
+    elem[14] = 64;
+    elem[15] = scale_index;
+    elem[16] = center;
+    elem[55] = 127;
+    for (int i = 56; i <= 63; ++i) elem[i] = 64;
+    for (size_t i = 0; i < 2; ++i) {
+        uint8_t* rec = data.data() + offsets[16] + i * 16;
+        rec[1] = 60;  // base key candidate
+        rec[2] = 0;   // tone
+        rec[5] = 2;   // a_before = 2 samples
+        rec[8] = 8;   // b_after = 8 samples
+        rec[11] = static_cast<uint8_t>(i == 0 ? 32 : 64);  // anchor
+        rec[12] = 0;  // 16-bit stored loop
+        rec[14] = static_cast<uint8_t>(i == 0 ? 0 : split_high + 1);
+        rec[15] = static_cast<uint8_t>(i == 0 ? split_high : 127);
+    }
+    return data;
+}
+
 std::vector<uint8_t> make_native_melodic_metadata(uint8_t release_byte = 0,
                                                   int pitch_center = 0) {
     std::array<uint32_t, 17> sizes{};
@@ -334,6 +386,7 @@ TEST_CASE("NativeEngine pitch-bend keeps raw LFO depth and live vibrato offset")
     sxg::NativeEngine engine;
     engine.configure(params, render, wave, &meta);
     engine.set_sample_rate(44100);
+    engine.set_lag_free_controllers(true);
     engine.control_change(0, 91, 0);
     engine.control_change(0, 93, 0);
     auto xg_part = [](uint8_t part, uint8_t low, uint8_t value) {
@@ -811,4 +864,182 @@ TEST_CASE("NativeEngine XG velocity sense follows driver depth/offset formula") 
     REQUIRE(sensed1.first);
     REQUIRE(direct1.first);
     REQUIRE(sensed1.second == direct1.second);
+}
+
+TEST_CASE("NativeEngine transforms sample-record lookup key") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    std::vector<uint8_t> wave(256, 0);
+
+    auto selected_anchor = [&](uint8_t scale_index, uint8_t center,
+                               uint8_t transpose, int note,
+                               int part_note_shift = 0) -> uint32_t {
+        auto meta = sxg::Metadata::parse(make_native_melodic_split_metadata(
+            scale_index, center, transpose));
+        sxg::NativeEngine engine;
+        engine.configure(params, render, wave, &meta);
+        engine.set_sample_rate(44100);
+        engine.set_lag_free_controllers(true);
+        if (part_note_shift != 0) {
+            engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x08, 0, 0x08,
+                          static_cast<uint8_t>(64 + part_note_shift), 0xF7});
+        }
+        REQUIRE(engine.note_on(0, note, 100, 0, 0, 0));
+        for (int i = 0; i < 512; ++i) {
+            if ((engine.params().active_mask[static_cast<size_t>(i >> 5)] &
+                 (1u << (i & 31))) == 0) {
+                continue;
+            }
+            auto* voice = engine.params().voices[static_cast<size_t>(i)];
+            if (voice == nullptr) continue;
+            uint32_t anchor = 0;
+            std::memcpy(&anchor, voice->bytes.data() + 328, sizeof(anchor));
+            return anchor;
+        }
+        return 0;
+    };
+
+    CHECK(selected_anchor(0, 64, 64, 63) == 32);
+    CHECK(selected_anchor(0, 64, 64, 64) == 64);
+    // Element[13] transpose (-12) moves the record boundary down by 12 keys.
+    CHECK(selected_anchor(0, 64, 52, 65) == 32);
+    CHECK(selected_anchor(0, 64, 52, 76) == 64);
+    // XG part note shift adds to the transformed lookup key.
+    CHECK(selected_anchor(0, 64, 64, 65, -2) == 32);
+    CHECK(selected_anchor(0, 64, 64, 66, -2) == 64);
+    // Element[15]=1 scales 50% around center 64; negative transpose then
+    // selects record 0 at note 65 and record 1 at note 67.
+    CHECK(selected_anchor(1, 64, 63, 65) == 32);
+    CHECK(selected_anchor(1, 64, 63, 67) == 64);
+}
+
+TEST_CASE("NativeEngine portamento uses the driver source-key sample base") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    std::vector<uint8_t> wave(256, 0);
+
+    auto first_voice = [&](sxg::NativeEngine& engine, uint32_t* anchor,
+                           uint32_t* pitch) {
+        for (int i = 0; i < 512; ++i) {
+            if ((engine.params().active_mask[static_cast<size_t>(i >> 5)] &
+                 (1u << (i & 31))) == 0) {
+                continue;
+            }
+            auto* voice = engine.params().voices[static_cast<size_t>(i)];
+            if (voice == nullptr) continue;
+            std::memcpy(anchor, voice->bytes.data() + 328, sizeof(*anchor));
+            std::memcpy(pitch, voice->bytes.data() + 340, sizeof(*pitch));
+            return true;
+        }
+        return false;
+    };
+
+    {
+        auto meta = sxg::Metadata::parse(
+            make_native_melodic_split_metadata(0, 64, 64, 63));
+        sxg::NativeEngine engine;
+        engine.configure(params, render, wave, &meta);
+        engine.set_sample_rate(44100);
+        engine.set_lag_free_controllers(true);
+        REQUIRE(engine.note_on(0, 65, 100, 0, 0, 0));
+        uint32_t source_anchor = 0, source_pitch = 0;
+        REQUIRE(first_voice(engine, &source_anchor, &source_pitch));
+        REQUIRE(source_anchor == 64);
+        engine.all_sound_off(0);
+        REQUIRE(engine.active_voice_count() == 0);
+
+        engine.control_change(0, 65, 127);
+        engine.control_change(0, 5, 15);
+        REQUIRE(engine.note_on(0, 50, 100, 0, 0, 0));
+        uint32_t new_anchor = 0, initial_pitch = 0;
+        REQUIRE(first_voice(engine, &new_anchor, &initial_pitch));
+        // Descending portamento selects the higher/source key's record and
+        // starts at the source pitch word.
+        CHECK(new_anchor == 64);
+        CHECK(initial_pitch == source_pitch);
+        std::vector<int16_t> pcm(512 * 2, 0);
+        for (int block = 0; block < 12; ++block) {
+            engine.render_block(512, pcm.data());
+        }
+        uint32_t final_anchor = 0, final_pitch = 0;
+        REQUIRE(first_voice(engine, &final_anchor, &final_pitch));
+        CHECK(final_anchor == 64);
+        CHECK(final_pitch != source_pitch);
+    }
+    {
+        // Driver part+203 defaults to 60. With portamento enabled before the
+        // first note, note 50 uses source key 60 for the sample/pitch base.
+        auto meta = sxg::Metadata::parse(
+            make_native_melodic_split_metadata(0, 64, 64, 55));
+        sxg::NativeEngine engine;
+        engine.configure(params, render, wave, &meta);
+        engine.set_sample_rate(44100);
+        engine.set_lag_free_controllers(true);
+        engine.control_change(0, 65, 127);
+        engine.control_change(0, 5, 15);
+        REQUIRE(engine.note_on(0, 50, 100, 0, 0, 0));
+        uint32_t anchor = 0, pitch = 0;
+        REQUIRE(first_voice(engine, &anchor, &pitch));
+        CHECK(anchor == 64);  // source key 60 lies in the upper record
+    }
+}
+
+TEST_CASE("NativeEngine lag_free_controllers gates rotation and dirty paths") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto meta = sxg::Metadata::parse(
+        make_native_melodic_split_metadata(0, 64, 64, 63));
+    std::vector<uint8_t> wave(256, 0);
+    sxg::NativeEngine engine;
+    engine.configure(params, render, wave, &meta);
+    engine.set_sample_rate(44100);
+    engine.set_lag_free_controllers(false);
+    REQUIRE(engine.note_on(0, 60, 100, 0, 0, 0));
+    auto* voice = engine.params().voices[0];
+    REQUIRE(voice != nullptr);
+    auto read_u32 = [voice](int off) {
+        uint32_t value = 0;
+        std::memcpy(&value, voice->bytes.data() + off, sizeof(value));
+        return value;
+    };
+
+    const uint32_t gain_before = read_u32(244);
+    engine.control_change(0, 11, 64);
+    CHECK(read_u32(244) == gain_before);
+    std::vector<int16_t> pcm(512 * 2, 0);
+    bool gain_updated = false;
+    for (int block = 0; block < 10; ++block) {
+        engine.render_block(512, pcm.data());
+        if (read_u32(244) != gain_before) {
+            gain_updated = true;
+            break;
+        }
+    }
+    CHECK(gain_updated);
+
+    const uint32_t pitch_before = read_u32(340);
+    engine.pitch_bend(0, 0, 0x60);
+    CHECK(read_u32(340) == pitch_before);
+    engine.render_block(512, pcm.data());
+    CHECK(read_u32(340) != pitch_before);
+
+    // lag_free_controllers=true restores immediate updates and flushes any
+    // deferred dirty refresh pending from the false path.
+    const uint32_t pitch_second = read_u32(340);
+    engine.pitch_bend(0, 0, 0x30);
+    CHECK(read_u32(340) == pitch_second);
+    engine.set_lag_free_controllers(true);
+    CHECK(read_u32(340) != pitch_second);
+    const uint32_t gain_second = read_u32(244);
+    engine.control_change(0, 11, 127);
+    CHECK(read_u32(244) != gain_second);
+    const uint32_t pitch_third = read_u32(340);
+    engine.pitch_bend(0, 0, 0x40);
+    CHECK(read_u32(340) != pitch_third);
 }

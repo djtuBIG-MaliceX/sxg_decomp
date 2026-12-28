@@ -512,6 +512,22 @@ Phaser1 mode 2, not a coefficient difference.
   direct probes of offsets 86–90 and 112–117 confirm zero audio effect in
   `SGP2.OLD`.
 
+## 2026-12-28 NativeEngine controller scheduling and effect-send timing
+
+`NativeEngine` now mirrors the original driver's 432/448-frame command-17
+drain schedule for part-derived controller updates: reverb/chorus/variation
+send fields (`voice+104/+108/+112/+116`), gain, pan, and LFO depths refresh
+through the 8-drain work-item rotation, while dirty pitch/filter/envelope
+refreshes apply on the next drain. This is the default
+(`[native] lag_free_controllers = false`); setting it `true` restores the
+previous immediate controller updates. Dynamic CC11 and CC91/CC10/CC74 probes
+match WDM timing to within a block (`dyn_cc11` default native vs WDM
+`rms=1.0000`, `env=0.9989`, `spec=0.9999`), and F-Zero full/channel wet
+renders improved accordingly (full `rms 1.0154`, `env 0.9800`,
+`spec 0.9976` vs WDM; `0.9790/0.9665/0.9970` vs VST). Final F-Zero per-channel
+numbers and the remaining plugin-route ch6 residual are in
+`docs/08-progress-ledger.md`.
+
 ## 2026-12-27 plugin-path note: family-3 variation-chain residual
 
 While validating `PluginRouter` into `NativeEngine`, PVL-only MIDI files that

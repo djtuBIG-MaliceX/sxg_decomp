@@ -147,6 +147,8 @@ public:
     bool fix_broken_legato_porta() const {
         return fix_broken_legato_porta_;
     }
+    void set_lag_free_controllers(bool lag_free);
+    bool lag_free_controllers() const { return lag_free_controllers_; }
     void set_fast_midi(bool fast) { fast_midi_mode_ = fast; }
     bool fast_midi() const { return fast_midi_mode_; }
     bool note_on(int channel, int note, int velocity,
@@ -369,6 +371,23 @@ private:
     bool allow_extended_pitch_bend_ = false;
     bool fast_midi_mode_ = false;
     bool fix_broken_legato_porta_ = true;
+    // Driver-faithful controller scheduler state. When
+    // lag_free_controllers_ is false, each active voice is assigned a FIFO
+    // work-item index (sub_39138/sub_39107) and refreshed on the 8-drain
+    // sub_32BF5(4) rotation (word_F4528 advances 4 residues per drain,
+    // processing 16 work items per residue).
+    bool lag_free_controllers_ = false;
+    std::array<int16_t, 512> voice_work_item_{};
+    std::array<int16_t, 513> work_item_free_slots_{};
+    int work_item_head_ = 0;
+    int work_item_tail_ = 512;
+    uint16_t work_refresh_word_ = 0;
+    uint32_t controller_tick_index_ = 0;
+    int32_t controller_chunk_remaining_ = 0;
+    uint16_t controller_pitch_dirty_ = 0;
+    uint16_t controller_filter_dirty_ = 0;
+    uint16_t controller_envelope_dirty_ = 0;
+    uint16_t controller_eg_rates_dirty_ = 0;
 
     int resolve_part(int midi_channel) const;
     // Fixed-capacity target list for MIDI events. Avoids a heap allocation on
@@ -398,6 +417,11 @@ private:
     void retune_mono_voice(int index, int channel, int new_note, int velocity);
     void advance_portamento_tick();
     void refresh_voice_pitch(int channel);
+    void apply_voice_pitch_refresh(int channel);
+    void apply_voice_filter_refresh(int channel);
+    void apply_voice_envelope_refresh(int channel);
+    void apply_voice_eg_rates_refresh(int channel);
+    void run_controller_dirty_tick();
     void apply_rpn_nrpn(int channel);
     const DrumSetupOverride* drum_setup_for(int channel, int note) const;
     DrumSetupOverride* drum_setup_table_mut(int table, int note);
@@ -408,6 +432,15 @@ private:
     }
     void clear_voice_metadata(int index);
     void deactivate_index(int index);
+    void reset_work_item_scheduler();
+    int alloc_work_item();
+    void release_voice_work_item(int index);
+    void apply_voice_gain_update(int index, int channel);
+    void apply_voice_pan_update(int index, int channel);
+    void apply_voice_sends_update(int index, int channel);
+    void apply_voice_lfo_update(int index, int channel, float elapsed);
+    void run_controller_rotation_tick();
+    void advance_controller_scheduler_frames(int frames);
     void refresh_default_part_reserves();
     int default_part_reserve(int channel) const;
     void reset_xg_effects();

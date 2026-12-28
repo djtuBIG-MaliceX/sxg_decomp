@@ -150,6 +150,74 @@ parameters. `sub_3F468` selects the definition; `sub_3B06F`, `sub_3A916`,
 `sub_3A263`, and `sub_3A4F8` walk the elements and link the selected sample
 record (`elem+0` → `sub_3F56F` → section 16) into voice state.
 
+### Sample-record lookup key (driver `sub_3BE91` + `sub_3BF26`)
+
+`sub_3F56F` does **not** receive the raw MIDI note. Before lookup,
+`sub_3BE91` applies element byte 15's key-scaling curve around element byte
+16's center key (`{100, 50, 20, 10, 5, 0}%`; byte 15 == 5 leaves the center
+key). For example, for delta = note - center and percentage p, positive delta
+uses truncating `delta*p/100 + center`, while negative delta floors the
+scaled term (`center - floor((-delta*p)/100)`).
+
+`sub_3BF26` then computes the final lookup key as:
+
+```
+key = key_scaled + (elem[13] - 64) + part_note_shift + master_transpose
+key = clamp(key, 0, 127)
+```
+
+`elem[13]` is a signed transpose centered at 64, `part[183]` is part note
+shift, and `part[8]` / `byte_CF1DE` supply the master/key-shift terms
+(64-centered; the XG voice-setup path uses `part[8]` with a 64 center).
+Metadata sample-record key ranges (`record+14`/`record+15`) are matched
+against this transformed key, not the played MIDI key. Verified with driver
+dumps: PC31/LSB64 (elem13=52) shifts the selector-78 boundaries from record
+keys 63/74/96/127 to driver notes 75/86/108/127; PC7/LSB65 element1
+(elem13=83) selects record 978 for note50 (effective key 69); XG master
+transpose +2 shifts the PC31 boundary from note76 to note74. Element byte 8
+does not shift the lookup key.
+
+### Portamento source-key and glide semantics (`sub_3A483` / `sub_3BE91` / `sub_36971`)
+
+The XG polyphonic path (`sub_3A483`) records the previous note in part+203
+(default 60) or, when an active gliding work item exists, its stored source
+key; CC84 supplies the explicit portamento-control source. `sub_3A15A` can
+select the highest active gliding source `workitem+137` when the part/voice
+state is still overlapping.
+
+While portamento is active, `sub_3BE91` uses the higher of source and target
+as the transformed sample-lookup/pitch key: descending portamento uses the
+source key, ascending uses the target key. `sub_36971` then computes
+
+```
+v5 = byte_50D18[elem[15]] * (target_key - source_key)   // cents
+```
+
+with `byte_50D18 = {100,50,20,10,5,0}`. A descending voice starts at the
+source-key base and glides by `v5` (`sub_36866`); an ascending voice starts at
+`-v5` and glides to the target-key base. CC5=0 snaps to the final base.
+Consequently, multi-sampled patches can land on a different sample record than
+the static target note: program 7/bank 65 note 62->50 selects the note-62
+record and ends at pitch word `0xF6CA` (source record shifted -1200 cents),
+while 50->62 uses the note-62 target record and ends at `0x06CA`. Native
+renders of those probes and F-Zero ch7's 124-137 s portamento section match
+the direct mode-1 driver after applying this rule.
+
+### Analog Kit note 61 drum descriptor (bank 127/0, MIDI program 25)
+
+Analog Kit is the XG drum preset at MIDI program 25 (1-based PC26). Note 61
+(C#4) selects section-5 descriptor offset `0x5a0`: `desc[1]=105`, root key
+`desc[18]=78`, 16-bit sample anchored at `0x2c08c0` with `a_before=3468` and
+`b_after=0`, `desc[14]=16`, `desc[15]=126`, `desc[27]=0`. Bytes 14/15
+nonzero make it a one-shot voice that ignores Note Off and retires at sample
+end; the sample is short (3468 frames, 0.157 s at natural rate), and its
+envelope ends at 0.72 s absolute for a 0.5 s onset in 4MB, 2MB, big-layout
+`SXGMU1KX`, SGP2.OLD and native SGP2 probes, with matching RMS/tails against
+VST and WDM. Keys 49/51/52/53/55/57/59 are the analog-kit cymbals; their
+looped samples sustain until the envelope decay target, and VST's near-silent
+voice retirement threshold cuts their final sub-0.1%-FS tails ~0.1-0.6 s
+earlier than WDM/native while envelopes and spectra agree above that floor.
+
 ## 16-byte sample record layout
 
 Record `i` is at `section16 + i*16`. Parsing from `sub_352F6` and

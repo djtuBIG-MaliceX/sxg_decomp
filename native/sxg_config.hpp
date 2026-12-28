@@ -35,6 +35,15 @@ struct NativeConfig {
     // voices like polyphonic portamento. Poly mode is unaffected.
     bool fix_broken_legato_porta = true;
 
+    // Controller scheduling mode. When false (default), match the original
+    // driver's work-item dispatch: part-derived gain, pan, sends, and LFO
+    // depths refresh through the 8-drain work-item rotation, while dirty
+    // pitch/filter/envelope refreshes (including pitch bend and CC74/71)
+    // apply on the next driver drain. When true, restore the previous
+    // lag-free NativeEngine behavior where controller changes update active
+    // voices immediately.
+    bool lag_free_controllers = false;
+
     // Optional native defaults:
     //   polyphony = 512
     //   meta_bank = sxgbin41.tbl

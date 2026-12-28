@@ -687,6 +687,7 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
         config.channel10_melodic_bank_select);
     engine.set_allow_extended_pitch_bend(config.allow_extended_pitch_bend);
     engine.set_fix_broken_legato_porta(config.fix_broken_legato_porta);
+    engine.set_lag_free_controllers(config.lag_free_controllers);
     engine.set_fast_midi(config.fast_midi);
     const auto smf = sxg::parse_smf(sxg::read_file(midi_path));
     const auto times = sxg::timing_map(smf);
