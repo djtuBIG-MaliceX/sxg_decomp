@@ -160,6 +160,10 @@ driver with image base `0x10000` and entry point `0xf5180` (`DriverEntry`).
 - [`12-xg-sysex-ledger.md`](12-xg-sysex-ledger.md) — single-page ledger of
   every Studio4All XG SysEx command with NativeEngine/SGP2/router status and
   verification evidence.
+- [`13-gm-gs-xg-sysex-ledger.md`](13-gm-gs-xg-sysex-ledger.md) — single-page
+  ledger for the odasan DTM General MIDI Level 2, GM/GS/XG controller,
+  GS/XG NRPN, GS/XG RPN, and GS System Exclusive tables with
+  NativeEngine/SGP2/TG300B status.
  - [`SXG_ORIGINAL_VXD_MAP.md`](../xg9x/SXG_ORIGINAL_VXD_MAP.md) — Windows 9x
    base VxD entrypoints, ring-3 wrappers, PolyVL/Speech Generation entrypoints,
    VEH/service shims, and command-20 PVL/SG bus integration.

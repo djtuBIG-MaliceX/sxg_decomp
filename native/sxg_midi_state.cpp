@@ -116,7 +116,15 @@ void PartState::apply_cc(uint8_t cc, uint8_t value) {
             break;
         case 1: modulation = value; break;
         case 5: portamento_time = value; break;
-        case 6: data_entry = static_cast<uint16_t>((data_entry & 0x7Fu) | (value << 7)); break;
+        case 6:
+            // RPN 00 05 (driver sub_39D8F) clears the data-entry LSB when
+            // the MSB is written; other RPNs retain it for fine tuning.
+            if (rpn_msb == 0 && rpn_lsb == 5) {
+                data_entry = static_cast<uint16_t>(value << 7);
+            } else {
+                data_entry = static_cast<uint16_t>((data_entry & 0x7Fu) | (value << 7));
+            }
+            break;
         case 7: volume = value; break;
         case 10: pan = value; break;
         case 11: expression = value; break;
@@ -231,6 +239,21 @@ void PartState::apply_registered_parameter() {
                 if (coarse > 24) coarse = 24;
             }
             coarse_tune_semitones = static_cast<int8_t>(coarse);
+        } else if (rpn_msb == 0 && rpn_lsb == 3) {
+            // RPN 00 03 Tuning Program Select: no tuning-program table exists
+            // in NativeEngine; keep the handler explicit as a no-op.
+        } else if (rpn_msb == 0 && rpn_lsb == 4) {
+            // RPN 00 04 Tuning Bank Select: no tuning-bank implementation
+            // exists in NativeEngine; keep the handler explicit as a no-op.
+        } else if (rpn_msb == 0 && rpn_lsb == 5) {
+            // RPN 00 05 Modulation Sensitivity (GM2 required). Driver
+            // sub_39D8F/sub_39DDD store clamp((5 * data_entry) >> 5, 0, 127)
+            // in the part's MW LFO pitch modulation depth (XG Multi Part
+            // 0x20, default 10). `data_entry` is cleared to the new MSB on
+            // CC6 above, matching the driver's LSB clear for this RPN.
+            int sensitivity = (5 * static_cast<int>(data_entry)) >> 5;
+            if (sensitivity > 127) sensitivity = 127;
+            xg_raw[0x20] = static_cast<uint8_t>(sensitivity);
         }
     } else if (nrpn_msb >= 0 && nrpn_lsb >= 0 && nrpn_msb == 1) {
         switch (nrpn_lsb) {
@@ -242,6 +265,17 @@ void PartState::apply_registered_parameter() {
             case 0x63: attack_time = static_cast<uint8_t>(msb); break;
             case 0x64: decay_time = static_cast<uint8_t>(msb); break;
             case 0x66: release_time = static_cast<uint8_t>(msb); break;
+            // Optional XG part HPF/EQ blocks (NRPN 01 24/25/30..3F):
+            // NativeEngine has no part-level HPF/EQ DSP, so these handlers
+            // are intentionally no-ops (matching the original S-YXG50
+            // driver, which ignores the optional blocks).
+            case 0x24:
+            case 0x25:
+            case 0x30: case 0x31: case 0x32: case 0x33:
+            case 0x34: case 0x35: case 0x36: case 0x37:
+            case 0x38: case 0x39: case 0x3A: case 0x3B:
+            case 0x3C: case 0x3D: case 0x3E: case 0x3F:
+                break;
             default: break;
         }
     }

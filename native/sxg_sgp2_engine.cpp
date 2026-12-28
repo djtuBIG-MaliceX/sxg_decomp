@@ -784,11 +784,26 @@ void Sgp2Engine::reset_controllers_part(int part) {
     p.channel_pressure = 0;
     p.poly_pressure.fill(0);
     p.sustain = false;
+    p.sostenuto = false;
+    p.soft_pedal = false;
     p.portamento = false;
     p.attack_time = 64;
     p.decay_time = 64;
     p.release_time = 64;
     refresh_part_amp_rates(ch);
+    // Reset All Controllers clears pedal state; any voices held only by a
+    // pedal are released now, while physically held notes keep sounding.
+    for (auto& voice : voices_) {
+        if (!voice.active || voice.channel != ch) {
+            continue;
+        }
+        voice.sostenuto_captured = false;
+        if (voice.sustained || voice.sostenuto_held) {
+            voice.sustained = false;
+            voice.sostenuto_held = false;
+            release_voice(voice);
+        }
+    }
 }
 
 void Sgp2Engine::reset_controllers(int channel) {
@@ -812,6 +827,9 @@ void Sgp2Engine::reset() {
     for (auto& voice : voices_) voice = Voice{};
     gs_mode_ = false;
     gm_mode_ = false;
+    active_sensing_seen_ = false;
+    active_sensing_frame_ = 0;
+    render_frame_ = 0;
     reset_master_state();
     for (auto& table : gs_drum_setup_) table.fill(GsDrumOverride{});
     reset_all_parts();
@@ -1420,6 +1438,8 @@ void Sgp2Engine::release_voice(Voice& voice) {
     if (!voice.releasing) {
         voice.releasing = true;
         voice.sustained = false;
+        voice.sostenuto_captured = false;
+        voice.sostenuto_held = false;
         voice.release_level = voice.env;
         if (voice.eg_available) {
             // sub_100308e0: when releasing from attack, resynchronize the Q12
@@ -1457,33 +1477,62 @@ Sgp2Engine::Voice* Sgp2Engine::allocate_voice() {
         }
         return nullptr;
     }
-    auto reclaim = [&](bool low_only) -> Voice* {
-        Voice* candidate = nullptr;
-        for (auto& voice : voices_) {
-            if (!voice.active) {
-                continue;
-            }
-            const bool low = voice.low_priority || voice.releasing ||
-                             voice.eg_releasing;
-            if (low_only && !low) {
-                continue;
-            }
-            if (candidate == nullptr || voice.age < candidate->age) {
-                candidate = &voice;
-            }
-        }
-        if (candidate != nullptr) {
-            *candidate = Voice{};
-        }
-        return candidate;
-    };
-    // Consume released tails and keyed-off one-shot percussion first; only
-    // fall back to the oldest held/released-active voice if no low-priority
-    // slot exists.
-    if (Voice* low = reclaim(true); low != nullptr) {
-        return low;
+    // Voice reserve allocator (XG Multi Part element reserve / GS Partial
+    // Reserve): released tails and keyed-off one-shot percussion are always
+    // consumable; active held voices stay above each part's reserve floor
+    // (minimum 2, matching NativeEngine's XG allocator), with an oldest-age
+    // fallback if every part is already at its reserve.
+    std::array<int, kPartCount> part_counts{};
+    std::array<int, kPartCount> part_reserve{};
+    for (int ch = 0; ch < kPartCount; ++ch) {
+        part_reserve[static_cast<size_t>(ch)] =
+            std::max(2, parts_[static_cast<size_t>(ch)].element_reserve);
     }
-    return reclaim(false);
+    Voice* low = nullptr;
+    Voice* preferred = nullptr;
+    Voice* fallback = nullptr;
+    for (auto& voice : voices_) {
+        if (!voice.active) {
+            continue;
+        }
+        const bool low_priority =
+            voice.low_priority || voice.releasing || voice.eg_releasing;
+        if (low_priority) {
+            if (low == nullptr || voice.age < low->age) {
+                low = &voice;
+            }
+            continue;
+        }
+        const int ch = voice.channel;
+        if (ch >= 0 && ch < kPartCount) {
+            ++part_counts[static_cast<size_t>(ch)];
+        }
+    }
+    for (auto& voice : voices_) {
+        if (!voice.active) {
+            continue;
+        }
+        const bool low_priority =
+            voice.low_priority || voice.releasing || voice.eg_releasing;
+        if (low_priority) {
+            continue;
+        }
+        const int ch = voice.channel;
+        const bool above_reserve =
+            ch < 0 || ch >= kPartCount ||
+            part_counts[static_cast<size_t>(ch)] >
+                part_reserve[static_cast<size_t>(ch)];
+        Voice** target = above_reserve ? &preferred : &fallback;
+        if (*target == nullptr || voice.age < (*target)->age) {
+            *target = &voice;
+        }
+    }
+    Voice* candidate = low != nullptr ? low
+                       : (preferred != nullptr ? preferred : fallback);
+    if (candidate != nullptr) {
+        *candidate = Voice{};
+    }
+    return candidate;
 }
 
 bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
@@ -2153,11 +2202,21 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                     filter_mod += (75 * n * level_curve_value(v)) / 16;
                 }
             }
+            const Part& filter_part_soft =
+                parts_[static_cast<size_t>(voice->channel)];
             const uint16_t vel_curve =
                 static_cast<uint16_t>(fd[12] | (fd[13] << 8));
             if (vel_curve != 0xFFFFu) {
+                int curve_velocity = voice->velocity;
+                if (filter_part_soft.soft_pedal) {
+                    // Original driver sub_35F74 shifts the filter-velocity
+                    // curve index down by 32 for soft-pedal voices (minimum
+                    // 1); apply the same preset-specific velocity-curve
+                    // shift for SGP2's filter velocity modulation.
+                    curve_velocity = std::max(1, curve_velocity - 32);
+                }
                 const uint8_t v = metadata_.curve_byte(
-                    vel_curve, static_cast<uint8_t>(voice->velocity));
+                    vel_curve, static_cast<uint8_t>(curve_velocity));
                 if (v != 0) {
                     const int n = (static_cast<int>(fd[18]) & 0xF) + 1;
                     filter_mod += (75 * n * level_curve_value(v)) / 16;
@@ -2165,8 +2224,7 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
             }
             // Part CC74 adds a linear +-4800 cutoff offset centered at 64;
             // value 127 maps to the full +4800 endpoint.
-            const Part& filter_part =
-                parts_[static_cast<size_t>(voice->channel)];
+            const Part& filter_part = filter_part_soft;
             const int cc74_base =
                 (gs_override != nullptr && gs_override->cutoff_set)
                     ? gs_override->cutoff
@@ -2451,7 +2509,8 @@ bool Sgp2Engine::start_mono_note(int channel, int note, int velocity,
     // new note.
     auto is_held_mono_voice = [](const Voice& voice) {
         return voice.active && !voice.drum_voice && voice.note >= 0 &&
-               !voice.releasing && !voice.eg_releasing && !voice.sustained;
+               !voice.releasing && !voice.eg_releasing && !voice.sustained &&
+               !voice.sostenuto_held;
     };
     const bool mono_retune_fix = fix_broken_legato_porta_ && p.portamento;
     if (mono_retune_fix) {
@@ -2780,8 +2839,8 @@ void Sgp2Engine::note_off(int channel, int note) {
             }
         }
         // Releasing the current note with no held keys starts the mono
-        // voice's normal amplitude-envelope release phase (Hold1 still
-        // defers the release until CC64 is cleared).
+        // voice's normal amplitude-envelope release phase (Hold1/Sostenuto
+        // still defer the release until the corresponding pedal clears).
         const bool sustain = part.sustain;
         for (auto& voice : voices_) {
             if (!voice.active || voice.channel != ch || voice.drum_voice) {
@@ -2791,11 +2850,11 @@ void Sgp2Engine::note_off(int channel, int note) {
                 voice.low_priority = true;
                 continue;
             }
-            if (sustain) {
-                voice.sustained = true;
-            } else {
-                release_voice(voice);
-            }
+            const bool sostenuto =
+                part.sostenuto && voice.sostenuto_captured;
+            if (sostenuto) voice.sostenuto_held = true;
+            if (sustain) voice.sustained = true;
+            if (!sustain && !sostenuto) release_voice(voice);
         }
         part.mono_current_note = -1;
         return;
@@ -2811,11 +2870,11 @@ void Sgp2Engine::note_off(int channel, int note) {
             voice.low_priority = true;
             continue;
         }
-        if (sustain) {
-            voice.sustained = true;
-        } else {
-            release_voice(voice);
-        }
+        const bool sostenuto =
+            part.sostenuto && voice.sostenuto_captured;
+        if (sostenuto) voice.sostenuto_held = true;
+        if (sustain) voice.sustained = true;
+        if (!sustain && !sostenuto) release_voice(voice);
     }
 }
 
@@ -2824,6 +2883,7 @@ void Sgp2Engine::all_notes_off_part(int part) {
         return;
     }
     const int ch = clamp_channel(part);
+    const Part& p = parts_[static_cast<size_t>(ch)];
     reset_mono_state(parts_[static_cast<size_t>(ch)]);
     for (auto& voice : voices_) {
         if (voice.active && voice.channel == ch) {
@@ -2831,7 +2891,10 @@ void Sgp2Engine::all_notes_off_part(int part) {
                 voice.low_priority = true;
                 continue;
             }
-            release_voice(voice);
+            const bool sostenuto = p.sostenuto && voice.sostenuto_captured;
+            if (sostenuto) voice.sostenuto_held = true;
+            if (p.sustain) voice.sustained = true;
+            if (!p.sustain && !sostenuto) release_voice(voice);
         }
     }
 }
@@ -2939,9 +3002,18 @@ void Sgp2Engine::apply_nrpn_parameter(int channel) {
                 p.release_time = value;
                 refresh_part_amp_rates(ch);
                 break;
+            // Optional XG part HPF/EQ blocks (NRPN 01 24/25/30..3F):
+            // SGP2.OLD leaves the optional Note EQ/HPF parameter fields
+            // audio-inert, and Sgp2Engine has no part HPF/EQ DSP; keep the
+            // handlers explicit as no-ops.
+            case 0x24:
+            case 0x25:
+            case 0x30: case 0x31: case 0x32: case 0x33:
+            case 0x34: case 0x35: case 0x36: case 0x37:
+            case 0x38: case 0x39: case 0x3A: case 0x3B:
+            case 0x3C: case 0x3D: case 0x3E: case 0x3F:
+                break;
             default:
-                // 0x24/0x30/0x31/0x34/0x35 map to SGP2's optional Note EQ
-                // parameter fields; SGP2.OLD leaves them audio-inert.
                 break;
         }
         return;
@@ -2951,8 +3023,9 @@ void Sgp2Engine::apply_nrpn_parameter(int channel) {
     // unless the part is in a drum-setup part mode (2..9).
     const bool drum_parameter =
         (msb >= 0x14 && msb <= 0x1F) ||
-        msb == 0x24 || msb == 0x30 || msb == 0x31 ||
-        msb == 0x34 || msb == 0x35;
+        msb == 0x24 || msb == 0x25 ||
+        (msb >= 0x30 && msb <= 0x3F) ||
+        msb == 0x40 || msb == 0x41;
     if (!drum_parameter || lsb < 13 || lsb > 91 || p.gs_part_mode < 2) {
         return;
     }
@@ -2976,6 +3049,17 @@ void Sgp2Engine::apply_nrpn_parameter(int channel) {
         case 0x1D: d.reverb_set = true; d.reverb_send = value; break;
         case 0x1E: d.chorus_set = true; d.chorus_send = value; break;
         case 0x1F: d.variation_set = true; d.variation_send = value; break;
+        // Optional XG drum HPF/EQ blocks (0x24/0x25/0x30..0x3F) and
+        // velocity pitch/LPF cutoff sensitivity (0x40/0x41): no
+        // implementation in Sgp2Engine (SGP2.OLD leaves these audio-inert);
+        // keep the handlers explicit as no-ops.
+        case 0x24: case 0x25:
+        case 0x30: case 0x31: case 0x32: case 0x33:
+        case 0x34: case 0x35: case 0x36: case 0x37:
+        case 0x38: case 0x39: case 0x3A: case 0x3B:
+        case 0x3C: case 0x3D: case 0x3E: case 0x3F:
+        case 0x40: case 0x41:
+            break;
         default: break;
     }
 }
@@ -3006,6 +3090,16 @@ void Sgp2Engine::apply_registered_parameter(int channel) {
                 coarse = clamp_int(coarse, -24, 24);
             }
             p.coarse_tune_semitones = coarse;
+        } else if (p.rpn_msb == 0 && p.rpn_lsb == 3) {
+            // RPN 00 03 Tuning Program Select: no tuning-program table exists
+            // in Sgp2Engine; keep the handler explicit as a no-op.
+        } else if (p.rpn_msb == 0 && p.rpn_lsb == 4) {
+            // RPN 00 04 Tuning Bank Select: no tuning-bank implementation
+            // exists in Sgp2Engine; keep the handler explicit as a no-op.
+        } else if (p.rpn_msb == 0 && p.rpn_lsb == 5) {
+            // RPN 00 05 Modulation Sensitivity: Sgp2Engine has no GM2
+            // modulation-sensitivity parameter path; keep the handler
+            // explicit as a no-op.
         }
     }
 }
@@ -3141,10 +3235,45 @@ void Sgp2Engine::control_change(int channel, int cc, int value) {
             if (!p.sustain) {
                 for (auto& voice : voices_) {
                     if (voice.active && voice.channel == ch && voice.sustained) {
-                        release_voice(voice);
+                        voice.sustained = false;
+                        if (!voice.sostenuto_held) {
+                            release_voice(voice);
+                        }
                     }
                 }
             }
+            break;
+        case 66:
+            p.sostenuto = v >= 64;
+            if (p.sostenuto) {
+                for (auto& voice : voices_) {
+                    if (voice.active && voice.channel == ch &&
+                        !voice.releasing && !voice.eg_releasing &&
+                        !voice.sustained && !voice.sostenuto_held) {
+                        voice.sostenuto_captured = true;
+                    }
+                }
+            } else {
+                for (auto& voice : voices_) {
+                    if (!voice.active || voice.channel != ch) {
+                        continue;
+                    }
+                    voice.sostenuto_captured = false;
+                    if (voice.sostenuto_held) {
+                        voice.sostenuto_held = false;
+                        if (!voice.sustained) {
+                            release_voice(voice);
+                        }
+                    }
+                }
+            }
+            break;
+        case 67:
+            // SGP2 soft pedal mirrors the original driver's filter-velocity
+            // shift (sub_35F74): notes started with the pedal down use the
+            // shifted velocity curve; held notes are not retroactively
+            // retimbred (probe-verified original/VST behavior).
+            p.soft_pedal = v >= 64;
             break;
         case 71:
             p.filter_resonance = v;
@@ -4184,6 +4313,11 @@ double Sgp2Engine::sample_at(double frame) const {
     return ((a0 * frac + a1) * frac + a2) * frac + a3;
 }
 
+void Sgp2Engine::active_sensing() {
+    active_sensing_seen_ = true;
+    active_sensing_frame_ = render_frame_;
+}
+
 bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
                               const PluginBus* plugin_bus) {
     (void)ratio;
@@ -4194,6 +4328,15 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
         std::fill(stereo_pcm, stereo_pcm + static_cast<size_t>(frames) * 2, int16_t{0});
         return false;
     }
+    if (active_sensing_seen_ && sample_rate_ > 0) {
+        const uint64_t timeout =
+            static_cast<uint64_t>(sample_rate_) * 3 / 10;
+        if (render_frame_ > active_sensing_frame_ + timeout) {
+            all_notes_off();
+            active_sensing_seen_ = false;
+        }
+    }
+    render_frame_ += static_cast<uint64_t>(frames);
 
     // Update per-block pitch, filter, and gain state before rendering.
     for (auto& voice : voices_) {

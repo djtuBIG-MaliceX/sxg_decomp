@@ -5510,6 +5510,15 @@ void NativeEngine::apply_rpn_nrpn(int channel) {
             case 0x1F: d.variation_send = value; d.mask |= 1u << 10; break;
             default: break;
         }
+    } else if (p.nrpn_msb == 0x24 || p.nrpn_msb == 0x25 ||
+               (p.nrpn_msb >= 0x30 && p.nrpn_msb <= 0x3F) ||
+               p.nrpn_msb == 0x40 || p.nrpn_msb == 0x41) {
+        // Optional XG drum NRPN effect blocks: 0x24/0x25 HPF cutoff and
+        // reserved HPF resonance, 0x30..0x3F EQ gain/frequency/reserved
+        // parameters, 0x40 velocity pitch sensitivity, and 0x41 velocity
+        // LPF cutoff sensitivity. NativeEngine has no drum HPF/EQ or
+        // velocity-sensitivity override DSP; recognize the handlers as
+        // explicit no-ops. The original S-YXG50 driver also ignores them.
     }
     // Driver sub_33964 updates stored RPN/NRPN state and descriptor bytes
     // without refreshing sounding voices. Pitch-bend sensitivity is cached

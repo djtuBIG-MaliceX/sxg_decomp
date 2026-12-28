@@ -4,7 +4,8 @@ Single-page ledger for every SysEx command in the Studio4All Yamaha XG
 programming reference (`https://www.studio4all.de/htmle/frameset090.html`,
 pages `main91`–`main96`; `main97` documents parameter value tables only).
 Status applies to the current native engine, SGP2 engine, and PVL/SG plugin
-router.
+router. For the odasan DTM General MIDI Level 2, controller, NRPN, RPN, and
+GS SysEx tables, see [`13-gm-gs-xg-sysex-ledger.md`](13-gm-gs-xg-sysex-ledger.md).
 
 ## Status legend
 
@@ -237,6 +238,12 @@ Effect type codes covered (all 42 page types):
 | `4D 00` | 2-Band EQ (Stereo) |
 | `4E 00` | Auto Wah / Pedal Wah |
 
+### 5.1 XG Multi EQ (`02 40 00..14`)
+
+| Feature | N | S | Notes |
+|---|---|---|---|
+| XG Multi EQ type/gains (`02 40 00..14`) | IGNORED (parity) | IGNORED | Original S-YXG50 WDM driver ignores MULTI EQ writes; a probe with EQ type/gains was bit-identical to no-EQ. NativeEngine intentionally ignores the block to match; Sgp2Engine does not apply it either. |
+
 ## 6. SW60XG special (`main96`)
 
 | Message range | Parameter | Status | Notes |
@@ -257,6 +264,34 @@ width/height/depth, nibble conversions, note frequencies) rather than new
 SysEx messages. The corresponding driver clamp/scale tables are implemented
 in `native/sxg_sysex_tables.hpp`, `native/sxg_engine.cpp`, and
 `native/sxg_sgp2_effect_tables.hpp`.
+
+## 7. Effects scope and known parity caveats
+
+- **NativeEngine:** all page-39 XG Effect1 reverb/chorus/variation type and
+  parameter rows in §4–§5 are implemented (`DONE`), including insertion/system
+  routing and MW/Bend/CAT/AC1/AC2 control depths. This is feature parity for
+  the documented command surface, not bit-exact audio parity.
+- **Sgp2Engine:** Effect1 reverb/chorus is implemented (`DONE`). The Effect3
+  variation chain is intentionally absent (SGP2.OLD renders variation audio
+  inert); variation type/parameter rows are `STORED`, while routing/depth
+  writes are accepted into state without variation audio.
+- **NativeEngine residual audio gaps** (details in
+  `09-effect-parity-validation.md` and `08-progress-ledger.md`):
+  - startup coefficient-smoothing ramp (~0.6–1.0 s) not implemented;
+  - secondary `sub_28320`/`sub_211F9` coefficient bookkeeping not ported;
+  - fallback variation families `23F90`, `24416`, `2442C`, `250B5` use
+    portable approximations (Amp Simulator/Flanger gain/parameter mapping
+    approximate);
+  - family-3 variation-chain residual on the PVL path (`Tableaux`, `Wiene`);
+  - `527.mid` dry-level offset with variation off and MIRROR/GS reverb
+    character approximation;
+  - Phaser1 mode-2 CLI event-timing caveat (use `--fast-midi` or block-aligned
+    events).
+- **Out of scope / unavailable:** non-DB50XG/extra `efctparamdeflt.pdf`
+  insertion-block types are not in the original S-YXG50 page-39 driver tables;
+  SW60XG-only `40 50 00` variation pitch-change maps to THRU like other unknown
+  types; A/D hardware rows are N/A; XG Multi EQ is intentionally ignored
+  (§5.1).
 
 ## Verification evidence (2026-12-27)
 

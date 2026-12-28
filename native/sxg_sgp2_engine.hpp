@@ -98,7 +98,7 @@ public:
     void pitch_bend(int channel, int lsb, int msb);
     void channel_pressure(int channel, int value);
     void poly_aftertouch(int channel, int note, int value);
-    void active_sensing() {}
+    void active_sensing();
     void sysex(const std::vector<uint8_t>& bytes);
 
     // Renders stereo signed 16-bit PCM. `ratio` is accepted for source
@@ -182,6 +182,8 @@ private:
         int reverb_send = 40;
         int chorus_send = 0;
         bool sustain = false;
+        bool sostenuto = false;
+        bool soft_pedal = false;
         int gs_part_mode = 0;  // internal part mode: 0 melodic, 2 Map1, 3 Map2
         int assign_mode = 1;   // XG/GS key assign mode (0 single, 1 poly)
         bool portamento = false;        // CC65 (>= 64), SGP2 part+98
@@ -204,6 +206,8 @@ private:
         bool active = false;
         bool releasing = false;
         bool sustained = false;
+        bool sostenuto_captured = false;
+        bool sostenuto_held = false;
         bool ignore_note_off = false;
         bool low_priority = false;
         bool loop = false;
@@ -457,6 +461,9 @@ private:
     bool fix_broken_legato_porta_ = true;
     bool gs_mode_ = false;
     bool gm_mode_ = false;
+    bool active_sensing_seen_ = false;
+    uint64_t active_sensing_frame_ = 0;
+    uint64_t render_frame_ = 0;
     int master_volume_ = 127;
     int master_tune_cents_ = 0;
     int master_fine_tune_cents_ = 0;

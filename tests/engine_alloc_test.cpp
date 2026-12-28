@@ -215,7 +215,8 @@ std::vector<uint8_t> make_native_melodic_split_metadata(
 }
 
 std::vector<uint8_t> make_native_melodic_metadata(uint8_t release_byte = 0,
-                                                  int pitch_center = 0) {
+                                                  int pitch_center = 0,
+                                                  uint8_t vibrato_depth = 0) {
     std::array<uint32_t, 17> sizes{};
     sizes[8] = 128;         // XG bank MSB map
     sizes[12] = 256;        // XG voice index
@@ -247,6 +248,7 @@ std::vector<uint8_t> make_native_melodic_metadata(uint8_t release_byte = 0,
     elem[2] = 127;  // key high
     elem[3] = 0;    // velocity low
     elem[4] = 127;  // velocity high
+    elem[10] = vibrato_depth;
     elem[66] = static_cast<uint8_t>(pitch_center);
     elem[72] = release_byte;
     // Section 15 selector 0 -> record 0.
@@ -484,6 +486,112 @@ TEST_CASE("NativeEngine pitch-bend keeps raw LFO depth and live vibrato offset")
     CHECK(delta != static_cast<int32_t>(stale_delta));
     CHECK(depth > 0);
     CHECK(delta > 0);
+}
+
+TEST_CASE("NativeEngine NRPN 01 0A vibrato delay gates base pitch LFO") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto meta = sxg::Metadata::parse(make_native_melodic_metadata(0, 0, 64));
+    std::vector<uint8_t> wave(64, 0);
+    auto render_depth = [&](int delay) {
+        sxg::NativeEngine engine;
+        engine.configure(params, render, wave, &meta);
+        engine.set_sample_rate(44100);
+        engine.set_lag_free_controllers(true);
+        engine.control_change(0, 77, 127);  // vibrato depth
+        engine.control_change(0, 99, 1);    // NRPN MSB 01
+        engine.control_change(0, 98, 0x0A); // Vibrato Delay
+        engine.control_change(0, 6, delay);
+        REQUIRE(engine.note_on(0, 60, 100, 0, 0, 0));
+        int voice_index = -1;
+        for (int i = 0; i < 512; ++i) {
+            if ((engine.params().active_mask[static_cast<size_t>(i >> 5)] &
+                 (1u << (i & 31))) != 0 &&
+                engine.params().voices[static_cast<size_t>(i)] != nullptr) {
+                voice_index = i;
+                break;
+            }
+        }
+        REQUIRE(voice_index >= 0);
+        sxg::VoiceParamState* voice =
+            engine.params().voices[static_cast<size_t>(voice_index)];
+        uint32_t depth = 0;
+        std::memcpy(&depth, voice->bytes.data() + 344, sizeof(depth));
+        return depth;
+    };
+    const uint32_t immediate = render_depth(64);
+    const uint32_t delayed = render_depth(127);
+    CHECK(immediate > 0);
+    CHECK(delayed < immediate);
+}
+
+TEST_CASE("NativeEngine XG RPN/NRPN missing handlers") {
+    ConfiguredEngine fixture;
+    auto& engine = fixture.engine;
+    CHECK(engine.part(0).xg_raw[0x20] == 10);
+
+    auto select_rpn = [&](int msb, int lsb) {
+        engine.control_change(0, 101, msb);
+        engine.control_change(0, 100, lsb);
+    };
+    auto write_rpn = [&](int msb, int lsb, int value) {
+        select_rpn(msb, lsb);
+        engine.control_change(0, 6, value);
+        engine.control_change(0, 38, 0);
+    };
+
+    // RPN 00 05 follows the driver's 14-bit scaling into the part's
+    // MW LFO pitch modulation depth (XG Multi Part 0x20).
+    select_rpn(0, 5);
+    engine.control_change(0, 6, 0);
+    CHECK(engine.part(0).xg_raw[0x20] == 0);
+    engine.control_change(0, 6, 1);
+    CHECK(engine.part(0).xg_raw[0x20] == 20);
+    engine.control_change(0, 6, 64);
+    CHECK(engine.part(0).xg_raw[0x20] == 127);
+    engine.control_change(0, 6, 0);
+    engine.control_change(0, 38, 64);
+    CHECK(engine.part(0).xg_raw[0x20] == 10);
+
+    // RPN 00 03/04 have no tuning-program/bank implementation here: the
+    // explicit handlers must leave all pitch/tuning state untouched.
+    const auto before_rpn = engine.part(0);
+    write_rpn(0, 3, 127);
+    write_rpn(0, 4, 127);
+    CHECK(engine.part(0).pitch_bend_range == before_rpn.pitch_bend_range);
+    CHECK(engine.part(0).fine_tune_cents == before_rpn.fine_tune_cents);
+    CHECK(engine.part(0).coarse_tune_semitones == before_rpn.coarse_tune_semitones);
+    CHECK(engine.part(0).brightness == before_rpn.brightness);
+    CHECK(engine.part(0).resonance == before_rpn.resonance);
+    CHECK(engine.part(0).xg_raw[0x20] == before_rpn.xg_raw[0x20]);
+
+    // Optional XG part NRPN effect blocks are explicit no-ops too.
+    auto select_nrpn = [&](int channel, int msb, int lsb, int value) {
+        engine.control_change(channel, 99, msb);
+        engine.control_change(channel, 98, lsb);
+        engine.control_change(channel, 6, value);
+    };
+    for (int lsb : {0x24, 0x25, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35,
+                    0x36, 0x37, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F}) {
+        select_nrpn(0, 1, lsb, 127);
+    }
+    CHECK(engine.part(0).brightness == before_rpn.brightness);
+    CHECK(engine.part(0).resonance == before_rpn.resonance);
+    CHECK(engine.part(0).xg_raw[0x20] == before_rpn.xg_raw[0x20]);
+
+    const auto before_drum = engine.drum_setup(36);
+    for (int msb : {0x24, 0x25, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35,
+                    0x36, 0x37, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F,
+                    0x40, 0x41}) {
+        select_nrpn(9, msb, 36, 127);
+    }
+    CHECK(engine.drum_setup(36).mask == before_drum.mask);
+    CHECK(engine.drum_setup(36).cutoff == before_drum.cutoff);
+    CHECK(engine.drum_setup(36).resonance == before_drum.resonance);
+    CHECK(engine.drum_setup(36).pitch_coarse == before_drum.pitch_coarse);
+    CHECK(engine.drum_setup(36).level == before_drum.level);
 }
 
 TEST_CASE("NativeEngine XG SysEx program selection is authoritative") {

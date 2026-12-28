@@ -12,6 +12,138 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-29 SGP2 pedals, Partial Reserve, Active Sensing, and Native vibrato delay
+
+- **SGP2 CC66 Sostenuto (DONE):** captures sounding voices on pedal-down,
+  defers their Note Offs until pedal-up, keeps captured holds independent of
+  CC64 Hold 1, and clears captured state on CC121.
+- **SGP2 CC67 Soft pedal (DONE):** stored per part and applied at note-on by
+  shifting the preset filter-velocity curve index down by 32 (minimum 1),
+  mirroring the original driver `sub_35F74` behavior. Mid-note pedal changes
+  do not retimbre held voices (probe-verified original/VST).
+- **SGP2 CC121/CC123 (DONE):** Reset All Controllers clears sostenuto/soft
+  pedal state and releases voices held only by pedals; All Notes Off now
+  defers release under Hold 1/Sostenuto and marks one-shot drums low-priority.
+- **SGP2 GS Partial Reserve / XG element reserve (DONE):** the voice
+  allocator is now reserve-aware: low-priority voices are consumed first,
+  over-reserve active voices are preferred for stealing, each part keeps the
+  XG-style minimum reserve of 2, and the oldest voice is the fallback.
+  Covered by `SGP2 partial reserve protects per-part voice floors`.
+- **SGP2 Active Sensing (DONE):** `active_sensing()` now records render time
+  and a 300 ms no-data timeout runs All Notes Off, matching NativeEngine.
+- **NativeEngine NRPN 01 0A vibrato delay (verified):** existing
+  `lfo_base_depth_enabled` (`byte_4DF90`) gating applies; added regression
+  test `NativeEngine NRPN 01 0A vibrato delay gates base pitch LFO`.
+  Original/VST probe with CC77=127 also matched the Native delay onset for
+  values 64/70/80/100/127.
+- **GM2 Scale/Octave Tuning Adjust confirmation:** original WDM and VST
+  probes for `F0 7F 7F 08 08 ... F7` (offsets 64/100) were bit-identical to
+  baseline, while non-real-time `F0 7E 7F 08 08 ... F7` shifted pitch from
+  261.7 to 266.7 Hz in both. Real-time `7F ... 08 08` therefore remains an
+  intentional no-op with a comment in `native/sxg_sysex.cpp`.
+- **RPN 00 05 confirmation:** original WDM (`sub_33964` case 5 ->
+  `sub_39D8F`/`sub_39DDD`) and VST/original CC1 probes both respond to RPN
+  00 05 (value 0 vs >=32), so this is original-engine behavior, not an
+  extension. NativeEngine implements it; SGP2 keeps an explicit no-op handler
+  and comment.
+- Added SGP2 tests: `SGP2 sostenuto captures held notes and releases on
+  pedal-up`, `SGP2 soft pedal shifts the filter velocity curve at note-on`,
+  `SGP2 partial reserve protects per-part voice floors`, and `SGP2 Active
+  Sensing timeout sends All Notes Off`.
+
+## 2026-12-29 XG RPN/NRPN missing-handler implementation
+
+- Added explicit XG RPN/NRPN handlers in `native/sxg_midi_state.cpp`,
+  `native/sxg_engine.cpp`, and `native/sxg_sgp2_engine.cpp`:
+  - **RPN 00 05 (Modulation Sensitivity, NativeEngine DONE):** implemented
+    driver `sub_39D8F`/`sub_39DDD` scaling
+    `clamp((5 * data_entry) >> 5, 0, 127)` into the part's MW LFO pitch
+    modulation depth (`xg_raw[0x20]`, default 10). CC6 clears the LSB for
+    this RPN as in the driver. Native/VST/original probes with CC1=127 matched
+    the value-0 vs value->=32 modulation response.
+  - **RPN 00 03/04 (Tuning Program/Bank Select):** explicit no-op handlers
+    with comments in NativeEngine and Sgp2Engine; neither has a tuning
+    program/bank table implementation.
+  - **NRPN 01 0A (Vibrato Delay):** NativeEngine already gates the base
+    pitch-LFO delay (`lfo_base_depth_enabled`, `byte_4DF90`) and Sgp2Engine
+    applies it at voice start; corrected the NativeEngine ledger status from
+    PARTIAL to DONE.
+  - **Optional XG NRPN 01 24/25/30..3F (part HPF/EQ):** explicit no-op
+    handlers with comments in `PartState::apply_registered_parameter` and
+    `Sgp2Engine::apply_nrpn_parameter`; no part HPF/EQ DSP exists in either
+    engine, matching the original/SGP2.OLD behavior.
+  - **Optional drum NRPN 24/25/30..3F/40/41 (drum HPF/EQ and velocity
+    pitch/LPF sensitivity):** explicit no-op handlers with comments in
+    `NativeEngine::apply_rpn_nrpn` and `Sgp2Engine::apply_nrpn_parameter`.
+- Added regression tests:
+  - `tests/engine_alloc_test.cpp` — `NativeEngine XG RPN/NRPN missing
+    handlers` (RPN 00 05 scaling, RPN 00 03/04 no-op, optional part/drum
+    NRPN no-op state checks).
+  - `tests/sgp2_test.cpp` — `SGP2 missing XG RPN and optional NRPN handlers
+    are no-ops` (bit-identical rendered output with/without all new handlers).
+- Updated `docs/13-gm-gs-xg-sysex-ledger.md` N/S statuses and gap summary;
+  the 2026-12-28 audit entries above are superseded for these RPN/NRPN rows.
+
+## 2026-12-29 XG/GS effect documentation audit
+
+- Documented XG/GS effect coverage and NativeEngine audio residuals in
+  [`12-xg-sysex-ledger.md`](12-xg-sysex-ledger.md) §5.1/§7 and
+  [`13-gm-gs-xg-sysex-ledger.md`](13-gm-gs-xg-sysex-ledger.md) §5.8/§6:
+  - NativeEngine implements all page-39 XG Effect1 reverb/chorus/variation
+    types, parameters, routing, and control depths (`DONE`); Sgp2Engine
+    implements reverb/chorus and accepts/stores Effect3 variation data without
+    a variation audio chain.
+  - XG Multi EQ `02 40 00..14` is intentionally ignored by NativeEngine (and
+    not applied by Sgp2Engine) to match the original WDM driver.
+  - NativeEngine audio residuals remain: startup coefficient-smoothing ramp,
+    secondary `sub_28320`/`sub_211F9` bookkeeping, fallback variation families
+    `23F90`/`24416`/`2442C`/`250B5`, Amp Simulator/Flanger approximation,
+    family-3 PVL variation-chain residual (`Tableaux`/`Wiene`), `527.mid`
+    dry-level offset, MIRROR/GS character approximation, and Phaser1 mode-2
+    CLI timing caveat.
+  - GS reverb/chorus macros are `DONE`/`DONE`; the extended GS Effect1 block
+    `40 01 30..3F` is `DONE` for NativeEngine and mapped in current Sgp2Engine
+    source, with no dedicated Sgp2Engine regression test (test-coverage gap).
+- The older 2026-12-26 SGP2 GS-effect residual/TODO below is superseded by
+  the later SGP2 Effect1 mapping entry.
+
+## 2026-12-28 GM2 / GM-GS-XG controller, NRPN, RPN and GS SysEx audit
+
+- Added [`13-gm-gs-xg-sysex-ledger.md`](13-gm-gs-xg-sysex-ledger.md) as the
+  single-page ledger for the five odasan DTM pages (General MIDI Level 2,
+  GM/GS/XG Controller Table, GS/XG NRPN Table, GS/XG RPN Table, GS System
+  Exclusive excerpt). Every GM/GS/XG-marked row records the source marks,
+  NativeEngine and Sgp2Engine status, and GS rows share the TG300B mode path
+  (`F0 43 71 7E 09 01 F7` dispatches the GS reset/mode path in both engines).
+- Audit findings (no engine code changed):
+  - **NativeEngine gaps:** GM2 channel-10 melodic bank select `79H/xxH` is
+    blocked by default unless `channel10_melodic_bank_select=true` or XG
+    SysEx bank selection; RPN `00 05` (GM2 modulation sensitivity) and
+    `00 03/04` are missing; optional NRPN HPF/EQ blocks (`01 24/25/30–3F`)
+    and drum HPF/EQ/velocity-sensitivity blocks (`24/25/30–3F/40/41`) are
+    ignored; GS Exit GS Mode and 88 Double Module Mode are missing (88 Single
+    Module Mode acts as legacy GS Reset); CC94 maps to XG Variation Send
+    rather than GS celeste/detune depth; NRPN `01 0A` vibrato delay is stored
+    only; GM2 Controller Destination Setting/Control Change/Key-Based
+    Instrument Controllers are partial (first destination pair/limited
+    selectors).
+  - **Sgp2Engine gaps:** CC66 Sostenuto and CC67 Soft Pedal are missing; CC94
+    is ignored (no variation effect); Active Sensing is a no-op with no
+    timeout; GM2 On sets bank 121/120 but leaves `gm_mode_` false (no
+    persistent GM2 mode flag) and the channel-10 melodic rule remains blocked
+    unless the config opt-in is enabled; RPN `00 05/03/04` are missing;
+    GS `40 2n 04/05/06` modulation depths are stored only (not consumed by
+    the LFO path); GS Partial Reserve is stored only (not used by voice
+    allocation); NRPN `01 0A` delay applies only at voice start; optional
+    NRPN HPF/EQ blocks are ignored; CC84 only resets the portamento source;
+    GM2 Controller Destination Setting/Control Change/Key-Based Instrument
+    Controllers are partial (pitch/filter paths only, limited selectors);
+    GS Exit GS Mode and 88 Double Module Mode are missing (88 Single Module
+    Mode acts as legacy GS Reset).
+- Per-row status tables, message templates, and the full gap summary are in
+  docs/13. Existing regression coverage for these paths lives in
+  `tests/engine_alloc_test.cpp` and `tests/sgp2_test.cpp`.
+
 ## 2026-12-28 follow-up: F-Zero drum Note Off, cached pitch bend, and 32-bit CI
 
 - **Drum receive-Note-Off descriptor byte 9 (fixed):** Driver `sub_3A883`
@@ -1192,7 +1324,9 @@ engine feature. The portable native engine and CLAP/VST plugins are unchanged.
 - **Residual/TODO (2026-12-26):** GS effect parameter blocks `40 01 30..3F`
   are now treated as non-reset but are not yet mapped into SGP2 Effect1
   macro/character parameters; other GS part/modulation blocks remain
-  ignored.
+  ignored. (Superseded: the later "SysEx compatibility expansion for
+  NativeEngine and Sgp2Engine" entry records SGP2 mapping of `40 01 30..3F`
+  into Effect1.)
 
 ### SGP2 portamento and GS Bend Pitch Control (DONE)
 

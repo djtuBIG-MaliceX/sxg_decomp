@@ -113,6 +113,69 @@ std::vector<uint8_t> make_metadata(bool with_drum_voice = false) {
     return data;
 }
 
+std::vector<uint8_t> make_looping_metadata() {
+    auto bytes = make_metadata();
+    auto le32_at = [&](size_t off) {
+        return static_cast<uint32_t>(bytes[off]) |
+               (static_cast<uint32_t>(bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(bytes[off + 2]) << 16) |
+               (static_cast<uint32_t>(bytes[off + 3]) << 24);
+    };
+    const size_t sample_off = le32_at(0x18 + 6 * 4);
+    bytes[sample_off + 6] = 0x00;  // stored loop
+    put_le32(bytes, sample_off + 16, 32);
+    // The synthetic metadata's zeroed sub block enables the amplitude EG;
+    // select a fast release rate index so release/pedal tests can observe
+    // voice retirement quickly (matching other SGP2 release probes).
+    const size_t param_off = le32_at(le32_at(0x18 + 3 * 4));
+    const size_t sub_off = param_off + 56;
+    if (sub_off + 6 <= bytes.size()) {
+        bytes[sub_off + 5] = 120;
+    }
+    return bytes;
+}
+
+std::vector<uint8_t> make_filter_metadata() {
+    auto bytes = make_looping_metadata();
+    auto le32_at = [&](size_t off) {
+        return static_cast<uint32_t>(bytes[off]) |
+               (static_cast<uint32_t>(bytes[off + 1]) << 8) |
+               (static_cast<uint32_t>(bytes[off + 2]) << 16) |
+               (static_cast<uint32_t>(bytes[off + 3]) << 24);
+    };
+    const size_t param_off = le32_at(le32_at(0x18 + 3 * 4));
+    // With zero base/sub block flags, param_deep_block resolves to
+    // param_off + 92 inside the existing section-4 slack.
+    const size_t deep = param_off + 92;
+    const size_t fd = deep + 44;
+    bytes[fd + 0] = 0xC0;       // active low-pass filter stage
+    bytes[fd + 1] = 64;         // base resonance
+    bytes[fd + 2] = 0x00;       // base cutoff = 0x4000
+    bytes[fd + 3] = 0x40;
+    bytes[fd + 10] = 0xFF;      // no key curve
+    bytes[fd + 11] = 0xFF;
+    bytes[fd + 12] = 0x00;      // velocity curve 0
+    bytes[fd + 13] = 0x00;
+    bytes[fd + 16] = 0xFF;      // no resonance velocity curve
+    bytes[fd + 17] = 0xFF;
+    bytes[fd + 18] = 0x0F;      // nonzero velocity curve multiplier
+    const size_t sec5 = le32_at(0x18 + 5 * 4);
+    for (size_t i = 0; i < 128; ++i) {
+        bytes[sec5 + i] = static_cast<uint8_t>(i * 2);
+    }
+    return bytes;
+}
+
+std::vector<uint8_t> make_loop_wave() {
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 36; ++f) {
+        const int16_t value = static_cast<int16_t>(12000);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    return wave;
+}
+
 // Metadata with several program rows and one note-only voice per row so a
 // note_on probe identifies exactly which resolved voice is active.
 std::vector<uint8_t> make_fallback_metadata() {
@@ -396,6 +459,113 @@ TEST_CASE("SGP2 native engine handles sustain pedal and pitch bend") {
     engine.render_block(64, pcm.data());
     REQUIRE(std::all_of(pcm.begin(), pcm.end(),
                         [](int16_t v) { return v == 0; }));
+}
+
+TEST_CASE("SGP2 sostenuto captures held notes and releases on pedal-up") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_looping_metadata());
+    const auto wave = make_loop_wave();
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 32);
+    std::vector<int16_t> pcm(4096 * 2, 0);
+
+    REQUIRE(engine.note_on(0, 60, 100));
+    engine.control_change(0, 66, 127);
+    engine.note_off(0, 60);
+    CHECK(engine.active_voice_count(0, 60) == 1);
+    // A note started after sostenuto is down is not captured and releases
+    // normally while the pedal remains held.
+    REQUIRE(engine.note_on(0, 62, 100));
+    engine.note_off(0, 62);
+    engine.render_block(4096, pcm.data());
+    CHECK(engine.active_voice_count(0, 62) == 0);
+    CHECK(engine.active_voice_count(0, 60) == 1);
+    // Pedal-up releases the captured voice.
+    engine.control_change(0, 66, 0);
+    engine.render_block(4096, pcm.data());
+    CHECK(engine.active_voice_count(0, 60) == 0);
+
+    // CC64 and CC66 are independent holds: releasing CC64 while a captured
+    // note is still held by sostenuto must not release it.
+    sxg::Sgp2Engine both;
+    both.configure(meta, wave, 44100, 32);
+    REQUIRE(both.note_on(0, 64, 100));
+    both.control_change(0, 64, 127);
+    both.control_change(0, 66, 127);
+    both.note_off(0, 64);
+    both.control_change(0, 64, 0);
+    both.render_block(4096, pcm.data());
+    CHECK(both.active_voice_count(0, 64) == 1);
+    both.control_change(0, 66, 0);
+    both.render_block(4096, pcm.data());
+    CHECK(both.active_voice_count(0, 64) == 0);
+}
+
+TEST_CASE("SGP2 soft pedal shifts the filter velocity curve at note-on") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_filter_metadata());
+    const auto wave = make_loop_wave();
+    auto render = [&](bool soft) {
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave, 44100, 32);
+        if (soft) engine.control_change(0, 67, 127);
+        REQUIRE(engine.note_on(0, 60, 100));
+        std::vector<int16_t> pcm(512 * 2, 0);
+        engine.render_block(512, pcm.data());
+        return pcm;
+    };
+    const auto normal = render(false);
+    const auto soft = render(true);
+    REQUIRE(normal != soft);
+}
+
+TEST_CASE("SGP2 partial reserve protects per-part voice floors") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_looping_metadata());
+    const auto wave = make_loop_wave();
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 5);
+
+    // GS Partial Reserve 40 01 10..1F: data order is part10, part1..part16.
+    // Give part 1 (index 1 -> MIDI channel 0) a reserve of 3 and part 2
+    // (index 2 -> MIDI channel 1) the default floor of 2.
+    std::vector<uint8_t> gs{0xF0, 0x41, 0x10, 0x42, 0x12,
+                            0x40, 0x01, 0x10};
+    for (int i = 0; i < 16; ++i) gs.push_back(i == 1 ? 3 : 2);
+    gs.push_back(0x17);  // checksum value is ignored by the parser
+    gs.push_back(0xF7);
+    engine.sysex(gs);
+
+    // Fill all five slots: channel 1 has 1 voice, channel 0 has 4 voices
+    // (one above its reserve of 3). The oldest voice is on channel 1, but
+    // it is within its reserve; the new channel-1 note must steal channel
+    // 0's oldest over-reserve voice instead.
+    REQUIRE(engine.note_on(1, 60, 100));
+    REQUIRE(engine.note_on(0, 60, 100));
+    REQUIRE(engine.note_on(0, 62, 100));
+    REQUIRE(engine.note_on(0, 64, 100));
+    REQUIRE(engine.note_on(0, 65, 100));
+    REQUIRE(engine.note_on(1, 67, 100));
+    CHECK(engine.active_voice_count(0, 60) == 0);
+    CHECK(engine.active_voice_count(0, 62) == 1);
+    CHECK(engine.active_voice_count(0, 64) == 1);
+    CHECK(engine.active_voice_count(0, 65) == 1);
+    CHECK(engine.active_voice_count(1, 60) == 1);
+    CHECK(engine.active_voice_count(1, 67) == 1);
+}
+
+TEST_CASE("SGP2 Active Sensing timeout sends All Notes Off") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_looping_metadata());
+    const auto wave = make_loop_wave();
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 32);
+    REQUIRE(engine.note_on(0, 60, 100));
+    engine.active_sensing();
+    std::vector<int16_t> pcm(13231 * 2, 0);
+    engine.render_block(13230, pcm.data());
+    CHECK(engine.active_voice_count(0, 60) == 1);
+    engine.render_block(1, pcm.data());
+    std::vector<int16_t> release_pcm(4096 * 2, 0);
+    engine.render_block(1, release_pcm.data());
+    engine.render_block(4096, release_pcm.data());
+    CHECK(engine.active_voice_count(0, 60) == 0);
 }
 
 TEST_CASE("SGP2 GS bend pitch control sets part bend range") {
@@ -722,6 +892,55 @@ TEST_CASE("SGP2 RPN and NRPN selectors mutually cancel arming") {
         write_rpn_range(engine, 12);
     });
     REQUIRE(rearmed_rpn == baseline);
+}
+
+TEST_CASE("SGP2 missing XG RPN and optional NRPN handlers are no-ops") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_metadata());
+    std::vector<uint8_t> wave(64, 0);
+    for (size_t f = 2; f < 8; ++f) {
+        const int16_t value = static_cast<int16_t>(4000 + 600 * f);
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    auto render = [&](bool send_handlers) {
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave, 44100, 32);
+        if (send_handlers) {
+            auto arm_rpn = [&](int msb, int lsb) {
+                engine.control_change(0, 101, msb);
+                engine.control_change(0, 100, lsb);
+            };
+            for (int lsb : {3, 4, 5}) {
+                arm_rpn(0, lsb);
+                engine.control_change(0, 6, 127);
+                engine.control_change(0, 38, 0);
+            }
+            auto send_nrpn = [&](int channel, int msb, int lsb, int value) {
+                engine.control_change(channel, 99, msb);
+                engine.control_change(channel, 98, lsb);
+                engine.control_change(channel, 6, value);
+            };
+            for (int lsb : {0x24, 0x25, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35,
+                            0x36, 0x37, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D,
+                            0x3E, 0x3F}) {
+                send_nrpn(0, 1, lsb, 127);
+            }
+            for (int msb : {0x24, 0x25, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35,
+                            0x36, 0x37, 0x38, 0x39, 0x3A, 0x3B, 0x3C, 0x3D,
+                            0x3E, 0x3F, 0x40, 0x41}) {
+                send_nrpn(0, msb, 60, 127);
+            }
+        }
+        engine.control_change(0, 91, 0);
+        engine.control_change(0, 93, 0);
+        REQUIRE(engine.note_on(0, 60, 100));
+        std::vector<int16_t> pcm(128 * 2, 0);
+        REQUIRE(engine.render_block(128, pcm.data()));
+        return pcm;
+    };
+    const auto baseline = render(false);
+    const auto with_handlers = render(true);
+    REQUIRE(with_handlers == baseline);
 }
 
 TEST_CASE("SGP2 channel 10 keeps its drum bank by default") {

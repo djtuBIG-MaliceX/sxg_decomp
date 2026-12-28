@@ -36,6 +36,10 @@ SysExInfo classify_sysex(const std::vector<uint8_t>& bytes) {
                             ? SysExKind::UniversalRealtime09
                             : SysExKind::UniversalRealtime0A;
         } else {
+            // Universal Real-Time 08 08 Scale/Octave Tuning Adjust is
+            // intentionally ignored: original S-YXG50 WDM and VST probes
+            // (F0 7F 7F 08 08 ... F7) are bit-identical to no message.
+            // Only the Universal Non-Real-Time 7E 08 08 form is applied.
             info.kind = SysExKind::Other;
         }
         return info;
