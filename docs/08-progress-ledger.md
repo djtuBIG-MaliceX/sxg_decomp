@@ -3547,3 +3547,27 @@ Stages 2-6 of the plan are implemented for `S-YXG2018RU`, `TyRUS`,
   reference; SGP2.OLD CC72/73 long-note probes (PC0/PC23) stay at corr
   0.998-1.000 across values 0/32/64/96/127.
 - Added regression `NativeEngine CC72=0 keeps a finite release envelope`.
+
+## 2026-12-29 issue #3 review: preset accuracy comments
+
+- C5 wind-chime drum release was already fixed in `c63c638b44`; no regression
+  found in the current engine.
+- `NativeEngine` Bank 101/0 PC 113 AsianBel now matches both references:
+  probe note 60 against S-YXG50 VST at latency 171 gives corr 0.9986 and
+  against original WDM driver at lag 1 gives corr 0.9963 (RMS 414 vs 437 vs
+  422). No pitch-layer defect reproduced after the current prevoice/lookup
+  work.
+- SGP2 GS Bank 69/0 PC 99 DigiBell (GS variation 69 falls back to bank 119/0
+  PC 99 voice 509): dry onset corr 0.995, RMS 225 vs 221 against SGP2.OLD;
+  normal Note Off, CC123 All Notes Off, and CC120 All Sound Off all follow
+  the SGP2.OLD release/hard-stop split. The earlier high-release reverse-ramp
+  symptom is not reproducible after the amplitude-EG slope/LFO fixes.
+- Analog Kit cymbals/hi-hats: `NativeEngine` matches original WDM tails within
+  the normal 0.87-1.06 RMS ratio over 0.2-1.0 s (e.g. splash note 55 native
+  52.2 vs WDM 54.2 with effects, 22.3 WDM no-effect vs VST 29.2), so the
+  extra tails are the known VST-vs-WDM effect/cadence residual rather than a
+  sample-decode or one-shot release bug. SGP2 Analog Kit drum probes likewise
+  stay within ~5-15% of SGP2.OLD early level and decay shape.
+- Remaining issue #3 items are perceptual/preset-specific (filter-baked
+  transient and VST-effect-tail calibration), not deterministic state bugs;
+  leave the GitHub issue open for the next audio sweep.
