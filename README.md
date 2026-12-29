@@ -59,9 +59,11 @@ cp build-emscripten/native/sxg_native_wasm.js build-emscripten/native/sxg_native
 node web/smoke_test.js build-emscripten/native/sxg_native_wasm.js
 ```
 
-Open the page over HTTP(S) (for example `python -m http.server` in that
-directory), select your local metadata/wave-bank `.tbl` files and a MIDI file,
-then render and audition or download the WAV.
+ Open the page over HTTP(S) (for example `python -m http.server` in that
+ directory), select your local metadata/wave-bank `.tbl` files and a MIDI file,
+ then render and audition or download the WAV. For SXG-Create-NF big WaveROMs,
+ the configuration pane also selects the MU Basic or MU100 Native voice map
+ (or keeps the MAP2 appendix default).
 
 Web MIDI real-time playback is also supported: enable Web MIDI,
 select an input port, and start live playback; 512-frame blocks are rendered by

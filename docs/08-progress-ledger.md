@@ -50,7 +50,15 @@ parity.
   checkboxes. Offline/live calls use `sxg_wasm_create_with_config`; live
   details show the configured polyphony. `web/smoke_test.js` now checks 13
   exports including `sxg_wasm_create_with_config`.
-- **CLI overrides (DONE):** `sxg_native_play` now accepts
+ - **WASM MU voice-map selection (DONE):** added `sxg_wasm_create_with_config`
+  bits 512 (`MU Basic`) and 1024 (`MU100 Native`) for SXG-Create-NF big
+  WaveROMs; neither keeps the MAP2 appendix default, and conflicting bits are
+  rejected. `web/index.html` exposes an "MU voice map" selector (Auto appendix
+  default / MU100 Native / MU Basic) with the subscript "(for SXG-Create-NF
+  'big' WaveROMs)" for offline and live playback. Verified against
+  `SXGMU1KX.TBL`/`.UPCM`: Auto and MU100 Native produce the same render,
+  MU Basic differs, and setting both bits returns no handle.
+ - **CLI overrides (DONE):** `sxg_native_play` now accepts
   `--allow-extended-pitch-bend` / `--no-allow-extended-pitch-bend`,
   `--lag-free-controllers` / `--no-lag-free-controllers`, and
   `--channel10-melodic-bank-select` / `--no-channel10-melodic-bank-select`,

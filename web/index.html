@@ -36,6 +36,16 @@
   <legend>Configuration</legend>
   <p><label for="poly">Polyphony <input id="poly" type="number" min="32" max="512" step="1" value="128" inputmode="numeric" required> <sub>32–512</sub></label></p>
   <p>
+    <label for="mu-voice-map">MU voice map
+      <select id="mu-voice-map">
+        <option value="auto" selected>Auto (appendix default)</option>
+        <option value="native">MU100 Native</option>
+        <option value="basic">MU Basic</option>
+      </select>
+      <sub>(for SXG-Create-NF 'big' WaveROMs)</sub>
+    </label>
+  </p>
+  <p>
     <label class="inline"><input id="pvl" type="checkbox" checked> Enable PVL (PolyVL)</label>
     <label class="inline"><input id="sg" type="checkbox" checked> Enable SG (Speech Generation)</label>
   </p>
@@ -140,6 +150,8 @@
   const CONFIG_REVERB = 64;
   const CONFIG_CHORUS = 128;
   const CONFIG_VARIATION = 256;
+  const CONFIG_MU_BASIC = 512;
+  const CONFIG_MU100_NATIVE = 1024;
 
   const POLY_MIN = 32;
   const POLY_MAX = 512;
@@ -296,6 +308,9 @@
     if ($("reverb").checked) flags |= CONFIG_REVERB;
     if ($("chorus").checked) flags |= CONFIG_CHORUS;
     if ($("variation").checked) flags |= CONFIG_VARIATION;
+    const muVoiceMap = $("mu-voice-map").value;
+    if (muVoiceMap === "basic") flags |= CONFIG_MU_BASIC;
+    else if (muVoiceMap === "native") flags |= CONFIG_MU100_NATIVE;
     return flags;
   }
 

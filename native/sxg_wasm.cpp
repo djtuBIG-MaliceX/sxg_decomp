@@ -44,6 +44,8 @@ enum WasmConfigFlags : int {
     kWasmConfigReverb = 1 << 6,
     kWasmConfigChorus = 1 << 7,
     kWasmConfigVariation = 1 << 8,
+    kWasmConfigMuBasic = 1 << 9,
+    kWasmConfigMu100Native = 1 << 10,
 };
 
 constexpr int kWasmDefaultConfigFlags =
@@ -70,6 +72,9 @@ struct WasmHandle {
     bool reverb_enabled = true;
     bool chorus_enabled = true;
     bool variation_enabled = true;
+    // -1 keeps the MAP2 appendix default, 0 forces MU100 Native, 1 forces
+    // MU Basic for SXG-Create-NF big-layout ROMs.
+    int mu_basic_voice_map = -1;
     int plugin_status = 0;
     std::unique_ptr<sxg::Metadata> native_meta;
     std::unique_ptr<sxg::bank::WaveBank> native_bank;
@@ -264,6 +269,9 @@ struct Session {
             native->set_reverb_enabled(h.reverb_enabled);
             native->set_chorus_enabled(h.chorus_enabled);
             native->set_variation_enabled(h.variation_enabled);
+            if (h.mu_basic_voice_map >= 0) {
+                native->set_mu_basic_voice_map(h.mu_basic_voice_map != 0);
+            }
             router.native = native.get();
         }
         if (h.pvl_enabled || h.sg_enabled) {
@@ -325,6 +333,14 @@ void* wasm_create_impl(const uint8_t* meta, int meta_len,
         h->reverb_enabled = (config_flags & kWasmConfigReverb) != 0;
         h->chorus_enabled = (config_flags & kWasmConfigChorus) != 0;
         h->variation_enabled = (config_flags & kWasmConfigVariation) != 0;
+        const bool mu_basic = (config_flags & kWasmConfigMuBasic) != 0;
+        const bool mu_native = (config_flags & kWasmConfigMu100Native) != 0;
+        if (mu_basic && mu_native) {
+            g_last_error = "conflicting MU voice-map flags";
+            return nullptr;
+        }
+        h->mu_basic_voice_map =
+            mu_basic ? 1 : (mu_native ? 0 : -1);
         std::vector<uint8_t> meta_bytes(meta, meta + meta_len);
         std::vector<uint8_t> wave_bytes(wave, wave + wave_len);
         if (sxg::sgp2::is_metadata(meta_bytes)) {
@@ -382,7 +398,9 @@ int sxg_wasm_plugin_status(void* handle) {
 // config_flags bits: 1 = PVL, 2 = SG, 4 = extended pitch bend,
 // 8 = lag-free controllers, 16 = channel-10 melodic bank select,
 // 32 = fix broken legato/porta, 64 = reverb, 128 = chorus,
-// 256 = variation (all effect enables default on).
+// 256 = variation (all effect enables default on), 512 = MU Basic
+// voice map, 1024 = MU100 Native voice map (neither keeps the MAP2
+// appendix default; the MU flags apply to SXG-Create-NF big WaveROMs).
 void* sxg_wasm_create_with_config(const uint8_t* meta, int meta_len,
                                   const uint8_t* wave, int wave_len,
                                   int rate, int polyphony, int config_flags) {
