@@ -4565,10 +4565,11 @@ void NativeEngine::release_voice(int index, int channel) {
         return;
     }
     const uint8_t release = parts_[static_cast<size_t>(channel)].release_time;
-    if (release == 0) {
-        deactivate_index(index);
-        return;
-    }
+    // CC72=0 is the fastest release setting, not an immediate voice kill:
+    // driver sub_3C2CC still maps it through the release curve/parameter
+    // (element72 + 32, clamped to 55) before the envelope runs. Hard
+    // deactivating here silently dropped short notes whose Note Off fell
+    // before the first render block.
     const uint32_t scale = envelope_rate_scale(params_.rate_hz);
     const int base = voice_release_base_[static_cast<size_t>(index)];
     const int release_index = voice_drum_[static_cast<size_t>(index)] != 0

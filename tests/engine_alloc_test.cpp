@@ -800,6 +800,39 @@ TEST_CASE("NativeEngine XG RPN/NRPN missing handlers") {
     CHECK(engine.drum_setup(36).level == before_drum.level);
 }
 
+TEST_CASE("NativeEngine CC72=0 keeps a finite release envelope") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto meta = sxg::Metadata::parse(make_native_melodic_metadata(40));
+    std::vector<uint8_t> wave(64, 0);
+    sxg::NativeEngine engine;
+    engine.configure(params, render, wave, &meta);
+    engine.set_sample_rate(44100);
+    auto active_voice_count = [&]() {
+        int count = 0;
+        for (size_t word = 0; word < engine.params().active_mask.size();
+             ++word) {
+            uint32_t bits =
+                engine.params().active_mask[word];
+            while (bits != 0) {
+                count += static_cast<int>(bits & 1u);
+                bits >>= 1;
+            }
+        }
+        return count;
+    };
+    engine.control_change(0, 72, 0);
+    REQUIRE(engine.note_on(0, 60, 100, 0, 0, 0));
+    const int before_release = active_voice_count();
+    REQUIRE(before_release > 0);
+    engine.note_off(0, 60);
+    // CC72=0 is the shortest release setting, not a hard voice kill: the
+    // release envelope runs before the voice retires.
+    CHECK(active_voice_count() == before_release);
+}
+
 TEST_CASE("NativeEngine XG SysEx program selection is authoritative") {
     sxg::ParamTables params = sxg::parse_param_tables(
         sxg::embedded::param_tables, sxg::embedded::param_tables_size);

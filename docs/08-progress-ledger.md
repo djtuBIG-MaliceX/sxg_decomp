@@ -3528,3 +3528,22 @@ Stages 2-6 of the plan are implemented for `S-YXG2018RU`, `TyRUS`,
   `vl_sysex`: max sample difference 0).
 - Added regression `PluginRouter selects a part-0 VL program from init via XG
   SysEx`; verified Release `sxg_plugin_tests` and the full local ctest suite.
+
+## 2026-12-29 issue #19: NativeEngine CC72=0 is a finite release, not a voice kill
+
+- Root cause of the distorted/silent tiny-note repetitions with CC72=0:
+  `NativeEngine::release_voice()` treated `release_time == 0` as an immediate
+  `deactivate_index()`, discarding the voice before any release envelope ran.
+  Driver `sub_3C2CC` has no such bypass: CC72=0 takes the negative-delta branch
+  (`element72 + 32`, clamped to 55) and produces a finite release parameter.
+  Removed the special case; Note Off now always calls `apply_release()` with the
+  mapped rate.
+- Reference check: repeated-tick probe with CC72=0 (piano PC0, harmonica PC23)
+  went from native RMS 1.5/0.0 vs original 103.4/25.9 to 71.0/14.8 (remaining
+  gap is same-block note dispatch/attack edge, no longer hard silence); long
+  note and CC72=64/127 release shapes remain matched to original WDM/VST.
+- Verified CC73 extremes against `sub_3C1E1`: below-64 halving, above-64
+  `kAttackCurve` clamp, and `attack == 0 -> 4` already match the decompiled
+  reference; SGP2.OLD CC72/73 long-note probes (PC0/PC23) stay at corr
+  0.998-1.000 across values 0/32/64/96/127.
+- Added regression `NativeEngine CC72=0 keeps a finite release envelope`.
