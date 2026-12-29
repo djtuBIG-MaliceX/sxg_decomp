@@ -578,6 +578,12 @@ struct CompositeEngine::Impl {
     void configure(const std::string& metadata_path,
                    const std::string& wave_path, int rate_hz, int polyphony,
                    int cpu_limit, bool reverb, bool chorus, bool variation) {
+        // Start from the XG defaults (part receive channels map 0..15 and
+        // Receive Bank Select is on). Without this, the member initializers
+        // leave every part mapped to channel 0 and Bank Select disabled until
+        // a reset SysEx, so VL bank selection via CC0/32 does not work from
+        // init.
+        resetRouter();
         const bool plugins_requested =
             options.pvl_enabled || options.sg_enabled;
         if (plugins_requested && rate_hz != 44100) {

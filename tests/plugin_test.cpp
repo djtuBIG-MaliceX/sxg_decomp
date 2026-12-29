@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -287,6 +288,76 @@ TEST_CASE("PluginRouter routes VL bank selected via XG SysEx identically",
                          [static_cast<size_t>(i)] ==
                   sysex_bus.plane[static_cast<size_t>(plane)]
                                 [static_cast<size_t>(i)]);
+        }
+    }
+}
+
+TEST_CASE("PluginRouter selects a part-0 VL program from init via XG SysEx",
+          "[plugin_router]") {
+    auto render_via = [](bool sysex_program) {
+        sxg::PluginRouter::Options options;
+        options.pvl_enabled = true;
+        options.pvl_polyphony = 8;
+        options.rate_hz = 44100;
+        sxg::PluginRouter router(options);
+        router.initialize();
+        REQUIRE(router.pvl_active());
+        int base_vl_notes = 0;
+        auto base_short = [&](uint8_t status, uint8_t, uint8_t) {
+            if ((status & 0xF0u) == 0x90u) {
+                ++base_vl_notes;
+            }
+        };
+        auto base_long = [](const std::vector<uint8_t>&) {};
+        // A base-XG note on part 0 before the SysEx setup must not become a
+        // VL note; the later notes use the SysEx-selected VL program.
+        router.process_short(0x90, 61, 127, base_short);
+        router.process_short(0x80, 61, 0, base_short);
+        if (sysex_program) {
+            router.process_long(
+                {0xF0, 0x43, 0x10, 0x4C, 0x08, 0x00, 0x07, 0x00, 0xF7},
+                base_long);
+            router.process_long(
+                {0xF0, 0x43, 0x10, 0x4C, 0x08, 0x00, 0x01, 81, 0xF7},
+                base_long);
+            router.process_long(
+                {0xF0, 0x43, 0x10, 0x4C, 0x08, 0x00, 0x02, 112, 0xF7},
+                base_long);
+            router.process_long(
+                {0xF0, 0x43, 0x10, 0x4C, 0x08, 0x00, 0x03, 26, 0xF7},
+                base_long);
+        } else {
+            router.process_short(0xB0, 0, 81, base_short);
+            router.process_short(0xB0, 32, 112, base_short);
+            router.process_short(0xC0, 26, 0, base_short);
+        }
+        router.process_long(
+            {0xF0, 0x43, 0x10, 0x4C, 0x70, 0x00, 0x00, 0x00, 0xF7},
+            base_long);
+        router.process_short(0x90, 66, 127, base_short);
+        sxg::PluginBus bus;
+        router.render_bus(bus, 512);
+        return std::make_pair(bus, base_vl_notes);
+    };
+    const auto cc = render_via(false);
+    const auto sysex = render_via(true);
+    // Only the initial base note reaches the base engine; the note after the
+    // VL setup is suppressed from the base engine.
+    CHECK(cc.second == 1);
+    CHECK(sysex.second == 1);
+    REQUIRE(sysex.first.frames == cc.first.frames);
+    int64_t energy = 0;
+    for (int i = 0; i < sysex.first.frames * 2; ++i) {
+        energy += std::abs(
+            sysex.first.plane[0][static_cast<size_t>(i)]);
+    }
+    CHECK(energy != 0);
+    for (int plane = 0; plane < sxg::kPluginBusPlaneCount; ++plane) {
+        for (int i = 0; i < cc.first.frames * 2; ++i) {
+            CHECK(cc.first.plane[static_cast<size_t>(plane)]
+                          [static_cast<size_t>(i)] ==
+                  sysex.first.plane[static_cast<size_t>(plane)]
+                                 [static_cast<size_t>(i)]);
         }
     }
 }

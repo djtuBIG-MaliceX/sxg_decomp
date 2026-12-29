@@ -310,17 +310,27 @@ in `native/sxg_sysex_tables.hpp`, `native/sxg_engine.cpp`, and
     SysEx part selection: `08 09 01/02/03` with bank 0/LSB 1/program 0
     produces the same melodic output as channel 0 in VST/original/native,
     while CC bank select stays on drums.
-- PVL router probe: selecting VL bank 81/LSB 112/program 21 on part 2 via XG
+- PVL router probes: selecting VL bank 81/LSB 112/program 21 on part 2 via XG
   SysEx `08 02 01/02/03` plus voice assignment `70 00 00 02` produces audio
   bit-identical to CC0=81/CC32=112/PC 21 in both the native portable router
   and the original VxD composite (`vl_sysexbank` vs `vl_ccbank` SHA-256
-  identical per engine).
+  identical per engine). The `vlSysexProgramChange.mid` sequence (a base-XG
+  note on part 0, then `08 00 07 00` + `08 00 01/02/03` selecting bank
+  81/LSB 112/program 26, `70 00 00 00`, then part-0 notes) was rechecked from
+  a fresh router with no reset: native reproduces the original WDM+PVL render
+  at correlation 0.999 (lag -1), matches the CC-selected render bit-for-bit,
+  and plays only the post-SysEx notes on PVL. Original `CompositeEngine`
+  (`original/sxg_plugin_engine.cpp`) now calls `resetRouter()` during
+  `configure()` so initial XG defaults are active (part receive map 0..15,
+  Receive Bank Select on); previously its zero-initialized `part_rcv_channel`
+  and false `bank_select_receive` dropped CC-selected VL banks from init.
 - Catch2 regressions added:
    `NativeEngine XG SysEx program selection is authoritative`,
    `NativeEngine XG SysEx bank selection enables channel 10 melodic part`,
    `NativeEngine GM mode ignores NRPN and Bank Select CC`,
   `SGP2 XG SysEx program selection is authoritative`,
-  `PluginRouter routes VL bank selected via XG SysEx identically`,
-  `PluginRouter honors SysEx resets and receive-switch enables`.
+   `PluginRouter routes VL bank selected via XG SysEx identically`,
+   `PluginRouter selects a part-0 VL program from init via XG SysEx`,
+   `PluginRouter honors SysEx resets and receive-switch enables`.
 - Full local test run: `ctest --test-dir .work/build-tests -C Release` 5/5
   passed.

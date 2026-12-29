@@ -3509,3 +3509,22 @@ Stages 2-6 of the plan are implemented for `S-YXG2018RU`, `TyRUS`,
   program change from init (`D:/Downloads/vlSysexProgramChange.mid`), produce
   full waveROM/metadata offset/description/status documentation, and work
   through `sxg_decomp` issues #3 and #19 when done.
+
+## 2026-12-29 VL SysEx program-change from-init check
+
+- `D:/Downloads/vlSysexProgramChange.mid` was rendered from a fresh state in
+  `sxg_native_play`, WASM, `PluginInstance` and the original composite, with
+  and without XG/GM/GS reset prefixes and with variant ROM banks. The exact
+  sequence (early base-XG note on part 0; `08 00 07 00` + bank 81/LSB 112/
+  program 26 XG SysEx; assignment `70 00 00 00`; later part-0 notes) selects
+  program 26 on PVL: post-SysEx output is silent with `--no-pvl`, bit-identical
+  to CC0=81/CC32=112/PC26, and native vs original WDM+PVL correlation is 0.999
+  at lag -1. No native routing or PVL program-selection defect remains in
+  these paths.
+- Found and fixed an original-composite init defect: `Impl::configure()` did
+  not initialize router defaults, leaving `part_rcv_channel` all zero and
+  `bank_select_receive` false until a reset SysEx. CC-selected VL banks from
+  init now work and match SysEx selection bit-for-bit (`vl_cc_after` vs
+  `vl_sysex`: max sample difference 0).
+- Added regression `PluginRouter selects a part-0 VL program from init via XG
+  SysEx`; verified Release `sxg_plugin_tests` and the full local ctest suite.
