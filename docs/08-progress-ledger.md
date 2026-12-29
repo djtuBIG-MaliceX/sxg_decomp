@@ -3384,3 +3384,70 @@ prove native-engine parity. The repository README now states this explicitly.
   `PluginRouter honors SysEx resets and receive-switch enables`; Release
   `ctest` 5/5 passed. Optional Part EQ/HPF and SW60XG A/D rows documented as
   ignored/not applicable after VST/original probes.
+
+## 2026-12-29 plan: hacked S-YXG50 VST ROM banks and MU Basic map toggle
+
+Goal: add native metadata/wave-ROM support for the modified S-YXG50 VST
+packages without regressing `NativeEngine`, `Sgp2Engine`, or the classic /
+SXG-Create-NF big-table paths:
+
+- `Yamaha Tyrus/S-YXG2018RU/S-YXG2018RU.bin` + `.smp`
+- `Yamaha Tyrus/TyRUS2020/TyRUS.bin` + `.smp`
+- `VampireXG/Vampire.bin` + `.bsm`
+- `Ymf-724m-88khz/YmF-724m.bin` + `.smp` (same family, smaller classic-like table)
+- `YmF-7x4-final` and embedded-wave variants: inspect after the first four
+
+Format findings (from DLL diff + metadata validation; reference renders with
+the 32-bit `sxg_vst_play` succeed for all four banks):
+
+- Header: same 100-byte header and 17 LE32 section sizes; `0x1F` bit 0 is set
+  on all four banks (no stage-1 encryption), bit 7 is embedded-wave.
+- All four use big-layout 16-byte sample records: `A`/`B` are BE24 at
+  `+3`/`+6`, anchor is BE32 at `+9`, format byte is at `+0x0D` (bit 7 =
+  8-bit), keys at `+0x0E/+0x0F`. Vampire anchors are 16-bit sample frames and
+  are doubled by the DLL; the other three store byte anchors.
+- Wave files are plain PCM: signed 16-bit LE and unsigned 8-bit (Vampire has
+  two 8-bit records). Registry/INI loader skips the stage-1 transform and the
+  MMX/SSE sample readers clear the `^0x5C`/`-0x8000` constants.
+- Pre-voice tables: RU/YmF keep classic 16-bit selectors; SXGMU1KX/TyRUS/
+  Vampire use 32-bit LE byte offsets from section 13 (`sec13+sec14` area).
+  RU expands sections 11/12 to 256x128 entries. TyRUS/Vampire sandwich names
+  and headers in section 16; only section-15-reachable records are samples.
+- Elements: RU/YmF/classic = 78 bytes; TyRUS/Vampire = 79 bytes with 16-bit
+  wave index `element[0] | element[0x4E]<<8`. TyRUS/Vampire trim sample `A`
+  with `(element[75]<<8) | element[76]` (classic: `<<7 + element[76]`).
+  Vampire pre-voice header byte 1 is an element count, not a flag bitmask.
+- Sample index: classic 16-bit record offset; RU/YmF 16-bit byte offsets;
+  TyRUS/Vampire 32-bit byte offsets (0 = unused); SXG-Create-NF big retains
+  its 3-page 768-multisample table.
+- Drum descriptors: RU A=BE24@+19/B=BE16@+22/C=BE32@+24, fmt=16; YmF
+  A=BE16@+19/B=BE16@+22/C=BE32@+23/fmt@+27; TyRUS A/B/C=BE24@+18/+21/+24;
+  Vampire same with C*2. TyRUS/Vampire root key moves to descriptor +0x0A
+  and all their drum keys are external voices through section 6 (TyRUS u32
+  table indexed by descriptor[17]; Vampire LE16 index at +0x10 with 0xFFFF
+  internal marker). RU/YmF keep classic root key at +0x12.
+- MAP2 appendix (SXG-Create-NF Full tables) already carries MU Native / MU
+  Basic rows; add a toggle that swaps sections 0..3 and 7..10 reads to the
+  appendix rows (`+0x08` drum maps, `+0x208` bank maps, default bit at `+4`).
+
+Stages (commit each separately, local only):
+
+1. Ledger + format notes (this entry).
+2. `Metadata` layout model and variant wave decode (`sxg_rom.*`), plus
+   reachable-only sample ranges so names/gaps in section 16 are not treated
+   as samples.
+3. `find_prevoice` / `find_drum_ext_voice` / `prevoice_element` /
+   `find_sample_record` + `NativeEngine` drum descriptor/pitch/stride
+   handling (`sxg_voice.*`, `sxg_engine.*`).
+4. Frontends (`sxg_native_tool` layout/reporting + `rom-decode variant`,
+   `sxg_native_play`, plugin/WASM bank loading) and native tests.
+5. MU100Native / MU Basic voice-map toggle (engine API, config key, CLI
+   switch, tools) with synthetic MAP2 tests.
+6. Real-bank A/B renders against the four variant VST DLLs; fix
+   discrepancies; update `docs/04-wave-rom.md`, `docs/07-emulator-cli.md`,
+   this ledger; final local commits.
+
+Stretch: keep the canonical `WaveBank` loading path shared so all S-YXG50
+derived banks load through the same native metadata descriptors, and assess
+whether SGP2 can consume the same canonical bank without changing its synth
+semantics.
