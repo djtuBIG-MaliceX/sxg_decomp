@@ -38,6 +38,20 @@ these S-YXG50-derived metadata/wave families (magic detection is in
 | `YmF-724m 44100` | sec11/12 `uint16` selectors; 78-byte elements | sec15 247×u16 byte offsets; BE32 anchor, format `+0x0D` | 16-bit A/B, BE32 anchor at `+0x17`, format `+0x1B`, root `+0x12` | plain signed 16-bit LE | Native A/B .999 corr vs VST; supported |
 | SGP2 UTG (`UTG VPRM`) | separate zone/parameter tree (see SGP2 section) | separate 16-bit/24-bit zone records | section-8 drum setup | two-stage wave transform | Supported by `Sgp2Engine` (not the classic path) |
 
+The `YmF-7x4-final` package is not a metadata/wave pair: its directory ships
+only the self-contained `YmF-724-F.dll`/`.exe` and no `.bin`/`.smp` table, so
+the native loader has no pair to open. The `Ymf-724m-88khz` pair
+(`YmF-724m.bin` + `YmF-724m.smp`) is supported through the `YmF-724m 44100`
+layout above.
+
+S-YXG50-derived banks (classic, SXG-Create-NF big, and the hacked VST
+variants) all share the canonical `Metadata`/`WaveBank` path in
+`NativeEngine`. `Sgp2Engine` uses the separate UTG VPRM parser and its
+zone/parameter-tree semantics, so the hacked S-YXG50 banks are not directly
+loadable by `Sgp2Engine`; frontends auto-detect SGP2 metadata and dispatch to
+the matching engine. A future shared bank layer would need a
+descriptor/zone translation layer rather than another record-format flag.
+
 ## Set selection and load path
 
 ```mermaid

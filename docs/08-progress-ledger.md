@@ -3505,6 +3505,12 @@ Stages 2-6 of the plan are implemented for `S-YXG2018RU`, `TyRUS`,
   table, MAP2 appendix table, and hacked-variant offset tables;
   `docs/07-emulator-cli.md` documents `MUBasic`, `--mu-basic/--mu-native`,
   `prevoice --basic`, and variant pair support.
+- Stretch assessment: all S-YXG50-derived banks share the canonical
+  `Metadata`/`WaveBank` NativeEngine path; SGP2's UTG VPRM parser and
+  zone/parameter-tree semantics would require a separate translation layer to
+  consume those banks, so engine selection stays auto-detected. `YmF-7x4-final`
+  ships only a self-contained `YmF-724-F.dll`/`.exe` without a `.bin`/`.smp`
+  pair; the `Ymf-724m-88khz` pair is supported.
 - User follow-ups recorded in the active TODO list: troubleshoot VL SysEx
   program change from init (`D:/Downloads/vlSysexProgramChange.mid`), produce
   full waveROM/metadata offset/description/status documentation, and work
