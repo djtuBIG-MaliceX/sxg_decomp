@@ -1217,6 +1217,66 @@ TEST_CASE("Big-layout ext drum voices honor descriptor volume byte") {
     CHECK(half < full);
 }
 
+TEST_CASE("Held ext drum cymbal keeps sounding past delayed decay") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto raw = make_native_big_ext_drum_metadata(127);
+    std::array<size_t, 17> offsets{};
+    size_t offset = 0x64;
+    for (size_t i = 0; i < 17; ++i) {
+        offsets[i] = offset;
+        offset += static_cast<size_t>(raw[0x20 + i * 4]) |
+                  (static_cast<size_t>(raw[0x21 + i * 4]) << 8) |
+                  (static_cast<size_t>(raw[0x22 + i * 4]) << 16) |
+                  (static_cast<size_t>(raw[0x23 + i * 4]) << 24);
+    }
+    // Model a non-looping VampireXG cymbal ext voice: negative attack
+    // (element 69 = 63), full-volume stage-1/2 targets, and a 250 ms sample.
+    uint8_t* elem = raw.data() + offsets[13] + 2;
+    elem[69] = 63;
+    elem[70] = 0;
+    elem[71] = 0;
+    elem[72] = 0;
+    elem[73] = 127;
+    elem[74] = 127;
+    uint8_t* rec = raw.data() + offsets[16];
+    rec[1] = 64;
+    put_be24(rec + 3, 11025);  // A = 11025 frames
+    put_be24(rec + 6, 0);      // B = 0 -> non-looping
+    rec[9] = 0;
+    put_be24(rec + 10, 22050); // anchor = 22050 bytes
+    auto meta = sxg::Metadata::parse(raw);
+    std::vector<uint8_t> wave(32768, 0);
+    for (size_t i = 0; i < wave.size(); i += 2) {
+        wave[i] = 0xDC;
+        wave[i + 1] = ((i / 2) & 1) ? 0x2C : 0xCC;  // +/- 0x1000
+    }
+    sxg::NativeEngine engine;
+    engine.configure(params, render, wave, &meta);
+    engine.set_sample_rate(44100);
+    engine.control_change(9, 91, 0);
+    engine.control_change(9, 93, 0);
+    engine.control_change(9, 94, 0);
+    REQUIRE(engine.note_on(9, 60, 100, 0x7F, 0, 0));
+    std::vector<int16_t> pcm(512 * 2, 0);
+    int early_peak = 0;
+    int late_peak = 0;
+    for (int block = 0; block < 20; ++block) {
+        engine.render_block(512, pcm.data());
+        int peak = 0;
+        for (int16_t v : pcm) {
+            peak = std::max(peak, std::abs(static_cast<int>(v)));
+        }
+        if (block < 4) early_peak = std::max(early_peak, peak);
+        if (block >= 12) late_peak = std::max(late_peak, peak);
+    }
+    CHECK(early_peak > 0);
+    CHECK(late_peak > early_peak / 2);
+    CHECK(engine.active_voice_count() == 1);
+}
+
 TEST_CASE("Released or one-shot-off voices are stolen before reserved active voices") {
     sxg::ParamTables tables = sxg::parse_param_tables(
         sxg::embedded::param_tables, sxg::embedded::param_tables_size);

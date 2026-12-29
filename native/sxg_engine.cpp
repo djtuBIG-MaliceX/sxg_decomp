@@ -7202,10 +7202,10 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
                                 voice_delayed_decay_target_[static_cast<size_t>(i)]) << 19);
                     put_u32(*voice, 264, get_u32(*voice, 280));
                     put_u32(*voice, 268, get_u32(*voice, 292));
-                    if (voice_is_drum_[static_cast<size_t>(i)] != 0) {
-                        // The drum work item moves to its final silent stage;
-                        // when the envelope reaches the target the voice
-                        // renderer then sets the retire flag.
+                    if (voice_drum_[static_cast<size_t>(i)] != 0) {
+                        // Legacy descriptor drums move to their final silent
+                        // stage; ext drum voices follow the melodic delayed
+                        // decay target from their pre-voice element instead.
                         put_u32(*voice, 272, 2u);
                     }
                     voice_delayed_decay_pending_[static_cast<size_t>(i)] = 0;

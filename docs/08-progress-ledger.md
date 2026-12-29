@@ -12,6 +12,32 @@ Status key:
  player and `tools/sxg_render.py` are reference oracles, not completed native
  parity.
 
+## 2026-12-30 Ext drum one-shot envelope and browser variant wave extensions
+
+- **Held ext-drum cymbals fixed (DONE):** `NativeEngine` forced the final
+  silent drum envelope stage (`272 = 2`) for all drum voices, including
+  external pre-voice drum voices. That stage uses the legacy drum silent target
+  (`284 = 0x07FF0000`), so a VampireXG channel-10 cymbal held past its initial
+  envelope transition faded to silence in ~40 ms; releasing the note early
+  before delayed decay applied took the melodic release path and rang out.
+  Restrict the silent-stage transition to legacy descriptor drums
+  (`voice_drum_`); external drum voices now follow their pre-voice element's
+  delayed-decay target/rate like melodic voices. Verified VampireXG kit 0
+  Crash note 49 held 2 s: native now rings to ~3.06 s (VST ~3.66 s with its
+  longer tail), peak 4687.5 vs VST 4738.0, RMS at 0.15 s 1009.2 vs VST 1118.9,
+  and 32-bit/x64 renders are byte-identical. Added
+  `Held ext drum cymbal keeps sounding past delayed decay` in
+  `tests/engine_alloc_test.cpp` (fails on the old condition, passes now).
+- **Web variant wave picker (DONE):** `web/index.html` wave-bank input accepts
+  `.bsm/.BSM/.smp/.SMP` in addition to `.tbl/.bin/.dec/.upcm`; the label and
+  README list the variant extensions. `node web/smoke_test.js` still reports
+  exports=14, and browser script syntax checks pass. Emscripten rebuild and
+  Node wasm CLI Vampire cymbal render succeeded with the same 3.06 s tail.
+- **Verification after final edits:** x64 native tests: engine allocations
+  28 cases / 1399 assertions, SGP2 41/1825, plugin 7/11107, all passed.
+  32-bit native and Emscripten `sxg_native_play` rebuilt; Vampire held-cymbal
+  render verified in x64, 32-bit, and Node wasm CLI.
+
 ## 2026-12-30 Large variant banks in 32-bit native and wasm32
 
 - **Single-buffer variant loading (DONE):** `native/sxg_wave_bank.cpp` now

@@ -60,8 +60,9 @@ node web/smoke_test.js build-emscripten/native/sxg_native_wasm.js
 ```
 
  Open the page over HTTP(S) (for example `python -m http.server` in that
- directory), select your local metadata/wave-bank `.tbl` files and a MIDI file,
- then render and audition or download the WAV. For SXG-Create-NF big WaveROMs,
+directory), select your local metadata/wave-bank files (`.tbl`, `.bin`,
+`.dec`, `.upcm`, or variant `.bsm`/`.smp` banks) and a MIDI file, then render
+and audition or download the WAV. For SXG-Create-NF big WaveROMs,
  the configuration pane also selects the MU Basic or MU100 Native voice map
  (or keeps the MAP2 appendix default).
 

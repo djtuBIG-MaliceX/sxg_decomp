@@ -578,7 +578,12 @@ would incorrectly treat strings as wave bounds.
 The native engine uses `decode_drum_sample_record()`/`is_internal_drum_descriptor()`
 for these layouts and keeps the legacy classic fallback paths unchanged.
 TyRUS/Vampire drum keys in the shipped banks are external voices through
-section 6 (all target descriptors have the external marker).
+section 6 (all target descriptors have the external marker). External drum
+voices follow their pre-voice element's amp envelope and delayed-decay target
+like melodic voices; only legacy descriptor drums force the final silent drum
+stage. This keeps held one-shot cymbals (for example VampireXG bank 127 kit 0
+Crash/Ride notes) sounding for the full sample instead of stopping at the
+initial envelope transition.
 
 ### Wave encoding
 
