@@ -61,18 +61,7 @@ node web/smoke_test.js build-emscripten/native/sxg_native_wasm.js
 
 Open the page over HTTP(S) (for example `python -m http.server` in that
 directory), select your local metadata/wave-bank `.tbl` files and a MIDI file,
-then render and audition or download the WAV. The offline renderer defaults to
-30 seconds; enable "Full MIDI length" to render the whole uploaded SMF using
-`sxg_wasm_midi_duration`, and requested durations longer than the MIDI length
-are automatically clamped to the MIDI length instead of erroring (hard cap:
-1 hour). A Configuration pane at the top
-holds polyphony (applied when the engine is initialized for both offline
-renders and live playback), the PVL/SG toggles, and the Emscripten playback
-defaults: extended pitch bend, lag-free controllers, and channel-10 melodic
-bank select are enabled by default (`fast_midi` remains experimental/off).
-The same options are passed through `sxg_wasm_create_with_config` (bit mask:
-1 PVL, 2 SG, 4 extended pitch bend, 8 lag-free controllers, 16 channel-10
-melodic bank select).
+then render and audition or download the WAV.
 
 Web MIDI real-time playback is also supported: enable Web MIDI,
 select an input port, and start live playback; 512-frame blocks are rendered by

@@ -19,6 +19,10 @@ parity.
   and input max, clamps requested durations longer than the uploaded MIDI to
   the MIDI length, and enforces a 1-hour hard cap. The status and result
   details report MIDI length, clamping, and full-length mode.
+- **WASM legato/porta option (DONE):** added `sxg_wasm_create_with_config`
+  bit 32 for `fix_broken_legato_porta` (default ON), wired to both
+  `NativeEngine` and `Sgp2Engine`; `web/index.html` exposes a checked-by-default
+  "Fix broken legato/porta" checkbox for offline and live playback.
 - **Emscripten defaults (DONE):** added compile-time playback defaults in
   `native/sxg_config.hpp`: Emscripten/WASM builds default
   `allow_extended_pitch_bend`, `lag_free_controllers`, and

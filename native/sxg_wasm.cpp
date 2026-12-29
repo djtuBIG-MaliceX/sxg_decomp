@@ -40,6 +40,7 @@ enum WasmConfigFlags : int {
     kWasmConfigExtendedPitchBend = 1 << 2,
     kWasmConfigLagFreeControllers = 1 << 3,
     kWasmConfigChannel10MelodicBankSelect = 1 << 4,
+    kWasmConfigFixBrokenLegatoPorta = 1 << 5,
 };
 
 constexpr int kWasmDefaultConfigFlags =
@@ -48,7 +49,8 @@ constexpr int kWasmDefaultConfigFlags =
     (sxg::kLagFreeControllers ? kWasmConfigLagFreeControllers : 0) |
     (sxg::kChannel10MelodicBankSelect
          ? kWasmConfigChannel10MelodicBankSelect
-         : 0);
+         : 0) |
+    kWasmConfigFixBrokenLegatoPorta;
 
 struct WasmHandle {
     int rate = 44100;
@@ -60,6 +62,7 @@ struct WasmHandle {
     bool lag_free_controllers = sxg::kLagFreeControllers;
     bool channel10_melodic_bank_select =
         sxg::kChannel10MelodicBankSelect;
+    bool fix_broken_legato_porta = true;
     int plugin_status = 0;
     std::unique_ptr<sxg::Metadata> native_meta;
     std::unique_ptr<sxg::bank::WaveBank> native_bank;
@@ -231,6 +234,8 @@ struct Session {
                 h.allow_extended_pitch_bend);
             h.sgp2->set_xg_channel10_melodic_bank_select(
                 h.channel10_melodic_bank_select);
+            h.sgp2->set_fix_broken_legato_porta(
+                h.fix_broken_legato_porta);
             sgp2 = h.sgp2.get();
             router.sgp2 = sgp2;
         } else {
@@ -244,6 +249,8 @@ struct Session {
             native->set_lag_free_controllers(h.lag_free_controllers);
             native->set_xg_channel10_melodic_bank_select(
                 h.channel10_melodic_bank_select);
+            native->set_fix_broken_legato_porta(
+                h.fix_broken_legato_porta);
             router.native = native.get();
         }
         if (h.pvl_enabled || h.sg_enabled) {
@@ -300,6 +307,8 @@ void* wasm_create_impl(const uint8_t* meta, int meta_len,
             (config_flags & kWasmConfigLagFreeControllers) != 0;
         h->channel10_melodic_bank_select =
             (config_flags & kWasmConfigChannel10MelodicBankSelect) != 0;
+        h->fix_broken_legato_porta =
+            (config_flags & kWasmConfigFixBrokenLegatoPorta) != 0;
         std::vector<uint8_t> meta_bytes(meta, meta + meta_len);
         std::vector<uint8_t> wave_bytes(wave, wave + wave_len);
         if (sxg::sgp2::is_metadata(meta_bytes)) {
@@ -355,7 +364,8 @@ int sxg_wasm_plugin_status(void* handle) {
 }
 
 // config_flags bits: 1 = PVL, 2 = SG, 4 = extended pitch bend,
-// 8 = lag-free controllers, 16 = channel-10 melodic bank select.
+// 8 = lag-free controllers, 16 = channel-10 melodic bank select,
+// 32 = fix broken legato/porta (default on).
 void* sxg_wasm_create_with_config(const uint8_t* meta, int meta_len,
                                   const uint8_t* wave, int wave_len,
                                   int rate, int polyphony, int config_flags) {

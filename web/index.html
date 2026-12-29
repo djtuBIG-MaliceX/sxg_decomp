@@ -43,6 +43,7 @@
     <label class="inline"><input id="extended-pitch-bend" type="checkbox" checked> Extended pitch bend</label>
     <label class="inline"><input id="lag-free-controllers" type="checkbox" checked> Lag-free controllers</label>
     <label class="inline"><input id="channel10-melodic-bank-select" type="checkbox" checked> Channel 10 melodic bank select</label>
+    <label class="inline"><input id="fix-broken-legato-porta" type="checkbox" checked> Fix broken legato/porta</label>
   </p>
 </fieldset>
 
@@ -130,6 +131,7 @@
   const CONFIG_EXTENDED_PITCH_BEND = 4;
   const CONFIG_LAG_FREE_CONTROLLERS = 8;
   const CONFIG_CHANNEL10_MELODIC_BANK_SELECT = 16;
+  const CONFIG_FIX_BROKEN_LEGATO_PORTA = 32;
 
   function loadScript(src) {
     return new Promise((resolve, reject) => {
@@ -242,6 +244,9 @@
     if ($("lag-free-controllers").checked) flags |= CONFIG_LAG_FREE_CONTROLLERS;
     if ($("channel10-melodic-bank-select").checked) {
       flags |= CONFIG_CHANNEL10_MELODIC_BANK_SELECT;
+    }
+    if ($("fix-broken-legato-porta").checked) {
+      flags |= CONFIG_FIX_BROKEN_LEGATO_PORTA;
     }
     return flags;
   }
