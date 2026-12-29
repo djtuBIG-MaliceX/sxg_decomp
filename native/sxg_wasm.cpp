@@ -24,6 +24,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -58,6 +59,10 @@ constexpr int kWasmDefaultConfigFlags =
     kWasmConfigFixBrokenLegatoPorta |
     kWasmConfigReverb | kWasmConfigChorus | kWasmConfigVariation;
 
+struct FreeDeleter {
+    void operator()(uint8_t* ptr) const { std::free(ptr); }
+};
+
 struct WasmHandle {
     int rate = 44100;
     int polyphony = 512;
@@ -76,6 +81,9 @@ struct WasmHandle {
     // MU Basic for SXG-Create-NF big-layout ROMs.
     int mu_basic_voice_map = -1;
     int plugin_status = 0;
+    // Owned wave storage for sxg_wasm_create_adopt_with_config(); declared
+    // before native_bank so the bank's non-owning view is destroyed first.
+    std::unique_ptr<uint8_t, FreeDeleter> owned_wave;
     std::unique_ptr<sxg::Metadata> native_meta;
     std::unique_ptr<sxg::bank::WaveBank> native_bank;
     std::unique_ptr<sxg::ParamTables> params;
@@ -309,8 +317,13 @@ bool valid_rate(int rate) {
 
 void* wasm_create_impl(const uint8_t* meta, int meta_len,
                        const uint8_t* wave, int wave_len,
-                       int rate, int polyphony, int config_flags) {
+                       int rate, int polyphony, int config_flags,
+                       bool adopt_wave = false) {
     g_last_error.clear();
+    std::unique_ptr<uint8_t, FreeDeleter> adopted_wave;
+    if (adopt_wave && wave != nullptr) {
+        adopted_wave.reset(const_cast<uint8_t*>(wave));
+    }
     if (meta == nullptr || wave == nullptr || meta_len <= 0 ||
         wave_len <= 0 || !valid_rate(rate) || polyphony <= 0) {
         g_last_error = "invalid metadata, wave bank, sample rate, or polyphony";
@@ -342,10 +355,11 @@ void* wasm_create_impl(const uint8_t* meta, int meta_len,
         h->mu_basic_voice_map =
             mu_basic ? 1 : (mu_native ? 0 : -1);
         std::vector<uint8_t> meta_bytes(meta, meta + meta_len);
-        std::vector<uint8_t> wave_bytes(wave, wave + wave_len);
         if (sxg::sgp2::is_metadata(meta_bytes)) {
             h->is_sgp2 = true;
             const auto sgp2_meta = sxg::sgp2::Metadata::parse(meta_bytes);
+            std::vector<uint8_t> wave_bytes(wave, wave + wave_len);
+            adopted_wave.reset();
             auto bank = sxg::bank::WaveBank::from_sgp2(sgp2_meta, wave_bytes);
             h->sgp2 = std::make_unique<sxg::Sgp2Engine>();
             h->sgp2->configure(sgp2_meta, std::move(bank), rate,
@@ -357,8 +371,23 @@ void* wasm_create_impl(const uint8_t* meta, int meta_len,
         } else {
             h->native_meta = std::make_unique<sxg::Metadata>(
                 sxg::Metadata::parse(meta_bytes));
-            h->native_bank = std::make_unique<sxg::bank::WaveBank>(
-                sxg::bank::WaveBank::from_sygx50(*h->native_meta, wave_bytes));
+            if (adopt_wave &&
+                sxg::has_variant_pcm(h->native_meta->layout)) {
+                // Large variant banks cannot coexist with a second wave-sized
+                // copy in wasm32 memory: transform the caller's buffer in
+                // place and keep it alive in the handle.
+                h->native_bank = std::make_unique<sxg::bank::WaveBank>(
+                    sxg::bank::WaveBank::from_sygx50_variant_in_place(
+                        *h->native_meta, adopted_wave.get(),
+                        static_cast<size_t>(wave_len)));
+                h->owned_wave = std::move(adopted_wave);
+            } else {
+                std::vector<uint8_t> wave_bytes(wave, wave + wave_len);
+                adopted_wave.reset();
+                h->native_bank = std::make_unique<sxg::bank::WaveBank>(
+                    sxg::bank::WaveBank::from_sygx50(
+                        *h->native_meta, std::move(wave_bytes)));
+            }
             h->params = std::make_unique<sxg::ParamTables>(
                 sxg::parse_param_tables(sxg::embedded::param_tables,
                                         sxg::embedded::param_tables_size));
@@ -406,6 +435,19 @@ void* sxg_wasm_create_with_config(const uint8_t* meta, int meta_len,
                                   int rate, int polyphony, int config_flags) {
     return wasm_create_impl(meta, meta_len, wave, wave_len, rate, polyphony,
                             config_flags);
+}
+
+// Ownership-transferring variant for large wave banks: `wave` must point to a
+// wasm-heap allocation that this call adopts. The pointer is freed by the
+// module on failure and by sxg_wasm_dispose() on success; the caller must not
+// free it after this call returns. Used by the web UI so a 1.44 GiB variant
+// bank does not need a second wave-sized copy in wasm32 linear memory.
+void* sxg_wasm_create_adopt_with_config(const uint8_t* meta, int meta_len,
+                                        uint8_t* wave, int wave_len,
+                                        int rate, int polyphony,
+                                        int config_flags) {
+    return wasm_create_impl(meta, meta_len, wave, wave_len, rate, polyphony,
+                            config_flags, true);
 }
 
 void* sxg_wasm_create_with_options(const uint8_t* meta, int meta_len,

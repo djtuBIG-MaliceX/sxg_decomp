@@ -105,6 +105,10 @@ public:
                    const StaticTables& render_tables,
                    const std::vector<uint8_t>& wave,
                    const Metadata* metadata = nullptr);
+    void configure(const ParamTables& param_tables,
+                   const StaticTables& render_tables,
+                   const uint8_t* wave, size_t wave_size,
+                   const Metadata* metadata = nullptr);
     // Canonical wave-bank load path shared with Sgp2Engine. NativeEngine uses
     // WaveBank::stage1 (the S-YXG50 renderer view) and keeps a pointer to the
     // caller-owned bank's stage1 storage.

@@ -4086,6 +4086,14 @@ void NativeEngine::configure(const ParamTables& param_tables,
                              const StaticTables& render_tables,
                              const std::vector<uint8_t>& wave,
                              const Metadata* metadata) {
+    configure(param_tables, render_tables,
+              wave.empty() ? nullptr : wave.data(), wave.size(), metadata);
+}
+
+void NativeEngine::configure(const ParamTables& param_tables,
+                             const StaticTables& render_tables,
+                             const uint8_t* wave, size_t wave_size,
+                             const Metadata* metadata) {
     metadata_ = metadata;
     if (!mu_basic_voice_map_explicit_) {
         mu_basic_voice_map_ =
@@ -4150,8 +4158,8 @@ void NativeEngine::configure(const ParamTables& param_tables,
     render_tables_.gain_table = render_tables.gain_table.data();
     render_tables_.table304 = kTable480D0;
     render_tables_.table308 = kTable480F0;
-    env_.wave = wave.empty() ? nullptr : wave.data();
-    env_.wave_size = wave.size();
+    env_.wave = wave_size == 0 ? nullptr : wave;
+    env_.wave_size = wave_size;
     env_.tables = &render_tables_;
     env_.output = nullptr;
 
@@ -4237,7 +4245,8 @@ void NativeEngine::configure(const ParamTables& param_tables,
                              const StaticTables& render_tables,
                              const bank::WaveBank& wave_bank,
                              const Metadata* metadata) {
-    configure(param_tables, render_tables, wave_bank.stage1_bytes(), metadata);
+    configure(param_tables, render_tables, wave_bank.stage1_data(),
+              wave_bank.stage1_size(), metadata);
 }
 
 void NativeEngine::set_sample_rate(int rate_hz) {

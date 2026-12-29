@@ -38,22 +38,9 @@ int8_t WaveBank::read_s8(size_t frame) const {
     return static_cast<int8_t>(pcm[frame]);
 }
 
-WaveBank WaveBank::from_sygx50(const Metadata& meta,
-                               const std::vector<uint8_t>& raw_wave,
-                               std::string* effective_format) {
-    const DecodedWave decoded = decode_wave(meta, raw_wave, "auto");
-    if (effective_format != nullptr) {
-        *effective_format = decoded.effective_format;
-    }
-    WaveBank result = from_sygx50_decoded(meta, decoded.bytes);
-    result.source_format = decoded.effective_format;
-    return result;
-}
+namespace {
 
-WaveBank WaveBank::from_sygx50_decoded(const Metadata& meta,
-                                       const std::vector<uint8_t>& plain) {
-    WaveBank result;
-    result.pcm = plain;
+void populate_sygx50_samples(WaveBank& result, const Metadata& meta) {
     result.samples.reserve(meta.records.size());
     for (const SampleRecord& rec : meta.records) {
         SampleRegion region;
@@ -71,10 +58,75 @@ WaveBank WaveBank::from_sygx50_decoded(const Metadata& meta,
         region.source_flags = rec.flags12;
         result.samples.push_back(region);
     }
-    // Plain signed PCM -> S-YXG50 engine stage-1 representation. The helper
-    // is its own inverse: it XORs 0xDC over all sample ranges.
-    result.stage1 = decode_plain_from_stage1(meta, result.pcm);
+}
+
+}  // namespace
+
+WaveBank WaveBank::from_sygx50(const Metadata& meta,
+                               const std::vector<uint8_t>& raw_wave,
+                               std::string* effective_format) {
+    std::vector<uint8_t> copy = raw_wave;
+    return from_sygx50(meta, std::move(copy), effective_format);
+}
+
+WaveBank WaveBank::from_sygx50(const Metadata& meta,
+                               std::vector<uint8_t>&& raw_wave,
+                               std::string* effective_format) {
+    if (has_variant_pcm(meta.layout)) {
+        WaveBank result;
+        result.stage1 = std::move(raw_wave);
+        decode_variant_wave_to_stage1_in_place(
+            meta, result.stage1.data(), result.stage1.size());
+        result.source_format = "variant-pcm";
+        if (effective_format != nullptr) {
+            *effective_format = result.source_format;
+        }
+        populate_sygx50_samples(result, meta);
+        return result;
+    }
+    DecodedWave decoded = decode_wave(meta, raw_wave, "auto");
+    if (effective_format != nullptr) {
+        *effective_format = decoded.effective_format;
+    }
+    WaveBank result;
+    result.stage1 = std::move(decoded.bytes);
+    decode_plain_wave_to_stage1_in_place(
+        meta, result.stage1.data(), result.stage1.size());
+    result.source_format = decoded.effective_format;
+    populate_sygx50_samples(result, meta);
+    return result;
+}
+
+WaveBank WaveBank::from_sygx50_variant_in_place(
+    const Metadata& meta, uint8_t* raw_wave, size_t raw_size,
+    std::string* effective_format) {
+    if (!has_variant_pcm(meta.layout)) {
+        throw std::runtime_error(
+            "in-place wave loading requires a hacked variant layout");
+    }
+    if (raw_wave == nullptr || raw_size == 0) {
+        throw std::runtime_error("empty in-place wave buffer");
+    }
+    decode_variant_wave_to_stage1_in_place(meta, raw_wave, raw_size);
+    WaveBank result;
+    result.stage1_external = raw_wave;
+    result.stage1_external_size = raw_size;
+    result.source_format = "variant-pcm";
+    if (effective_format != nullptr) {
+        *effective_format = result.source_format;
+    }
+    populate_sygx50_samples(result, meta);
+    return result;
+}
+
+WaveBank WaveBank::from_sygx50_decoded(const Metadata& meta,
+                                       const std::vector<uint8_t>& plain) {
+    WaveBank result;
+    result.stage1 = plain;
+    decode_plain_wave_to_stage1_in_place(
+        meta, result.stage1.data(), result.stage1.size());
     result.source_format = "sygx50";
+    populate_sygx50_samples(result, meta);
     return result;
 }
 

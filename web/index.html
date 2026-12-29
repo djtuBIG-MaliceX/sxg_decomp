@@ -233,9 +233,13 @@
     }
   }
 
-  async function readSelected(input, label) {
+  function selectedFile(input, label) {
     const file = input.files && input.files[0];
     if (!file) throw new Error("Select a " + label + " file.");
+    return file;
+  }
+
+  async function readFileBytes(file) {
     return new Uint8Array(await file.arrayBuffer());
   }
 
@@ -243,6 +247,25 @@
     const ptr = Module._malloc(bytes.length);
     if (!ptr) throw new Error("Out of WASM memory.");
     Module.HEAPU8.set(bytes, ptr);
+    return ptr;
+  }
+
+  // Copy a selected File into wasm memory in bounded chunks so a 1.4 GB
+  // wave bank does not also need a 1.4 GB JS Uint8Array copy.
+  async function mallocFile(Module, file) {
+    const ptr = Module._malloc(file.size);
+    if (!ptr) throw new Error("Out of WASM memory.");
+    const chunkSize = 16 * 1024 * 1024;
+    try {
+      for (let offset = 0; offset < file.size; offset += chunkSize) {
+        const end = Math.min(file.size, offset + chunkSize);
+        const chunk = new Uint8Array(await file.slice(offset, end).arrayBuffer());
+        Module.HEAPU8.set(chunk, ptr + offset);
+      }
+    } catch (err) {
+      Module._free(ptr);
+      throw err;
+    }
     return ptr;
   }
 
@@ -379,10 +402,12 @@
     let outPtr = 0;
     let Module = null;
     try {
-      const [metaBytes, waveBytes, midiBytes] = await Promise.all([
-        readSelected($("meta"), "metadata"),
-        readSelected($("wave"), "wave bank"),
-        readSelected($("midi"), "MIDI"),
+      const metaFile = selectedFile($("meta"), "metadata");
+      const waveFile = selectedFile($("wave"), "wave bank");
+      const midiFile = selectedFile($("midi"), "MIDI");
+      let [metaBytes, midiBytes] = await Promise.all([
+        readFileBytes(metaFile),
+        readFileBytes(midiFile),
       ]);
       const fullLength = $("full-length").checked;
       const requestedDuration = fullLength ? 0 : Number($("duration").value);
@@ -397,7 +422,8 @@
 
       Module = await getModule();
       metaPtr = mallocBytes(Module, metaBytes);
-      wavePtr = mallocBytes(Module, waveBytes);
+      const waveLength = waveFile.size;
+      wavePtr = await mallocFile(Module, waveFile);
       midiPtr = mallocBytes(Module, midiBytes);
       const midiSeconds = Module._sxg_wasm_midi_duration(midiPtr, midiBytes.length);
       let renderSeconds = requestedDuration;
@@ -427,12 +453,13 @@
       }
       setStatus("Initializing synth engine…");
       await new Promise((r) => setTimeout(r, 0));
-      handle = Module._sxg_wasm_create_with_config(
-        metaPtr, metaBytes.length, wavePtr, waveBytes.length,
+      handle = Module._sxg_wasm_create_adopt_with_config(
+        metaPtr, metaBytes.length, wavePtr, waveLength,
         sampleRate, polyphony, configFlags);
+      // Ownership of wavePtr transfers to the module on every return path.
+      wavePtr = 0;
       if (!handle) throw new Error(lastError(Module, "Could not load the selected instrument tables."));
       Module._free(metaPtr); metaPtr = 0;
-      Module._free(wavePtr); wavePtr = 0;
 
       outPtr = Module._malloc(frames * 4);
       if (!outPtr) throw new Error("Out of WASM memory for the render buffer.");
@@ -913,10 +940,9 @@ registerProcessor("sxg-player", SxgPlayerProcessor);
     try {
       const input = findSelectedMidiInput();
       if (!input) throw new Error("Enable Web MIDI and select an MIDI input first.");
-      const [metaBytes, waveBytes] = await Promise.all([
-        readSelected($("meta"), "metadata"),
-        readSelected($("wave"), "wave bank"),
-      ]);
+      const metaFile = selectedFile($("meta"), "metadata");
+      const waveFile = selectedFile($("wave"), "wave bank");
+      const metaBytes = await readFileBytes(metaFile);
       const polyphony = getPolyphony();
       const configFlags = configFlagsFromUi();
       const pvlEnabled = (configFlags & CONFIG_PVL) !== 0;
@@ -940,13 +966,15 @@ registerProcessor("sxg-player", SxgPlayerProcessor);
       setLiveStatus("Initializing synth engine…");
       await new Promise((r) => setTimeout(r, 0));
       metaPtr = mallocBytes(Module, metaBytes);
-      wavePtr = mallocBytes(Module, waveBytes);
-      handle = Module._sxg_wasm_create_with_config(
-        metaPtr, metaBytes.length, wavePtr, waveBytes.length,
+      const waveLength = waveFile.size;
+      wavePtr = await mallocFile(Module, waveFile);
+      handle = Module._sxg_wasm_create_adopt_with_config(
+        metaPtr, metaBytes.length, wavePtr, waveLength,
         sampleRate, polyphony, configFlags);
+      // Ownership of wavePtr transfers to the module on every return path.
+      wavePtr = 0;
       if (!handle) throw new Error(lastError(Module, "Could not load the selected instrument tables."));
       Module._free(metaPtr); metaPtr = 0;
-      Module._free(wavePtr); wavePtr = 0;
 
       setLiveStatus("Starting PVL/SG plugins and live stream…");
       await new Promise((r) => setTimeout(r, 0));

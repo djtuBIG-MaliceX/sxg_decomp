@@ -542,6 +542,36 @@ std::vector<uint8_t> decode_plain_from_stage1(const Metadata& meta,
     return xor_ranges(stage1, sample_ranges(meta, 0, stage1.size()), 0xDC);
 }
 
+void decode_plain_wave_to_stage1_in_place(const Metadata& meta, uint8_t* data,
+                                          size_t size) {
+    if (data == nullptr) return;
+    for (const auto& [start, end] : sample_ranges(meta, 0, size)) {
+        for (size_t i = start; i < end; ++i) {
+            data[i] ^= 0xDCu;
+        }
+    }
+}
+
+void decode_variant_wave_to_stage1_in_place(const Metadata& meta,
+                                            uint8_t* data, size_t size) {
+    if (data == nullptr) return;
+    // Equivalent to decode_wave(..., "variant-pcm") followed by the stage-1
+    // XOR, but without allocating intermediate copies of the wave file.
+    for (const auto& [start, end] : sample_ranges(meta, 8, size)) {
+        for (size_t i = start; i < end; ++i) {
+            data[i] ^= 0x80u;
+        }
+    }
+    if (meta.layout == RomLayout::TyRus) {
+        for (const auto& [start, end] : sample_ranges(meta, 16, size)) {
+            for (size_t i = start; i < end; ++i) {
+                data[i] ^= 0xFFu;
+            }
+        }
+    }
+    decode_plain_wave_to_stage1_in_place(meta, data, size);
+}
+
 std::vector<uint8_t> decode_encrypted_wave(const Metadata& meta,
                                            const std::vector<uint8_t>& encrypted) {
     return decode_plain_from_stage1(meta, stage1_decrypt(encrypted));

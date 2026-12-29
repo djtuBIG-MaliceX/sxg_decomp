@@ -375,6 +375,12 @@ Options:
   `config.ini` `meta_bank`/`wave_bank` use the same loader. `sxg_native_tool
   rom-info` reports the detected layout (`classic`, `sxg-big`,
   `s-yxg2018ru`, `tyrus`, `vampire`, `ymf-724`) and MAP2 default.
+  Large variant banks load through a single wave-sized buffer: the rvalue
+  `WaveBank::from_sygx50` path converts the PCM in place to the engine's
+  stage-1 view and does not keep a duplicate plain-PCM copy. This lets the
+  32-bit `sxg_native_play` load the ~1.44 GB VampireXG `Vampire.bsm` within a
+  2 GB address space. `sxg_original_play` still maps the classic WDM driver
+  and cannot load variant banks.
 - `--mu-basic` / `--mu-native` select the MU100-Native or MU Basic voice map
   for SXG-Create-NF `MAP2` appendix tables (overrides `config.ini`
   `MUBasic`).

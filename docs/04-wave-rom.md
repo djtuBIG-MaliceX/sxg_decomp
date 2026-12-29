@@ -585,10 +585,17 @@ section 6 (all target descriptors have the external marker).
 Variant `.smp`/`.bsm` files are plain PCM rather than the classic encrypted
 stage-1 stream: 16-bit signed little-endian samples, plus unsigned 8-bit
 samples (centered at `0x80`) where a record's format bit 7 is set. Native
-`decode_wave(..., "auto" | "variant")` returns `variant-pcm`: it shifts only
-8-bit region bytes by `0x80`, leaves 16-bit samples signed, and for TyRUS
-bitwise-inverts 16-bit sample regions (XOR `0xFF` per byte) to match the
-patched DLL's `~word` reader polarity. RU/YmF and Vampire do not invert.
+ `decode_wave(..., "auto" | "variant")` returns `variant-pcm`: it shifts only
+ 8-bit region bytes by `0x80`, leaves 16-bit samples signed, and for TyRUS
+ bitwise-inverts 16-bit sample regions (XOR `0xFF` per byte) to match the
+ patched DLL's `~word` reader polarity. RU/YmF and Vampire do not invert.
+
+For playback, `WaveBank::from_sygx50` converts variant PCM directly to the
+engine's stage-1 view in place and stores only `stage1` (the plain `pcm` copy
+is SGP2-only), avoiding multi-gigabyte duplication for the ~1.44 GB VampireXG
+`.bsm`. `WaveBank::from_sygx50_variant_in_place` exposes a non-owning view for
+frontends that own the buffer, which the WebAssembly ABI uses to adopt the
+caller's wasm-heap wave allocation without copying it.
 
 ## Decoder tool
 

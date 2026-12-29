@@ -72,6 +72,14 @@ fallback). On wasm32 the PVL/SG arenas are allocated from the wasm heap and the
 scalar PVL core uses explicit floor conversion because Emscripten's fenv has no
 dynamic rounding mode, so it might run slower than usual.
 
+Large variant banks (for example VampireXG `Vampire.bin` + ~1.44 GB
+`Vampire.bsm`) are supported in the wasm32 build using the default 2 GiB memory
+limit: `web/index.html` streams the selected wave file into wasm memory in
+16 MiB chunks and calls `sxg_wasm_create_adopt_with_config`, which takes
+ownership of the wasm-heap wave buffer and transforms it in place into the
+stage-1 view. The handle frees the adopted buffer on dispose (or on load
+failure), so the caller must not free the wave pointer after that call.
+
 ## CI builds
 
 [`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) builds and tests the portable native targets on Windows, Linux x86/x64, macOS x64/ARM64, and Emscripten/WebAssembly, per commit to master.

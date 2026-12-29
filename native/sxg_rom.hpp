@@ -144,6 +144,13 @@ std::vector<uint8_t> stage1_decrypt(const std::vector<uint8_t>& encrypted);
 std::vector<uint8_t> stage1_inverse(const std::vector<uint8_t>& stage1);
 std::vector<uint8_t> decode_plain_from_stage1(const Metadata& meta,
                                               const std::vector<uint8_t>& stage1);
+// In-place wave decoders avoid allocating a second wave-sized buffer for large
+// banks (for example the 1.44 GiB VampireXG .bsm). `data` must contain the
+// complete wave file and is converted to the engine's stage-1 view in place.
+void decode_plain_wave_to_stage1_in_place(const Metadata& meta, uint8_t* data,
+                                          size_t size);
+void decode_variant_wave_to_stage1_in_place(const Metadata& meta,
+                                            uint8_t* data, size_t size);
 std::vector<uint8_t> decode_encrypted_wave(const Metadata& meta,
                                            const std::vector<uint8_t>& encrypted);
 // Accepted wave inputs: original encrypted S-YXG50 ROM, stage-1 buffer,

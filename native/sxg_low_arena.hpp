@@ -124,6 +124,17 @@ inline void* allocate_low_arena(size_t size, uintptr_t first_hint) {
             ::VirtualFree(pointer, 0, MEM_RELEASE);
         }
     }
+    // Fixed hints can all collide with a large wave-bank allocation in a
+    // 32-bit process. Let the OS pick; on 32-bit every user address is below
+    // 4 GiB, while on 64-bit a high result is rejected and released.
+    void* fallback = ::VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT,
+                                    PAGE_READWRITE);
+    if (fallback != nullptr) {
+        if (reinterpret_cast<uintptr_t>(fallback) < 0x100000000ull) {
+            return fallback;
+        }
+        ::VirtualFree(fallback, 0, MEM_RELEASE);
+    }
     return nullptr;
 #else
     const uintptr_t hints[] = {first_hint, 0x10000000u, 0x14000000u,

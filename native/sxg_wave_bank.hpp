@@ -57,31 +57,53 @@ struct SampleRegion {
 
 class WaveBank {
 public:
-    // Canonical plain signed PCM. 8-bit banks keep one signed byte per frame;
-    // 16-bit banks use signed little-endian pairs (interleaved if channels>1).
+    // Canonical plain signed PCM for SGP2 banks. 8-bit banks keep one signed
+    // byte per frame; 16-bit banks use signed little-endian pairs (interleaved
+    // if channels>1).
     std::vector<uint8_t> pcm;
     // S-YXG50 renderer view (plain signed PCM XOR 0xDC over sample regions).
+    // S-YXG50 banks keep only this representation; the native engine reads it
+    // directly, so storing `pcm` as well would duplicate a large wave ROM.
     std::vector<uint8_t> stage1;
+    // Optional non-owning stage-1 storage for callers that transform an
+    // external buffer in place (used by the WebAssembly ownership transfer).
+    // The caller must keep the buffer alive for the lifetime of this bank.
+    const uint8_t* stage1_external = nullptr;
+    size_t stage1_external_size = 0;
     std::vector<SampleRegion> samples;
     std::string source_format;
 
-    bool empty() const { return pcm.empty(); }
+    bool empty() const {
+        return pcm.empty() && stage1.empty() &&
+               (stage1_external == nullptr || stage1_external_size == 0);
+    }
     const uint8_t* data() const { return pcm.empty() ? nullptr : pcm.data(); }
     size_t bytes() const { return pcm.size(); }
     const uint8_t* stage1_data() const {
-        return stage1.empty() ? nullptr : stage1.data();
+        if (!stage1.empty()) return stage1.data();
+        return stage1_external_size != 0 ? stage1_external : nullptr;
     }
-    size_t stage1_size() const { return stage1.size(); }
-    const std::vector<uint8_t>& stage1_bytes() const { return stage1; }
+    size_t stage1_size() const {
+        return stage1.empty() ? stage1_external_size : stage1.size();
+    }
 
     int16_t read_s16(size_t frame, int channel = 0) const;
     int8_t read_s8(size_t frame) const;
 
     // Load from the raw wave file contents; detects plain/encrypted/UPCM and
-    // decodes into the canonical signed PCM form.
+    // decodes into the canonical signed PCM form. The rvalue overload can
+    // transform variant banks in place without an extra wave-sized copy.
     static WaveBank from_sygx50(const Metadata& meta,
                                 const std::vector<uint8_t>& raw_wave,
                                 std::string* effective_format = nullptr);
+    static WaveBank from_sygx50(const Metadata& meta,
+                                std::vector<uint8_t>&& raw_wave,
+                                std::string* effective_format = nullptr);
+    // Transform a caller-owned variant PCM wave buffer in place and return a
+    // non-owning stage-1 view. Only hacked VST variant layouts are supported.
+    static WaveBank from_sygx50_variant_in_place(
+        const Metadata& meta, uint8_t* raw_wave, size_t raw_size,
+        std::string* effective_format = nullptr);
     static WaveBank from_sygx50_decoded(const Metadata& meta,
                                         const std::vector<uint8_t>& plain);
     static WaveBank from_sgp2(const sgp2::Metadata& meta,

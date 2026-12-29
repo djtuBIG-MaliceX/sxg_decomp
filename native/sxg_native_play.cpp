@@ -631,7 +631,6 @@ int run_playback(const Options& opt) {
             : opt.wav_path;
 
     const auto meta_bytes = sxg::read_file(meta_path);
-    const auto wave_bytes = sxg::read_file(wave_path);
 
     PlaybackEngine engine;
     engine.is_sgp2 = sxg::sgp2::is_metadata(meta_bytes);
@@ -644,6 +643,7 @@ int run_playback(const Options& opt) {
     std::unique_ptr<sxg::ParamTables> param_tables;
     std::unique_ptr<sxg::StaticTables> static_tables;
     if (engine.is_sgp2) {
+        const auto wave_bytes = sxg::read_file(wave_path);
         const auto sgp2_meta = sxg::sgp2::Metadata::parse(meta_bytes);
         const int poly = opt.polyphony_set
             ? std::max(32, std::min(opt.polyphony, 64))
@@ -663,8 +663,10 @@ int run_playback(const Options& opt) {
     } else {
         native_meta = std::make_unique<sxg::Metadata>(
             sxg::Metadata::parse(meta_bytes));
+        auto wave_bytes = sxg::read_file(wave_path);
         native_bank = std::make_unique<sxg::bank::WaveBank>(
-            sxg::bank::WaveBank::from_sygx50(*native_meta, wave_bytes));
+            sxg::bank::WaveBank::from_sygx50(*native_meta,
+                                             std::move(wave_bytes)));
         param_tables = std::make_unique<sxg::ParamTables>(
             sxg::parse_param_tables(sxg::embedded::param_tables,
                                     sxg::embedded::param_tables_size));

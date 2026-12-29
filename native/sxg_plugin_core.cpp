@@ -102,7 +102,7 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
 
     try {
         const auto meta_bytes = read_file(meta_path.string());
-        const auto wave_bytes = read_file(wave_path.string());
+        auto wave_bytes = read_file(wave_path.string());
         if (sgp2::is_metadata(meta_bytes)) {
             const auto sgp2_meta = sgp2::Metadata::parse(meta_bytes);
             sgp2_engine_.configure(
@@ -125,7 +125,8 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
         }
         sgp2_mode_ = false;
         metadata_ = Metadata::parse(meta_bytes);
-        wave_bank_ = bank::WaveBank::from_sygx50(metadata_, wave_bytes);
+        wave_bank_ = bank::WaveBank::from_sygx50(metadata_,
+                                                 std::move(wave_bytes));
         param_tables_ = parse_param_tables(embedded::param_tables,
                                            embedded::param_tables_size);
         static_tables_ = parse_static_tables(embedded::static_tables,

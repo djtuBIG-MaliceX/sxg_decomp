@@ -12,7 +12,8 @@ const factory = require(modulePath);
 factory().then((Module) => {
   const required = [
     '_sxg_wasm_create', '_sxg_wasm_create_with_options',
-    '_sxg_wasm_create_with_config', '_sxg_wasm_dispose',
+    '_sxg_wasm_create_with_config', '_sxg_wasm_create_adopt_with_config',
+    '_sxg_wasm_dispose',
     '_sxg_wasm_render', '_sxg_wasm_midi_duration', '_sxg_wasm_last_error',
     '_sxg_wasm_is_sgp2', '_sxg_wasm_plugin_status',
     '_sxg_wasm_live_start', '_sxg_wasm_live_midi', '_sxg_wasm_live_render',

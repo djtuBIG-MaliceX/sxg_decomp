@@ -8,9 +8,39 @@ Status key:
 - **MISSING** — no portable implementation or dispatcher yet.
 - **REFERENCE ONLY** — verified with the Python emulator or the 32-bit original-driver player, not the native engine.
 
-This ledger tracks the portable native engine. The 32-bit original-driver
-player and `tools/sxg_render.py` are reference oracles, not completed native
-parity.
+ This ledger tracks the portable native engine. The 32-bit original-driver
+ player and `tools/sxg_render.py` are reference oracles, not completed native
+ parity.
+
+## 2026-12-30 Large variant banks in 32-bit native and wasm32
+
+- **Single-buffer variant loading (DONE):** `native/sxg_wave_bank.cpp` now
+  stores only the S-YXG50 stage-1 view (`pcm` remains SGP2-only), transforms
+  variant PCM in place through new `decode_*_wave_to_stage1_in_place` helpers
+  in `native/sxg_rom.cpp`, and offers rvalue `from_sygx50` plus non-owning
+  `from_sygx50_variant_in_place`. `sxg_native_play`, plugin core, native tool,
+  and wasm pass wave vectors by move; `NativeEngine::configure` accepts a raw
+  wave pointer/size so a `WaveBank` can hold an external stage-1 view. This
+  removes the ~4-5x 1.44 GB copies that made 32-bit `sxg_native_play` fail with
+  `error: bad allocation` on VampireXG. The Windows low-arena allocator also
+  retries with an OS-chosen address when fixed hints collide with the large
+  bank, keeping PVL/SG enabled in the 32-bit player.
+- **WASM ownership transfer (DONE):** added exported
+  `sxg_wasm_create_adopt_with_config`, which takes ownership of the caller's
+  wasm-heap wave pointer (freed on load failure or handle dispose) and uses
+  the in-place variant loader; non-variant/SGP2 loads copy then release it.
+  `web/index.html` streams the selected wave File into wasm heap in 16 MiB
+  chunks to avoid a second JS-side 1.44 GB array, and uses the adopt API for
+  both offline and live sessions. `web/smoke_test.js` checks the new export.
+- **Verification after final edits:** 32-bit native `sxg_native_play --offline`
+  Vampire `Vampire.bin`/`Vampire.bsm` 1 s render succeeded with no PVL/SG
+  fallback and WAV SHA-256 identical to the x64 player
+  (`a485c901...`); Emscripten rebuild succeeded; Node wasm module adopt test
+  rendered 44100 frames (peak 5326, 87725 nonzero) and Node wasm CLI rendered
+  a 176,492-byte 1 s WAV; `node web/smoke_test.js` reports exports=14. Added
+  `Variant WaveBank move and in-place load match stage-1 decode` test in
+  `tests/engine_alloc_test.cpp`; relevant tests pass (engine allocations
+  27 cases/1395 assertions, SGP2 41/1825, plugin 7/11107).
 
 ## 2026-12-29 WASM config defaults, configuration pane, and playback CLI overrides
 

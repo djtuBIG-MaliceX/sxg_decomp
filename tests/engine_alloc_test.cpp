@@ -5,6 +5,7 @@
 #include "sxg_rom.hpp"
 #include "sxg_tables.hpp"
 #include "sxg_voice_param.hpp"
+#include "sxg_wave_bank.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1671,6 +1672,44 @@ TEST_CASE("Variant wave decode converts 8-bit and applies TyRUS polarity") {
             inside ? static_cast<uint8_t>(wave[i] ^ 0x80) : wave[i];
         REQUIRE(decoded8.bytes[i] == expected);
     }
+}
+
+TEST_CASE("Variant WaveBank move and in-place load match stage-1 decode") {
+    using sxg::RomLayout;
+    std::vector<uint8_t> wave(160);
+    for (size_t i = 0; i < wave.size(); ++i) {
+        wave[i] = static_cast<uint8_t>((i * 7 + 3) & 0xFF);
+    }
+    auto check_bank = [&](const sxg::Metadata& meta) {
+        const auto decoded = sxg::decode_wave(meta, wave, "auto");
+        const auto expected =
+            sxg::decode_plain_from_stage1(meta, decoded.bytes);
+        auto moved_wave = wave;
+        auto moved_bank = sxg::bank::WaveBank::from_sygx50(
+            meta, std::move(moved_wave));
+        CHECK(moved_bank.pcm.empty());
+        REQUIRE(moved_bank.stage1_size() == expected.size());
+        CHECK(std::equal(expected.begin(), expected.end(),
+                         moved_bank.stage1_data()));
+
+        auto inplace_wave = wave;
+        auto view_bank = sxg::bank::WaveBank::from_sygx50_variant_in_place(
+            meta, inplace_wave.data(), inplace_wave.size());
+        REQUIRE(view_bank.stage1_size() == expected.size());
+        CHECK(view_bank.stage1_data() == inplace_wave.data());
+        CHECK(std::equal(expected.begin(), expected.end(),
+                         view_bank.stage1_data()));
+        CHECK(inplace_wave == expected);
+        CHECK(view_bank.samples.size() == moved_bank.samples.size());
+    };
+    for (RomLayout layout : {RomLayout::Sxg2018Ru, RomLayout::TyRus,
+                             RomLayout::Vampire, RomLayout::Ymf724}) {
+        check_bank(sxg::Metadata::parse(make_variant_layout_metadata(layout)));
+    }
+    auto raw = make_variant_layout_metadata(RomLayout::Vampire);
+    const auto probe = sxg::Metadata::parse(raw);
+    raw[probe.section_offsets[16] + 16 + 13] |= 0x80;
+    check_bank(sxg::Metadata::parse(raw));
 }
 
 TEST_CASE("Variant drum descriptors decode layout-specific fields") {
