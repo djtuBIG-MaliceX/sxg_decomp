@@ -38,17 +38,69 @@ bool in_section(const Metadata& meta, size_t section, size_t offset, size_t need
 
 }  // namespace
 
+void init_prevoice_info(const Metadata& meta, const uint8_t* base,
+                        size_t available, PreVoiceInfo* info) {
+    if (info == nullptr) {
+        return;
+    }
+    *info = PreVoiceInfo{};
+    if (base == nullptr || available < 2) {
+        return;
+    }
+    info->base = base;
+    info->available = available;
+    info->id = base[0];
+    info->flags = base[1];
+    info->element_stride = element_stride_for_layout(meta.layout);
+    if (has_prevoice_count_byte(meta.layout)) {
+        info->element_count = static_cast<int>(base[1]);
+        info->count_is_elements = true;
+    } else {
+        info->element_count = 1 + ((base[1] & 2u) != 0 ? 1 : 0);
+        info->count_is_elements = false;
+    }
+}
+
+bool metadata_map_byte(const Metadata& meta, size_t section, size_t index,
+                       bool basic_voice_map, uint8_t* out) {
+    if (out == nullptr) {
+        return false;
+    }
+    if (basic_voice_map && meta.has_voice_map_appendix) {
+        size_t base = 0;
+        if (section <= 3) {
+            base = meta.voice_map_drum_rows_offset + section * 128;
+        } else if (section >= 7 && section <= 10) {
+            base = meta.voice_map_bank_rows_offset + (section - 7) * 128;
+        }
+        if (base != 0) {
+            if (index >= 128 || base + index >= meta.bytes.size()) {
+                return false;
+            }
+            *out = meta.bytes[base + index];
+            return true;
+        }
+    }
+    if (!in_section(meta, section, index, 1)) {
+        return false;
+    }
+    *out = meta.bytes[meta.section_offsets[section] + index];
+    return true;
+}
+
 const uint8_t* find_prevoice(const Metadata& meta, uint8_t mode,
                              uint8_t bank_msb, uint8_t bank_lsb,
-                             uint8_t program, PreVoiceInfo* info) {
+                             uint8_t program, PreVoiceInfo* info,
+                             bool basic_voice_map) {
     size_t table_section = kSectionXGIndex;
     uint8_t row = 0;
 
     if (mode == 0) {
-        if (!in_section(meta, kSectionGSBankMsb, bank_msb, 1)) {
+        uint8_t mapped = 0;
+        if (!metadata_map_byte(meta, kSectionGSBankMsb, bank_msb,
+                               basic_voice_map, &mapped)) {
             return nullptr;
         }
-        const uint8_t mapped = meta.bytes[meta.section_offsets[kSectionGSBankMsb] + bank_msb];
         if (mapped != 0xFF) {
             row = mapped;
             table_section = kSectionGSIndex;
@@ -58,28 +110,29 @@ const uint8_t* find_prevoice(const Metadata& meta, uint8_t mode,
         }
     } else if (mode == 1) {
         if (bank_msb == 121) {
-            if (!in_section(meta, kSectionXGMelodyLsb, bank_lsb, 1)) {
+            if (!metadata_map_byte(meta, kSectionXGMelodyLsb, bank_lsb,
+                                   basic_voice_map, &row)) {
                 return nullptr;
             }
-            row = meta.bytes[meta.section_offsets[kSectionXGMelodyLsb] + bank_lsb];
-        } else if (meta.big_layout && meta.has_msb48_row && bank_msb == 48) {
+        } else if (meta.has_msb48_row && bank_msb == 48) {
             // SXG-Create-NF "Full" tables carry the MSB 48/LSB bank row in
-            // the MAP2 appendix; 0 selects the silent bank.
+            // the MAP2 appendix; it is shared by both voice maps.
             const size_t p = meta.msb48_row_offset + bank_lsb;
             if (p >= meta.bytes.size()) {
                 return nullptr;
             }
             row = meta.bytes[p];
         } else {
-            if (!in_section(meta, kSectionXGBankMsb, bank_msb, 1)) {
+            uint8_t mapped = 0;
+            if (!metadata_map_byte(meta, kSectionXGBankMsb, bank_msb,
+                                   basic_voice_map, &mapped)) {
                 return nullptr;
             }
-            const uint8_t mapped = meta.bytes[meta.section_offsets[kSectionXGBankMsb] + bank_msb];
             if (mapped == 1) {
-                if (!in_section(meta, kSectionXGBankLsb, bank_lsb, 1)) {
+                if (!metadata_map_byte(meta, kSectionXGBankLsb, bank_lsb,
+                                       basic_voice_map, &row)) {
                     return nullptr;
                 }
-                row = meta.bytes[meta.section_offsets[kSectionXGBankLsb] + bank_lsb];
             } else {
                 row = mapped;
             }
@@ -93,9 +146,9 @@ const uint8_t* find_prevoice(const Metadata& meta, uint8_t mode,
     const size_t table_index = static_cast<size_t>(row) * 128 + program;
     const uint8_t* base = nullptr;
     size_t available = 0;
-    if (meta.big_layout) {
-        // Big layout: 32-bit LE byte offset from voice bank A; bank B follows
-        // bank A in the section-13/14 voice area.
+    if (has_32bit_prevoice_table(meta.layout)) {
+        // 32-bit LE byte offset from voice bank A; bank B follows bank A in
+        // the section-13/14 voice area.
         const size_t table_byte = table_index * 4;
         if (!in_section(meta, table_section, table_byte, 4)) {
             return nullptr;
@@ -137,11 +190,7 @@ const uint8_t* find_prevoice(const Metadata& meta, uint8_t mode,
         available = meta.section_sizes[section] - offset;
     }
     if (info != nullptr) {
-        info->base = base;
-        info->available = available;
-        info->id = base[0];
-        info->flags = base[1];
-        info->element_count = 1 + ((base[1] & 2u) != 0 ? 1 : 0);
+        init_prevoice_info(meta, base, available, info);
     }
     return base;
 }
@@ -155,12 +204,18 @@ const uint8_t* find_drum_ext_voice(const Metadata& meta,
     const size_t voices_base = meta.section_offsets[kSectionPreVoiceBase];
     uint32_t voice_offset = 0;
     size_t voices_size = 0;
-    if (meta.big_layout) {
-        if (descriptor[17] == 0xFF) {
+    if (meta.layout == RomLayout::SxgBig || meta.layout == RomLayout::TyRus ||
+        meta.layout == RomLayout::Vampire) {
+        if (is_internal_drum_descriptor(meta, descriptor)) {
             return nullptr;  // internal sample
         }
-        const size_t index = static_cast<size_t>(descriptor[16]) |
-                             (static_cast<size_t>(descriptor[17]) << 8);
+        size_t index = 0;
+        if (meta.layout == RomLayout::Vampire) {
+            index = static_cast<size_t>(descriptor[16]) |
+                    (static_cast<size_t>(descriptor[17]) << 8);
+        } else {
+            index = descriptor[17];
+        }
         if (!in_section(meta, 6, index * 4, 4)) {
             return nullptr;
         }
@@ -168,7 +223,7 @@ const uint8_t* find_drum_ext_voice(const Metadata& meta,
         voices_size = meta.section_sizes[kSectionPreVoiceBase] +
                       meta.section_sizes[kSectionPreVoiceExt];
     } else {
-        if (descriptor[16] == 0xFF) {
+        if (is_internal_drum_descriptor(meta, descriptor)) {
             return nullptr;  // internal sample
         }
         const size_t index = descriptor[17];
@@ -193,11 +248,13 @@ const uint8_t* prevoice_element(const PreVoiceInfo& pv, int index) {
     if (index < 0 || index >= pv.element_count || pv.base == nullptr) {
         return nullptr;
     }
-    if ((pv.flags & (1u << index)) == 0) {
+    if (!pv.count_is_elements && (pv.flags & (1u << index)) == 0) {
         return nullptr;
     }
-    const size_t offset = 2 + static_cast<size_t>(index) * 78;
-    if (offset + 78 > pv.available) {
+    const size_t stride =
+        pv.element_stride > 0 ? static_cast<size_t>(pv.element_stride) : 78;
+    const size_t offset = 2 + static_cast<size_t>(index) * stride;
+    if (offset + stride > pv.available) {
         return nullptr;
     }
     return pv.base + offset;
@@ -218,11 +275,29 @@ VoiceSampleBounds voice_sample_bounds(const SampleRecord& rec) {
 const SampleRecord* find_sample_record(const Metadata& meta,
                                        const uint8_t* element,
                                        uint8_t note) {
-    if (element == nullptr || element[0] == 0xFF) {
+    if (element == nullptr) {
         return nullptr;
     }
+    size_t wave_index = 0;
+    if (has_16bit_wave_index(meta.layout)) {
+        if (element < meta.bytes.data() ||
+            static_cast<size_t>(element - meta.bytes.data()) + 0x4F >
+                meta.bytes.size()) {
+            return nullptr;
+        }
+        wave_index = static_cast<size_t>(element[0]) |
+                     (static_cast<size_t>(element[0x4E]) << 8);
+        if (wave_index == 0xFFFFu) {
+            return nullptr;
+        }
+    } else {
+        if (element[0] == 0xFF) {
+            return nullptr;
+        }
+        wave_index = element[0];
+    }
     size_t first = 0;
-    if (meta.big_layout) {
+    if (meta.layout == RomLayout::SxgBig) {
         // Full patched-table lookup: three 256-multisample pages. Voices in
         // bank B add 256; voices at/after bank B + wavedata-offset entry 768
         // (page-2 start) add another 256.
@@ -230,7 +305,6 @@ const SampleRecord* find_sample_record(const Metadata& meta,
         const size_t voices_size = meta.section_sizes[kSectionPreVoiceBase] +
                                    meta.section_sizes[kSectionPreVoiceExt];
         const size_t entry_count = meta.section_sizes[kSectionSampleIndex] / 4;
-        size_t wave_index = element[0];
         if (voices_base <= meta.bytes.size() &&
             static_cast<size_t>(element - meta.bytes.data()) >= voices_base &&
             static_cast<size_t>(element - meta.bytes.data()) <
@@ -257,17 +331,40 @@ const SampleRecord* find_sample_record(const Metadata& meta,
         const uint32_t selector =
             le32_at(meta.bytes, meta.section_offsets[kSectionSampleIndex] + wave_index * 4);
         first = static_cast<size_t>(selector) / 16;
+    } else if (has_32bit_sample_table(meta.layout)) {
+        // TyRUS/Vampire section 15 holds direct 32-bit byte offsets into
+        // section 16 (0 = unused).
+        if (!in_section(meta, kSectionSampleIndex, wave_index * 4, 4)) {
+            return nullptr;
+        }
+        const uint32_t offset =
+            le32_at(meta.bytes, meta.section_offsets[kSectionSampleIndex] + wave_index * 4);
+        if (offset == 0 || offset % 16 != 0 ||
+            offset + 16 > meta.section_sizes[kSectionSampleRecords]) {
+            return nullptr;
+        }
+        first = static_cast<size_t>(offset) / 16;
     } else {
-        if (!in_section(meta, kSectionSampleIndex, static_cast<size_t>(element[0]) * 2, 2)) {
+        if (!in_section(meta, kSectionSampleIndex, wave_index * 2, 2)) {
             return nullptr;
         }
         const uint16_t selector =
             le16_at(meta.bytes, meta.section_offsets[kSectionSampleIndex] +
-                                    static_cast<size_t>(element[0]) * 2);
-        first = selector >> 4;
+                                    wave_index * 2);
+        if (is_variant_layout(meta.layout)) {
+            if (selector == 0xFFFFu || selector % 16 != 0) {
+                return nullptr;
+            }
+            first = static_cast<size_t>(selector) / 16;
+        } else {
+            first = selector >> 4;
+        }
     }
     const size_t sec16 = meta.section_offsets[kSectionSampleRecords];
     for (size_t i = first; i < meta.records.size(); ++i) {
+        if (i * 16 + 16 > meta.section_sizes[kSectionSampleRecords]) {
+            break;
+        }
         const uint8_t raw15 = meta.bytes[sec16 + i * 16 + 15];
         if ((raw15 & 0x7Fu) < note && static_cast<int8_t>(raw15) >= 0) {
             continue;

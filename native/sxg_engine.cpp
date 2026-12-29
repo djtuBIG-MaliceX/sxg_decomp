@@ -1510,24 +1510,16 @@ bool in_section(const Metadata& meta, size_t section, size_t offset,
 // XG bank-row maps from metadata sections 8 (MSB map), 9 (LSB map) and
 // 10 (GM2 MSB 121 LSB map). Mirrors find_prevoice()'s mode-1 selection.
 bool xg_bank_row(const Metadata& meta, uint8_t bank_msb, uint8_t bank_lsb,
-                 uint8_t* row) {
+                 uint8_t* row, bool basic_voice_map = false) {
     if (bank_msb == 121) {
-        if (!in_section(meta, 10, bank_lsb, 1)) {
-            return false;
-        }
-        *row = meta.bytes[meta.section_offsets[10] + bank_lsb];
-        return true;
+        return metadata_map_byte(meta, 10, bank_lsb, basic_voice_map, row);
     }
-    if (!in_section(meta, 8, bank_msb, 1)) {
+    uint8_t mapped = 0;
+    if (!metadata_map_byte(meta, 8, bank_msb, basic_voice_map, &mapped)) {
         return false;
     }
-    const uint8_t mapped = meta.bytes[meta.section_offsets[8] + bank_msb];
     if (mapped == 1) {
-        if (!in_section(meta, 9, bank_lsb, 1)) {
-            return false;
-        }
-        *row = meta.bytes[meta.section_offsets[9] + bank_lsb];
-        return true;
+        return metadata_map_byte(meta, 9, bank_lsb, basic_voice_map, row);
     }
     *row = mapped;
     return true;
@@ -1537,25 +1529,18 @@ bool xg_bank_row(const Metadata& meta, uint8_t bank_msb, uint8_t bank_lsb,
 // program-to-kit-block maps (GS, XG bank 127, SFX bank 126, GM2/GS bank 120).
 bool drum_map_block(const Metadata& meta, uint8_t voice_mode,
                     uint8_t bank_msb, uint8_t bank_lsb, int program,
-                    size_t* block) {
+                    size_t* block, bool basic_voice_map = false) {
     if (program < 0 || program >= 128) {
         return false;
     }
-    if (meta.big_layout) {
-        size_t row = (voice_mode == 0) ? 0 : 1;
-        if (voice_mode != 0) {
-            if (bank_msb == 126) row = 2;
-            else if (bank_msb == 120) row = 3;
-        }
-        if (!in_section(meta, row, static_cast<size_t>(program), 1)) {
-            return false;
-        }
-        *block =
-            meta.bytes[meta.section_offsets[row] + static_cast<size_t>(program)];
-        return true;
-    }
     size_t section = 1;
-    if (voice_mode == 0) {
+    if (meta.layout == RomLayout::SxgBig) {
+        section = (voice_mode == 0) ? 0 : 1;
+        if (voice_mode != 0) {
+            if (bank_msb == 126) section = 2;
+            else if (bank_msb == 120) section = 3;
+        }
+    } else if (voice_mode == 0) {
         section = 0;
     } else if (bank_msb == 126) {
         if (bank_lsb != 0) {
@@ -1566,25 +1551,29 @@ bool drum_map_block(const Metadata& meta, uint8_t voice_mode,
     } else if (bank_msb == 120) {
         section = 3;
     }
-    if (!in_section(meta, section, static_cast<size_t>(program), 1)) {
+    uint8_t mapped = 0;
+    if (!metadata_map_byte(meta, section, static_cast<size_t>(program),
+                           basic_voice_map, &mapped)) {
         return false;
     }
-    *block =
-        meta.bytes[meta.section_offsets[section] + static_cast<size_t>(program)];
+    *block = mapped;
     return true;
 }
 
 bool drum_program_valid(const Metadata& meta, uint8_t voice_mode,
-                        uint8_t bank_msb, uint8_t bank_lsb, int program) {
+                        uint8_t bank_msb, uint8_t bank_lsb, int program,
+                        bool basic_voice_map = false) {
     size_t block = 0;
-    if (!drum_map_block(meta, voice_mode, bank_msb, bank_lsb, program, &block)) {
+    if (!drum_map_block(meta, voice_mode, bank_msb, bank_lsb, program, &block,
+                        basic_voice_map)) {
         return false;
     }
     if (program == 0) {
         return true;
     }
     size_t base_block = 0;
-    if (!drum_map_block(meta, voice_mode, bank_msb, bank_lsb, 0, &base_block)) {
+    if (!drum_map_block(meta, voice_mode, bank_msb, bank_lsb, 0, &base_block,
+                        basic_voice_map)) {
         return false;
     }
     return block != base_block;
@@ -1606,13 +1595,13 @@ bool drum_lookup(const Metadata& meta, int program, int note,
                  SampleRecord& rec, int& pitch_cents, int& release_base,
                  const uint8_t** descriptor_out = nullptr,
                  uint8_t voice_mode = 1, uint8_t bank_msb = 0x7F,
-                 uint8_t bank_lsb = 0) {
+                 uint8_t bank_lsb = 0, bool basic_voice_map = false) {
     if (program < 0 || program >= 128 || note < 13 || note > 91) {
         return false;
     }
     size_t block_index = 0;
     if (!drum_map_block(meta, voice_mode, bank_msb, bank_lsb, program,
-                        &block_index)) {
+                        &block_index, basic_voice_map)) {
         if (!meta.big_layout) {
             return false;
         }
@@ -1639,30 +1628,7 @@ bool drum_lookup(const Metadata& meta, int program, int note,
         meta.bytes.data() + meta.section_offsets[5] + desc_offset;
     if (descriptor_out != nullptr) *descriptor_out = d;
 
-    rec = SampleRecord{};
-    if (meta.big_layout) {
-        // Big layout: 24-bit start/loop lengths and a 30-bit byte address
-        // with the sample format in the address word's top two bits.
-        rec.a_before = (static_cast<uint32_t>(d[18]) << 16) |
-                       (static_cast<uint32_t>(d[19]) << 8) | d[20];
-        rec.b_after = (static_cast<uint32_t>(d[21]) << 16) |
-                      (static_cast<uint32_t>(d[22]) << 8) | d[23];
-        const uint32_t address =
-            (static_cast<uint32_t>(d[24]) << 24) |
-            (static_cast<uint32_t>(d[25]) << 16) |
-            (static_cast<uint32_t>(d[26]) << 8) | d[27];
-        rec.anchor = address & 0x3FFFFFFFu;
-        rec.flags12 = static_cast<uint8_t>((address >> 24) & 0x80u);
-        rec.byte13 = d[28];
-    } else {
-        rec.a_before = (static_cast<uint32_t>(d[19]) << 8) | d[20];
-        rec.b_after = (static_cast<uint32_t>(d[21]) << 16) |
-                      (static_cast<uint32_t>(d[22]) << 8) | d[23];
-        rec.anchor = (static_cast<uint32_t>(d[24]) << 16) |
-                     (static_cast<uint32_t>(d[25]) << 8) | d[26];
-        rec.flags12 = d[27];
-        rec.byte13 = d[28];
-    }
+    decode_drum_sample_record(meta, d, rec);
     rec.key_low = static_cast<uint8_t>(note);
     rec.key_high = static_cast<uint8_t>(note);
     rec.base_key_candidate = d[1];
@@ -1671,9 +1637,13 @@ bool drum_lookup(const Metadata& meta, int program, int note,
 
     const int8_t tuning = static_cast<int8_t>(d[29]);
     const int8_t pitch_byte = static_cast<int8_t>(d[1] - 64);
-    // Root key moved from +0x12 to +0x0A in the big drum descriptor.
-    const int root_key = meta.big_layout ? static_cast<int>(d[10])
-                                         : static_cast<int>(d[18]);
+    // Root key moved from +0x12 to +0x0A in the big/patched drum descriptor
+    // (SXG-Create-NF, TyRUS, Vampire); RU/YmF and classic keep +0x12.
+    const bool big_root = meta.layout == RomLayout::SxgBig ||
+                          meta.layout == RomLayout::TyRus ||
+                          meta.layout == RomLayout::Vampire;
+    const int root_key = big_root ? static_cast<int>(d[10])
+                                  : static_cast<int>(d[18]);
     // The generated per-key table always contributes p28[0] = p28[1] = 64.
     const int v6 = static_cast<int>(tuning) + 64 - root_key;
     pitch_cents = 100 * v6 + static_cast<int>(pitch_byte);
@@ -4117,6 +4087,9 @@ void NativeEngine::configure(const ParamTables& param_tables,
                              const std::vector<uint8_t>& wave,
                              const Metadata* metadata) {
     metadata_ = metadata;
+    mu_basic_voice_map_ =
+        metadata != nullptr && metadata->has_voice_map_appendix &&
+        metadata->voice_map_default_basic;
     params_ = VoiceParamEngine{};
     params_.tables = &param_tables;
     params_.rate_hz = 22050;
@@ -4210,6 +4183,15 @@ void NativeEngine::configure(const ParamTables& param_tables,
     out_state_[1] = 0.0f;
     reset_xg_effects();
     update_effect_config();
+}
+
+void NativeEngine::set_mu_basic_voice_map(bool basic) {
+    mu_basic_voice_map_ = basic;
+    if (metadata_ != nullptr) {
+        for (int ch = 0; ch < 16; ++ch) {
+            resolve_active_patch(ch);
+        }
+    }
 }
 
 void NativeEngine::reset_voices() {
@@ -5831,10 +5813,11 @@ void NativeEngine::resolve_active_patch(int channel) {
         uint8_t& saved =
             (msb == 127) ? p.saved_drum_program_127 : p.saved_drum_program_120;
         uint8_t chosen = pending_program;
-        if (!drum_program_valid(*metadata_, voice_mode_, msb, 0, chosen)) {
+        if (!drum_program_valid(*metadata_, voice_mode_, msb, 0, chosen,
+                                mu_basic_voice_map_)) {
             chosen = saved;
             if (!drum_program_valid(*metadata_, voice_mode_, msb, 0,
-                                    chosen)) {
+                                    chosen, mu_basic_voice_map_)) {
                 chosen = 0;
             }
         }
@@ -5857,17 +5840,20 @@ void NativeEngine::resolve_active_patch(int channel) {
     if (msb == 0) {
         uint8_t row = 0xFF;
         uint8_t base_row = 0xFF;
-        const bool have_row = xg_bank_row(*metadata_, 0, lsb, &row);
-        const bool have_base = xg_bank_row(*metadata_, 0, 0, &base_row);
+        const bool have_row =
+            xg_bank_row(*metadata_, 0, lsb, &row, mu_basic_voice_map_);
+        const bool have_base =
+            xg_bank_row(*metadata_, 0, 0, &base_row, mu_basic_voice_map_);
         const bool assigned = have_row && have_base && row != base_row;
         uint8_t active_lsb = assigned ? lsb : p.saved_bank0_lsb;
         PreVoiceInfo info{};
         const uint8_t* pre = find_prevoice(*metadata_, voice_mode_, 0,
-                                           active_lsb, pending_program, &info);
+                                           active_lsb, pending_program, &info,
+                                           mu_basic_voice_map_);
         if (pre == nullptr) {
             active_lsb = 0;
             pre = find_prevoice(*metadata_, voice_mode_, 0, 0,
-                                pending_program, &info);
+                                pending_program, &info, mu_basic_voice_map_);
         }
         if (assigned) {
             p.saved_bank0_lsb = lsb;
@@ -5881,16 +5867,18 @@ void NativeEngine::resolve_active_patch(int channel) {
     // assigned row already alias the bank's LSB 0 capital tone.
     if (msb == 121) {
         uint8_t row = 0;
-        const bool have_row = xg_bank_row(*metadata_, 121, lsb, &row);
+        const bool have_row =
+            xg_bank_row(*metadata_, 121, lsb, &row, mu_basic_voice_map_);
         const bool assigned = have_row && row != 0;
         uint8_t active_lsb = assigned ? lsb : p.saved_bank121_lsb;
         PreVoiceInfo info{};
         const uint8_t* pre = find_prevoice(*metadata_, voice_mode_, 121,
-                                           active_lsb, pending_program, &info);
+                                           active_lsb, pending_program, &info,
+                                           mu_basic_voice_map_);
         if (pre == nullptr) {
             active_lsb = 0;
             pre = find_prevoice(*metadata_, voice_mode_, 121, 0,
-                                pending_program, &info);
+                                pending_program, &info, mu_basic_voice_map_);
         }
         if (assigned) {
             p.saved_bank121_lsb = lsb;
@@ -5903,7 +5891,8 @@ void NativeEngine::resolve_active_patch(int channel) {
     // the GM bank 0/0 tone (the legacy note_on fallback did that by mistake).
     PreVoiceInfo info{};
     const uint8_t* pre = find_prevoice(*metadata_, voice_mode_, msb, lsb,
-                                       pending_program, &info);
+                                       pending_program, &info,
+                                       mu_basic_voice_map_);
     set_active(msb, lsb, pending_program, pre != nullptr);
 }
 
@@ -6145,7 +6134,8 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         }
         if (!drum_lookup(*metadata_, active_program, note, drum_record,
                          drum_pitch_cents, drum_release_base, &drum_descriptor,
-                         voice_mode_, active_msb, active_lsb)) {
+                         voice_mode_, active_msb, active_lsb,
+                         mu_basic_voice_map_)) {
             return false;
         }
         // Classic and big SXG-Create-NF tables resolve drum keys whose
@@ -6157,11 +6147,8 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                 find_drum_ext_voice(*metadata_, drum_descriptor, &ext_available);
             if (ext_voice != nullptr && ext_available >= 2) {
                 PreVoiceInfo ext_info{};
-                ext_info.base = ext_voice;
-                ext_info.available = ext_available;
-                ext_info.id = ext_voice[0];
-                ext_info.flags = ext_voice[1];
-                ext_info.element_count = 1 + ((ext_voice[1] & 2u) != 0 ? 1 : 0);
+                init_prevoice_info(*metadata_, ext_voice, ext_available,
+                                   &ext_info);
                 for (int i = 0; i < ext_info.element_count && element_count < 2; ++i) {
                     const uint8_t* e = prevoice_element(ext_info, i);
                     if (e == nullptr) continue;
@@ -6193,10 +6180,12 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
     } else {
         const uint8_t* pre = find_prevoice(*metadata_, voice_mode_,
                                            active_msb, active_lsb,
-                                           active_program, &pre_info);
+                                           active_program, &pre_info,
+                                           mu_basic_voice_map_);
         if (pre == nullptr && (active_msb == 0 || active_msb == 121)) {
             pre = find_prevoice(*metadata_, voice_mode_, active_msb, 0,
-                                active_program, &pre_info);
+                                active_program, &pre_info,
+                                mu_basic_voice_map_);
         }
         if (pre == nullptr) {
             return false;
@@ -6533,8 +6522,11 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             uint32_t a = rec->a_before;
             if (elem != nullptr) {
                 const uint32_t pitch_term =
-                    static_cast<uint32_t>(elem[76]) |
-                    (static_cast<uint32_t>(elem[75]) << 7);
+                    has_wide_pitch_trim(metadata_->layout)
+                        ? ((static_cast<uint32_t>(elem[75]) << 8) |
+                           static_cast<uint32_t>(elem[76]))
+                        : (static_cast<uint32_t>(elem[76]) |
+                           (static_cast<uint32_t>(elem[75]) << 7));
                 a = a > pitch_term ? a - pitch_term : 0;
             }
             put_u32(*voice, 320, a);

@@ -13,6 +13,11 @@ namespace sxg {
 
 namespace {
 
+uint16_t be16(const uint8_t* p) {
+    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) |
+                                 static_cast<uint16_t>(p[1]));
+}
+
 uint32_t be24(const uint8_t* p) {
     return (static_cast<uint32_t>(p[0]) << 16) |
            (static_cast<uint32_t>(p[1]) << 8) |
@@ -59,9 +64,126 @@ std::vector<std::pair<size_t, size_t>> union_ranges(
     return out;
 }
 
+bool depth_matches(int bit_depth, bool is_8bit) {
+    if (bit_depth == 8) return is_8bit;
+    if (bit_depth == 16) return !is_8bit;
+    return true;
+}
+
+void append_sample_range(
+    std::vector<std::pair<size_t, size_t>>& ranges,
+    const SampleRecord& rec, int bit_depth, size_t wave_size) {
+    if (!depth_matches(bit_depth, rec.is_8bit())) {
+        return;
+    }
+    const int64_t start_signed = rec.start_signed();
+    if (start_signed < 0) {
+        return;
+    }
+    const size_t start = static_cast<size_t>(start_signed);
+    const uint64_t end_signed = static_cast<uint64_t>(rec.anchor) +
+                                static_cast<uint64_t>(rec.scale()) *
+                                    static_cast<uint64_t>(rec.b_after);
+    if (start >= wave_size || end_signed <= start) {
+        return;
+    }
+    const size_t end = end_signed > wave_size
+                           ? wave_size
+                           : static_cast<size_t>(end_signed);
+    if (end > start) {
+        ranges.emplace_back(start, end);
+    }
+}
+
+// Variant banks embed names and headers inside section 16, so only records
+// reachable from the section-15 wave index chains (plus internal drum
+// descriptors referenced by kit blocks) are real sample regions. Walking all
+// 16-byte chunks would treat names/text as sample bounds and corrupt valid
+// samples when applying the stage-1/unsigned conversions.
+std::vector<std::pair<size_t, size_t>> variant_sample_ranges(
+    const Metadata& meta, int bit_depth, size_t wave_size) {
+    std::vector<std::pair<size_t, size_t>> ranges;
+    const size_t sec15_off = meta.section_offsets[15];
+    const size_t sec15_size = meta.section_sizes[15];
+    const size_t sec16_off = meta.section_offsets[16];
+    const size_t sec16_size = meta.section_sizes[16];
+    if (sec16_off > meta.bytes.size() ||
+        sec16_size > meta.bytes.size() - sec16_off) {
+        return ranges;
+    }
+    const bool table32 = has_32bit_sample_table(meta.layout);
+    const size_t entry_size = table32 ? 4 : 2;
+    if (sec15_off <= meta.bytes.size() &&
+        sec15_size <= meta.bytes.size() - sec15_off) {
+        for (size_t idx = 0; idx * entry_size + entry_size <= sec15_size;
+             ++idx) {
+            const uint8_t* p = meta.bytes.data() + sec15_off + idx * entry_size;
+            const uint32_t offset =
+                table32 ? le32(p)
+                        : static_cast<uint32_t>(p[0] | (p[1] << 8));
+            // TyRUS/Vampire use 0 for "unused"; RU/YmF store 16-bit byte
+            // offsets where 0 is a valid pointer to sample record 0.
+            if ((table32 && offset == 0) || offset >= sec16_size) {
+                continue;
+            }
+            size_t off = offset;
+            for (size_t steps = 0; steps < 512 && off + 16 <= sec16_size;
+                 ++steps) {
+                const size_t record_index = off / 16;
+                if (record_index < meta.records.size()) {
+                    append_sample_range(ranges, meta.records[record_index],
+                                        bit_depth, wave_size);
+                }
+                const uint8_t raw_high = meta.bytes[sec16_off + off + 15];
+                if ((raw_high & 0x80u) != 0 ||
+                    (raw_high & 0x7Fu) >= 127u) {
+                    break;
+                }
+                off += 16;
+            }
+        }
+    }
+    // Internal section-5 drum samples referenced by kit blocks.
+    const size_t sec4_off = meta.section_offsets[4];
+    const size_t sec4_size = meta.section_sizes[4];
+    const size_t sec5_off = meta.section_offsets[5];
+    const size_t sec5_size = meta.section_sizes[5];
+    if (sec4_off <= meta.bytes.size() &&
+        sec4_size <= meta.bytes.size() - sec4_off &&
+        sec5_off <= meta.bytes.size() &&
+        sec5_size <= meta.bytes.size() - sec5_off) {
+        std::vector<uint8_t> seen(sec5_size, 0);
+        const size_t block_count = sec4_size / 256;
+        for (size_t block = 0; block < block_count; ++block) {
+            const uint8_t* kit = meta.bytes.data() + sec4_off + block * 256;
+            for (size_t note = 0; note < 128; ++note) {
+                const uint16_t doff = static_cast<uint16_t>(
+                    kit[note * 2] | (kit[note * 2 + 1] << 8));
+                if (doff == 0xFFFFu || doff + 30 > sec5_size ||
+                    seen[doff] != 0) {
+                    continue;
+                }
+                seen[doff] = 1;
+                const uint8_t* d =
+                    meta.bytes.data() + sec5_off + doff;
+                if (!is_internal_drum_descriptor(meta, d)) {
+                    continue;
+                }
+                SampleRecord rec;
+                decode_drum_sample_record(meta, d, rec);
+                append_sample_range(ranges, rec, bit_depth, wave_size);
+            }
+        }
+    }
+    return union_ranges(std::move(ranges));
+}
+
 std::vector<std::pair<size_t, size_t>> sample_ranges(const Metadata& meta,
                                                       int bit_depth,
                                                       size_t wave_size) {
+    if (is_variant_layout(meta.layout)) {
+        return variant_sample_ranges(meta, bit_depth, wave_size);
+    }
     std::vector<std::pair<size_t, size_t>> ranges;
     for (const auto& rec : meta.records) {
         if (bit_depth == 8 && !rec.is_8bit()) {
@@ -221,6 +343,21 @@ Metadata Metadata::parse(const std::vector<uint8_t>& data) {
     meta.wave_name = c_string(data.data() + 0x10, 16);
     meta.header_flags = data[0x1F];
 
+    if (meta.magic.rfind("S-YXG2018", 0) == 0) {
+        meta.layout = RomLayout::Sxg2018Ru;
+    } else if (meta.magic.rfind("TyRUS", 0) == 0) {
+        meta.layout = RomLayout::TyRus;
+    } else if (meta.magic.rfind("Vampire", 0) == 0) {
+        meta.layout = RomLayout::Vampire;
+    } else if (meta.magic.rfind("YmF-724", 0) == 0) {
+        meta.layout = RomLayout::Ymf724;
+    } else if (is_big_layout_magic(meta.magic) ||
+               meta.section_sizes[15] > 256 * 2) {
+        meta.layout = RomLayout::SxgBig;
+    } else {
+        meta.layout = RomLayout::Classic;
+    }
+
     size_t offset = 0x64;
     for (size_t i = 0; i < 17; ++i) {
         meta.section_sizes[i] = le32(data.data() + 0x20 + i * 4);
@@ -231,15 +368,24 @@ Metadata Metadata::parse(const std::vector<uint8_t>& data) {
         throw std::runtime_error("metadata section table extends past end of file");
     }
     const size_t table_end = offset;
-    meta.big_layout = is_big_layout_magic(meta.magic) ||
-                      meta.section_sizes[15] > 256 * 2;
+    meta.big_layout = meta.layout == RomLayout::SxgBig;
 
-    // SXG-Create-NF big tables may append a MAP2 voice-map appendix with the
-    // shared MSB 48/LSB bank row at +0x408. Keep it available for lookup.
+    // SXG-Create-NF big tables may append a MAP2 voice-map appendix:
+    //   +0x04    default map (0 = MU Native, 1 = MU Basic)
+    //   +0x05    nonzero when the MSB 48/LSB row exists at +0x408
+    //   +0x08    4 x 128 drum program rows (GS/XG/SFX/GM2)
+    //   +0x208   4 x 128 bank map rows (GS/SFX/XG/GM2)
+    //   +0x408   128-byte MSB 48/LSB bank row
     if (table_end + 8 <= data.size() &&
         std::memcmp(data.data() + table_end, "MAP2", 4) == 0) {
         meta.has_voice_map2 = true;
         meta.voice_map2_offset = table_end;
+        meta.voice_map_default_basic = data[table_end + 4] != 0;
+        if (table_end + 0x408 <= data.size()) {
+            meta.has_voice_map_appendix = true;
+            meta.voice_map_drum_rows_offset = table_end + 8;
+            meta.voice_map_bank_rows_offset = table_end + 0x208;
+        }
         if (data[table_end + 5] != 0 &&
             table_end + 0x408 + 128 <= data.size()) {
             meta.has_msb48_row = true;
@@ -262,8 +408,15 @@ Metadata Metadata::parse(const std::vector<uint8_t>& data) {
         rec.tone_candidate = r[2];
         rec.a_before = be24(r + 3);
         rec.b_after = be24(r + 6);
-        if (meta.big_layout) {
-            rec.anchor = be32(r + 9);
+        if (has_big_sample_record(meta.layout)) {
+            uint64_t anchor = be32(r + 9);
+            if (meta.layout == RomLayout::Vampire) {
+                // Vampire anchors are 16-bit sample frame offsets.
+                anchor *= 2u;
+            }
+            rec.anchor = anchor > 0xFFFFFFFFull
+                             ? 0xFFFFFFFFu
+                             : static_cast<uint32_t>(anchor);
             rec.flags12 = r[13];
             rec.byte13 = 0;
         } else {
@@ -276,6 +429,87 @@ Metadata Metadata::parse(const std::vector<uint8_t>& data) {
         meta.records.push_back(rec);
     }
     return meta;
+}
+
+const char* rom_layout_name(RomLayout layout) {
+    switch (layout) {
+        case RomLayout::Classic: return "classic";
+        case RomLayout::SxgBig: return "sxg-big";
+        case RomLayout::Sxg2018Ru: return "s-yxg2018ru";
+        case RomLayout::TyRus: return "tyrus";
+        case RomLayout::Vampire: return "vampire";
+        case RomLayout::Ymf724: return "ymf-724";
+    }
+    return "unknown";
+}
+
+bool is_internal_drum_descriptor(const Metadata& meta,
+                                 const uint8_t* descriptor) {
+    switch (meta.layout) {
+        case RomLayout::SxgBig:
+        case RomLayout::Vampire:
+            return descriptor[17] == 0xFF;
+        default:
+            return descriptor[16] == 0xFF;
+    }
+}
+
+void decode_drum_sample_record(const Metadata& meta, const uint8_t* d,
+                               SampleRecord& record) {
+    record = SampleRecord{};
+    switch (meta.layout) {
+        case RomLayout::Classic:
+            record.a_before = be16(d + 19);
+            record.b_after = be24(d + 21);
+            record.anchor = be24(d + 24);
+            record.flags12 = d[27];
+            record.byte13 = d[28];
+            break;
+        case RomLayout::SxgBig: {
+            record.a_before = be24(d + 18);
+            record.b_after = be24(d + 21);
+            const uint32_t address = be32(d + 24);
+            record.anchor = address & 0x3FFFFFFFu;
+            record.flags12 =
+                (address & 0x80000000u) != 0 ? 0x80u : 0u;
+            record.byte13 = d[28];
+            break;
+        }
+        case RomLayout::Sxg2018Ru:
+            record.a_before = be24(d + 19);
+            record.b_after = be16(d + 22);
+            record.anchor = be32(d + 24);
+            record.flags12 = 0;
+            record.byte13 = d[28];
+            break;
+        case RomLayout::TyRus: {
+            record.a_before = be24(d + 18);
+            record.b_after = be24(d + 21);
+            record.anchor = be24(d + 24);
+            record.flags12 = 0;
+            record.byte13 = d[28];
+            break;
+        }
+        case RomLayout::Vampire: {
+            record.a_before = be24(d + 18);
+            record.b_after = be24(d + 21);
+            uint64_t anchor = be24(d + 24);
+            anchor *= 2u;  // 16-bit sample frames -> bytes
+            record.anchor = anchor > 0xFFFFFFFFull
+                                ? 0xFFFFFFFFu
+                                : static_cast<uint32_t>(anchor);
+            record.flags12 = 0;
+            record.byte13 = d[28];
+            break;
+        }
+        case RomLayout::Ymf724:
+            record.a_before = be16(d + 19);
+            record.b_after = be16(d + 21);
+            record.anchor = be32(d + 23);
+            record.flags12 = d[27];
+            record.byte13 = d[28];
+            break;
+    }
 }
 
 std::vector<uint8_t> stage1_decrypt(const std::vector<uint8_t>& encrypted) {
@@ -327,8 +561,39 @@ DecodedWave decode_wave(const Metadata& meta, const std::vector<uint8_t>& input,
     if (format == "upcm" || format == "unsigned") {
         return {unsigned_from_plain_pcm(meta, input), "upcm"};
     }
+    const auto variant_pcm = [&]() {
+        std::vector<uint8_t> out = input;
+        for (const auto& [start, end] : sample_ranges(meta, 8, out.size())) {
+            for (size_t i = start; i < end; ++i) {
+                out[i] ^= 0x80u;
+            }
+        }
+        // TyRUS's patched 16-bit sample reader returns ~word (XOR 0xFFFF)
+        // instead of signed PCM; the engine's dry mix stage then restores
+        // positive polarity. Canonical PCM stores the reader's inverted word
+        // so the shared NativeEngine produces the same audible phase.
+        if (meta.layout == RomLayout::TyRus) {
+            for (const auto& [start, end] :
+                 sample_ranges(meta, 16, out.size())) {
+                for (size_t i = start; i < end; ++i) {
+                    out[i] ^= 0xFFu;
+                }
+            }
+        }
+        return out;
+    };
+    if (format == "variant") {
+        return {variant_pcm(), "variant-pcm"};
+    }
     if (format != "auto") {
         throw std::runtime_error("unknown format: " + format);
+    }
+    // Hacked VST banks pair with plain PCM waves: signed 16-bit LE and
+    // unsigned 8-bit (format bit 7). Only the 8-bit regions need the 0x80
+    // center shift; skip the smoothness detector because their tables are
+    // huge and section 16 contains non-sample strings.
+    if (has_variant_pcm(meta.layout)) {
+        return {variant_pcm(), "variant-pcm"};
     }
 
     // SXG-Create-NF unencrypted tables set header 0x1F bit 0 and pair with

@@ -114,6 +114,13 @@ public:
                    const Metadata* metadata = nullptr);
     void reset_voices();
     void set_metadata(const Metadata* metadata) { metadata_ = metadata; }
+    // SXG-Create-NF MAP2 appendix voice map switch: false selects the native
+    // MU100-style map, true swaps drum/bank rows to the MU Basic map.
+    void set_mu_basic_voice_map(bool basic);
+    bool mu_basic_voice_map() const { return mu_basic_voice_map_; }
+    bool has_mu_basic_voice_map() const {
+        return metadata_ != nullptr && metadata_->has_voice_map_appendix;
+    }
     void set_sample_rate(int rate_hz);
     static constexpr int kMinPolyphony = 32;
     static constexpr int kMaxPolyphony = 512;
@@ -378,6 +385,7 @@ private:
     uint32_t mode2_smooth_schedule_index_ = 0;
     bool allow_extended_pitch_bend_ = false;
     bool fast_midi_mode_ = false;
+    bool mu_basic_voice_map_ = false;
     bool fix_broken_legato_porta_ = true;
     bool reverb_enabled_ = true;
     bool chorus_enabled_ = true;
