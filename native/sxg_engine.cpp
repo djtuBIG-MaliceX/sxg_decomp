@@ -4087,9 +4087,11 @@ void NativeEngine::configure(const ParamTables& param_tables,
                              const std::vector<uint8_t>& wave,
                              const Metadata* metadata) {
     metadata_ = metadata;
-    mu_basic_voice_map_ =
-        metadata != nullptr && metadata->has_voice_map_appendix &&
-        metadata->voice_map_default_basic;
+    if (!mu_basic_voice_map_explicit_) {
+        mu_basic_voice_map_ =
+            metadata != nullptr && metadata->has_voice_map_appendix &&
+            metadata->voice_map_default_basic;
+    }
     params_ = VoiceParamEngine{};
     params_.tables = &param_tables;
     params_.rate_hz = 22050;
@@ -4187,6 +4189,7 @@ void NativeEngine::configure(const ParamTables& param_tables,
 
 void NativeEngine::set_mu_basic_voice_map(bool basic) {
     mu_basic_voice_map_ = basic;
+    mu_basic_voice_map_explicit_ = true;
     if (metadata_ != nullptr) {
         for (int ch = 0; ch < 16; ++ch) {
             resolve_active_patch(ch);

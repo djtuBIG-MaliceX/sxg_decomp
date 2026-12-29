@@ -70,6 +70,11 @@ struct NativeConfig {
     bool chorus = true;
     bool variation = true;
 
+    // Optional SXG-Create-NF MU tone-map override (MUBasic / mu_basic_voice_map):
+    // true selects the MU Basic rows from the MAP2 appendix, false selects
+    // MU Native rows. Absent keeps the table's MAP2 default.
+    std::optional<bool> mu_basic_voice_map;
+
     // Optional native defaults:
     //   polyphony = 512
     //   meta_bank = sxgbin41.tbl

@@ -27,11 +27,11 @@ int usage() {
     std::cerr << "usage:\n"
               << "  sxg_native_tool rom-info <sxgbinN.tbl|sxgbnw6l.tbl>\n"
               << "  sxg_native_tool rom-decode <meta.tbl> <wave_or_upcm> <out.bin> "
-                 "[auto|encrypted|stage1|plain|upcm|sgp2-runtime]\n"
+                 "[auto|variant|encrypted|stage1|plain|upcm|sgp2-runtime]\n"
               << "  sxg_native_tool smf-info <song.mid>\n"
               << "  sxg_native_tool sys-decode <sxgmasys.tbl> <out.bin>\n"
               << "  sxg_native_tool prevoice <sxgbinN.tbl> <mode> <bank_msb> <bank_lsb> "
-                 "<program> <note>\n"
+                 "<program> <note> [--basic]\n"
               << "  sxg_native_tool sgp2-voice <sxgbnw6l.tbl> <voice_index>\n"
               << "  sxg_native_tool sgp2-sample <sxgbnw6l.tbl> <sample_index>\n"
               << "  sxg_native_tool sgp2-lookup <sxgbnw6l.tbl> <msb> <lsb> <program> "
@@ -39,7 +39,7 @@ int usage() {
               << "  sxg_native_tool sysex-info <song.mid>\n"
               << "  sxg_native_tool midi-state <song.mid>\n"
               << "  sxg_native_tool native-render <sxgbin4.tbl|sxgbnw6l.tbl> <sxgwave4.tbl|sxgdat6l.tbl> "
-                 "<song.mid> <out.wav> [rate] [--fast-midi]\n"
+                 "<song.mid> <out.wav> [rate] [--fast-midi] [--mu-basic|--mu-native]\n"
               << "  sxg_native_tool sgp2-render <sxgbnw6l.tbl> <sxgdat6l.tbl> "
                  "<song.mid> <out.wav> [rate] [poly]\n";
     return 2;
@@ -147,7 +147,13 @@ int cmd_rom_info(const std::string& meta_path) {
     }
     std::cout << "metadata: " << meta_path << "\n";
     std::cout << "  magic: " << meta.magic << "\n";
-    std::cout << "  layout: " << (meta.big_layout ? "big" : "classic") << "\n";
+    std::cout << "  layout: " << sxg::rom_layout_name(meta.layout) << "\n";
+    if (meta.has_voice_map2) {
+        std::cout << "  voice_map2: default="
+                  << (meta.voice_map_default_basic ? "MU Basic" : "MU Native")
+                  << " appendix=" << (meta.has_voice_map_appendix ? "yes" : "no")
+                  << " msb48=" << (meta.has_msb48_row ? "yes" : "no") << "\n";
+    }
     std::cout << "  wave: " << meta.wave_name << "\n";
     std::cout << "  records: " << meta.records.size()
               << " (8-bit " << eight << ", 16-bit " << sixteen << ")\n";
@@ -443,7 +449,8 @@ int cmd_sysex_info(const std::string& midi_path) {
 
 int cmd_prevoice(const std::string& meta_path, const std::string& mode_s,
                   const std::string& msb_s, const std::string& lsb_s,
-                  const std::string& prog_s, const std::string& note_s) {
+                  const std::string& prog_s, const std::string& note_s,
+                  bool basic_voice_map = false) {
     const auto meta = sxg::Metadata::parse(sxg::read_file(meta_path));
     const unsigned mode = std::stoul(mode_s, nullptr, 0);
     const unsigned msb = std::stoul(msb_s, nullptr, 0);
@@ -454,7 +461,8 @@ int cmd_prevoice(const std::string& meta_path, const std::string& mode_s,
     const uint8_t* pre = sxg::find_prevoice(meta, static_cast<uint8_t>(mode),
                                             static_cast<uint8_t>(msb),
                                             static_cast<uint8_t>(lsb),
-                                            static_cast<uint8_t>(prog), &pv);
+                                            static_cast<uint8_t>(prog), &pv,
+                                            basic_voice_map);
     if (pre == nullptr) {
         std::cout << "prevoice none\n";
         return 1;
@@ -654,7 +662,8 @@ int cmd_sgp2_render(const std::string& meta_path, const std::string& wave_path,
 
 int cmd_native_render(const std::string& meta_path, const std::string& wave_path,
                       const std::string& midi_path, const std::string& out_path,
-                      int rate, bool fast_midi_override = false) {
+                      int rate, bool fast_midi_override = false,
+                      int mu_basic_override = -1) {
     if (rate != 11025 && rate != 22050 && rate != 44100) {
         return 2;
     }
@@ -682,6 +691,12 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
     engine.set_sample_rate(rate);
     if (fast_midi_override) {
         config.fast_midi = true;
+    }
+    if (mu_basic_override >= 0) {
+        config.mu_basic_voice_map = mu_basic_override != 0;
+    }
+    if (config.mu_basic_voice_map) {
+        engine.set_mu_basic_voice_map(*config.mu_basic_voice_map);
     }
     if (config.polyphony) {
         engine.set_polyphony(*config.polyphony);
@@ -872,8 +887,11 @@ int main(int argc, char** argv) {
         if (cmd == "sys-decode" && argc == 4) {
             return cmd_sys_decode(argv[2], argv[3]);
         }
-        if (cmd == "prevoice" && argc == 8) {
-            return cmd_prevoice(argv[2], argv[3], argv[4], argv[5], argv[6], argv[7]);
+        if (cmd == "prevoice" &&
+            (argc == 8 ||
+             (argc == 9 && std::string(argv[8]) == "--basic"))) {
+            return cmd_prevoice(argv[2], argv[3], argv[4], argv[5], argv[6],
+                                argv[7], argc == 9);
         }
         if (cmd == "sgp2-voice" && argc == 4) {
             return cmd_sgp2_voice(argv[2], argv[3]);
@@ -902,10 +920,15 @@ int main(int argc, char** argv) {
         if (cmd == "native-render") {
             std::vector<std::string> positional;
             bool fast_midi = false;
+            int mu_basic = -1;
             for (int i = 2; i < argc; ++i) {
                 const std::string arg = argv[i];
                 if (arg == "--fast-midi") {
                     fast_midi = true;
+                } else if (arg == "--mu-basic") {
+                    mu_basic = 1;
+                } else if (arg == "--mu-native") {
+                    mu_basic = 0;
                 } else if (arg == "--help" || arg == "-h") {
                     return usage();
                 } else if (!arg.empty() && arg[0] == '-') {
@@ -921,7 +944,7 @@ int main(int argc, char** argv) {
             return cmd_native_render(
                 positional[0], positional[1], positional[2], positional[3],
                 positional.size() == 5 ? std::stoi(positional[4]) : 22050,
-                fast_midi);
+                fast_midi, mu_basic);
         }
         return usage();
     } catch (const std::exception& exc) {

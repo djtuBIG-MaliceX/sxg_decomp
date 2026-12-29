@@ -23,6 +23,212 @@ void put_le32(std::vector<uint8_t>& data, size_t offset, uint32_t value) {
     data[offset + 3] = static_cast<uint8_t>((value >> 24) & 0xFF);
 }
 
+void put_be16(uint8_t* p, uint32_t value) {
+    p[0] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    p[1] = static_cast<uint8_t>(value & 0xFF);
+}
+
+void put_be24(uint8_t* p, uint32_t value) {
+    p[0] = static_cast<uint8_t>((value >> 16) & 0xFF);
+    p[1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    p[2] = static_cast<uint8_t>(value & 0xFF);
+}
+
+void put_be32(uint8_t* p, uint32_t value) {
+    p[0] = static_cast<uint8_t>((value >> 24) & 0xFF);
+    p[1] = static_cast<uint8_t>((value >> 16) & 0xFF);
+    p[2] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    p[3] = static_cast<uint8_t>(value & 0xFF);
+}
+
+void init_test_element(uint8_t* elem, int stride, uint16_t wave_index,
+                       uint8_t trim_hi, uint8_t trim_lo) {
+    elem[0] = static_cast<uint8_t>(wave_index & 0xFF);
+    if (stride >= 79) {
+        elem[0x4E] = static_cast<uint8_t>((wave_index >> 8) & 0xFF);
+    }
+    elem[1] = 0;
+    elem[2] = 127;
+    elem[3] = 1;
+    elem[4] = 127;
+    elem[13] = 64;
+    elem[14] = 64;
+    elem[15] = 0;
+    elem[16] = 60;
+    elem[33] = 127;
+    elem[42] = elem[43] = elem[44] = 64;
+    elem[45] = 60;
+    for (int i = 46; i <= 54; ++i) elem[i] = 64;
+    elem[55] = 127;
+    elem[65] = 7;
+    elem[69] = 127;
+    elem[70] = 127;
+    elem[73] = 127;
+    elem[74] = 127;
+    elem[75] = trim_hi;
+    elem[76] = trim_lo;
+    elem[77] = 64;
+}
+
+std::vector<uint8_t> make_variant_layout_metadata(sxg::RomLayout layout) {
+    const bool wide =
+        layout == sxg::RomLayout::TyRus || layout == sxg::RomLayout::Vampire;
+    const bool table32 = layout == sxg::RomLayout::TyRus ||
+                         layout == sxg::RomLayout::Vampire;
+    const int stride = wide ? 79 : 78;
+    std::array<uint32_t, 17> sizes{};
+    sizes[8] = 128;  // XG bank MSB map
+    sizes[9] = 128;  // XG bank LSB map
+    sizes[12] = table32 ? 512u : 256u;
+    sizes[13] = static_cast<uint32_t>(16 + 2 + 2 * stride + 16);
+    sizes[15] = table32 ? 32768u * 4u : 256u * 2u;
+    sizes[16] = 3 * 16;
+    std::vector<uint8_t> data(0x64, 0);
+    switch (layout) {
+        case sxg::RomLayout::Sxg2018Ru:
+            std::memcpy(data.data(), "S-YXG2018RU", 11);
+            break;
+        case sxg::RomLayout::TyRus:
+            std::memcpy(data.data(), "TyRUS v2.000", 12);
+            break;
+        case sxg::RomLayout::Vampire:
+            std::memcpy(data.data(), "Vampire Synth", 13);
+            break;
+        case sxg::RomLayout::Ymf724:
+            std::memcpy(data.data(), "YmF-724m 44100", 14);
+            break;
+        default:
+            break;
+    }
+    size_t offset = 0x64;
+    std::array<size_t, 17> offsets{};
+    for (size_t i = 0; i < 17; ++i) {
+        offsets[i] = offset;
+        put_le32(data, 0x20 + i * 4, sizes[i]);
+        offset += sizes[i];
+    }
+    data.resize(offset, 0);
+    std::fill(data.begin() + offsets[8],
+              data.begin() + offsets[8] + sizes[8], 0xFF);
+    data[offsets[8]] = 1;  // XG MSB 0 -> LSB map
+    std::fill(data.begin() + offsets[9],
+              data.begin() + offsets[9] + sizes[9], 0xFF);
+    data[offsets[9]] = 0;  // LSB 0 -> row 0
+    if (table32) {
+        put_le32(data, offsets[12], 16);
+    } else {
+        data[offsets[12]] = 8;  // 16-bit selector * 2 = byte offset 16
+        data[offsets[12] + 1] = 0;
+    }
+    uint8_t* pre = data.data() + offsets[13] + 16;
+    pre[0] = 99;
+    pre[1] = layout == sxg::RomLayout::Vampire ? 2 : 3;
+    uint8_t* e0 = pre + 2;
+    uint8_t* e1 = e0 + stride;
+    if (layout == sxg::RomLayout::Sxg2018Ru ||
+        layout == sxg::RomLayout::Ymf724) {
+        init_test_element(e0, stride, 0, 1, 2);
+        init_test_element(e1, stride, 1, 0, 0);
+    } else if (layout == sxg::RomLayout::TyRus) {
+        init_test_element(e0, stride, 261, 1, 2);
+        init_test_element(e1, stride, 6, 0, 0);
+    } else if (layout == sxg::RomLayout::Vampire) {
+        init_test_element(e0, stride, 1, 0, 0);
+        init_test_element(e1, stride, 2, 0, 0);
+    }
+    if (table32) {
+        auto set_entry = [&](size_t index, uint32_t value) {
+            put_le32(data, offsets[15] + index * 4, value);
+        };
+        if (layout == sxg::RomLayout::TyRus) {
+            set_entry(261, 16);  // record 1
+            set_entry(6, 32);    // record 2
+            set_entry(5, 0);     // unused; proves high byte is used
+        } else {
+            set_entry(1, 16);
+            set_entry(2, 32);
+        }
+    } else {
+        data[offsets[15]] = 0;
+        data[offsets[15] + 1] = 0;    // wave 0 -> record 0 chain
+        data[offsets[15] + 2] = 32;
+        data[offsets[15] + 3] = 0;    // wave 1 -> record 2
+    }
+    for (size_t i = 0; i < 3; ++i) {
+        uint8_t* rec = data.data() + offsets[16] + i * 16;
+        rec[1] = 60;
+        rec[2] = 0;
+        put_be24(rec + 3, 2);
+        put_be24(rec + 6, 4);
+        put_be32(rec + 9, static_cast<uint32_t>(32 * (i + 1)));
+        rec[13] = 0;
+        rec[14] = static_cast<uint8_t>(i == 0 ? 0 : (i == 1 ? 26 : 60));
+        rec[15] = static_cast<uint8_t>(i == 0 ? 25 : (i == 1 ? 59 : 127));
+    }
+    return data;
+}
+
+std::vector<uint8_t> make_map2_metadata(bool default_basic) {
+    std::array<uint32_t, 17> sizes{};
+    sizes[1] = 128;  // XG drum map (bank 127)
+    sizes[8] = 128;  // XG bank MSB map
+    sizes[9] = 128;  // XG bank LSB map
+    sizes[12] = 2 * 128 * 4;
+    sizes[13] = 2 * (2 + 78);  // two one-element pre-voices
+    sizes[15] = 3 * 4;
+    sizes[16] = 3 * 16;
+    std::vector<uint8_t> data(0x64, 0);
+    std::memcpy(data.data(), "SXG MU1000", 10);
+    size_t offset = 0x64;
+    std::array<size_t, 17> offsets{};
+    for (size_t i = 0; i < 17; ++i) {
+        offsets[i] = offset;
+        put_le32(data, 0x20 + i * 4, sizes[i]);
+        offset += sizes[i];
+    }
+    data.resize(offset, 0);
+    std::fill(data.begin() + offsets[8],
+              data.begin() + offsets[8] + sizes[8], 0xFF);
+    data[offsets[8]] = 1;  // XG MSB 0 -> LSB map
+    std::fill(data.begin() + offsets[9],
+              data.begin() + offsets[9] + sizes[9], 0xFF);
+    data[offsets[9]] = 0;  // native LSB 0 -> row 0
+    data[offsets[1]] = 0;  // native drum program 0 -> block 0
+    put_le32(data, offsets[12] + 0 * 128 * 4, 0);
+    put_le32(data, offsets[12] + 1 * 128 * 4, 80);
+    for (int i = 0; i < 2; ++i) {
+        uint8_t* pre = data.data() + offsets[13] + i * 80;
+        pre[0] = 99;
+        pre[1] = 1;
+        uint8_t* elem = pre + 2;
+        init_test_element(elem, 78, static_cast<uint16_t>(i), 0, 0);
+        elem[65] = 7;
+    }
+    put_le32(data, offsets[15] + 0, 16);  // wave 0 -> record 1
+    put_le32(data, offsets[15] + 4, 32);  // wave 1 -> record 2
+    for (size_t i = 0; i < 3; ++i) {
+        uint8_t* rec = data.data() + offsets[16] + i * 16;
+        rec[1] = 60;
+        put_be24(rec + 3, 2);
+        put_be24(rec + 6, 4);
+        put_be32(rec + 9, static_cast<uint32_t>(0x100 * (i + 1)));
+        rec[13] = 0;
+        rec[14] = 0;
+        rec[15] = 127;
+    }
+    const size_t table_end = offset;
+    data.resize(table_end + 0x408 + 128, 0);
+    std::memcpy(data.data() + table_end, "MAP2", 4);
+    data[table_end + 4] = default_basic ? 1 : 0;
+    data[table_end + 5] = 1;  // MSB 48/LSB row present
+    // Basic bank map: section 8 row 0 -> LSB map (1), section 9 row 0 -> row 1.
+    data[table_end + 0x208 + (8 - 7) * 128 + 0] = 1;
+    data[table_end + 0x208 + (9 - 7) * 128 + 0] = 1;
+    // Basic drum map: section 1 program 0 -> kit block 1.
+    data[table_end + 8 + 1 * 128 + 0] = 1;
+    return data;
+}
+
 std::vector<uint8_t> make_native_drum_metadata(uint8_t receive_note_off = 0,
                                                 uint32_t b_after = 0) {
     std::array<uint32_t, 17> sizes{};
@@ -1286,4 +1492,267 @@ TEST_CASE("NativeEngine lag_free_controllers gates rotation and dirty paths") {
     const uint32_t pitch_third = read_u32(340);
     engine->pitch_bend(0, 0, 0x40);
     CHECK(read_u32(340) != pitch_third);
+}
+
+TEST_CASE("Variant metadata layouts resolve prevoices, elements and samples") {
+    using sxg::RomLayout;
+    for (RomLayout layout : {RomLayout::Sxg2018Ru, RomLayout::TyRus,
+                             RomLayout::Vampire, RomLayout::Ymf724}) {
+        const auto raw = make_variant_layout_metadata(layout);
+        const auto meta = sxg::Metadata::parse(raw);
+        CHECK(meta.layout == layout);
+        CHECK_FALSE(meta.big_layout);
+        CHECK_FALSE(meta.has_voice_map2);
+        const bool wide = layout == RomLayout::TyRus ||
+                          layout == RomLayout::Vampire;
+        const int stride = wide ? 79 : 78;
+
+        sxg::PreVoiceInfo pv;
+        const uint8_t* pre = sxg::find_prevoice(meta, 1, 0, 0, 0, &pv);
+        REQUIRE(pre != nullptr);
+        CHECK(static_cast<size_t>(pre - meta.bytes.data()) ==
+              meta.section_offsets[13] + 16);
+        CHECK(pv.element_count == 2);
+        CHECK(pv.element_stride == stride);
+        CHECK(pv.count_is_elements == (layout == RomLayout::Vampire));
+        CHECK(sxg::has_wide_pitch_trim(layout) == wide);
+        CHECK(sxg::has_16bit_wave_index(layout) == wide);
+        CHECK(sxg::has_big_sample_record(layout));
+        CHECK(sxg::has_variant_pcm(layout));
+
+        const uint8_t* e0 = sxg::prevoice_element(pv, 0);
+        const uint8_t* e1 = sxg::prevoice_element(pv, 1);
+        REQUIRE(e0 != nullptr);
+        REQUIRE(e1 != nullptr);
+        CHECK(e1 - e0 == stride);
+        CHECK(sxg::prevoice_element(pv, 2) == nullptr);
+
+        const auto* recs = meta.records.data();
+        if (layout == RomLayout::Sxg2018Ru ||
+            layout == RomLayout::Ymf724) {
+            CHECK(e0[0] == 0);
+            CHECK(e1[0] == 1);
+            // Narrow pitch trim = element[76] | element[75] << 7.
+            CHECK((static_cast<uint32_t>(e0[76]) |
+                   (static_cast<uint32_t>(e0[75]) << 7)) == (2u | (1u << 7)));
+            // RU/YmF selector 0 is a valid record-0 chain and scans key
+            // splits until the record covering the requested note.
+            CHECK(sxg::find_sample_record(meta, e0, 10) == &recs[0]);
+            CHECK(sxg::find_sample_record(meta, e0, 60) == &recs[2]);
+            CHECK(sxg::find_sample_record(meta, e1, 60) == &recs[2]);
+        } else if (layout == RomLayout::TyRus) {
+            CHECK((static_cast<uint16_t>(e0[0]) |
+                   (static_cast<uint16_t>(e0[0x4E]) << 8)) == 261);
+            CHECK(e1[0] == 6);
+            // 16-bit wave index 261 must not truncate to 5 (unused) or 6.
+            CHECK(sxg::find_sample_record(meta, e0, 30) == &recs[1]);
+            CHECK(sxg::find_sample_record(meta, e0, 60) == &recs[2]);
+            CHECK(sxg::find_sample_record(meta, e1, 60) == &recs[2]);
+            CHECK((static_cast<uint32_t>(e0[75]) << 8 | e0[76]) ==
+                  ((1u << 8) | 2u));
+        } else {  // Vampire
+            CHECK(e0[0] == 1);
+            CHECK(e1[0] == 2);
+            CHECK(sxg::find_sample_record(meta, e0, 30) == &recs[1]);
+            CHECK(sxg::find_sample_record(meta, e0, 60) == &recs[2]);
+            CHECK(sxg::find_sample_record(meta, e1, 60) == &recs[2]);
+            // Vampire doubles the 32-bit sample anchor (16-bit frames).
+            CHECK(recs[0].anchor == 64u);
+            CHECK(recs[1].anchor == 128u);
+            CHECK(recs[2].anchor == 192u);
+        }
+        if (layout != RomLayout::Vampire) {
+            CHECK(recs[0].anchor == 32u);
+        }
+    }
+}
+
+TEST_CASE("Variant wave decode converts 8-bit and applies TyRUS polarity") {
+    using sxg::RomLayout;
+    std::vector<uint8_t> wave(160);
+    for (size_t i = 0; i < wave.size(); ++i) {
+        wave[i] = static_cast<uint8_t>((i * 7 + 3) & 0xFF);
+    }
+    for (RomLayout layout : {RomLayout::Sxg2018Ru, RomLayout::TyRus,
+                             RomLayout::Vampire, RomLayout::Ymf724}) {
+        const auto meta = sxg::Metadata::parse(
+            make_variant_layout_metadata(layout));
+        const bool vampire = layout == RomLayout::Vampire;
+        const size_t range_start = vampire ? 124 : 60;
+        const size_t range_end = vampire ? 136 : 72;
+        const auto decoded = sxg::decode_wave(meta, wave, "auto");
+        CHECK(decoded.effective_format == "variant-pcm");
+        REQUIRE(decoded.bytes.size() == wave.size());
+        const bool inverted = layout == RomLayout::TyRus;
+        for (size_t i = 0; i < wave.size(); ++i) {
+            bool inside = i >= range_start && i < range_end;
+            if (inverted) {
+                // Record 2 is also reachable (entry 6) and covers [92, 104).
+                inside = inside || (i >= 92 && i < 104);
+            }
+            const uint8_t expected =
+                inside ? static_cast<uint8_t>(wave[i] ^ (inverted ? 0xFF : 0))
+                       : wave[i];
+            REQUIRE(decoded.bytes[i] == expected);
+        }
+    }
+    // Vampire 8-bit record flag: 8-bit samples are unsigned and need 0x80.
+    auto raw = make_variant_layout_metadata(RomLayout::Vampire);
+    const auto probe = sxg::Metadata::parse(raw);
+    raw[probe.section_offsets[16] + 16 + 13] |= 0x80;
+    const auto meta8 = sxg::Metadata::parse(raw);
+    const auto decoded8 = sxg::decode_wave(meta8, wave, "auto");
+    CHECK(decoded8.effective_format == "variant-pcm");
+    // Vampire record 1 anchor 128 uses scale 1 when 8-bit:
+    // start = 128 - 2 = 126, end = 128 + 4 = 132.
+    for (size_t i = 0; i < wave.size(); ++i) {
+        const bool inside = i >= 126 && i < 132;
+        const uint8_t expected =
+            inside ? static_cast<uint8_t>(wave[i] ^ 0x80) : wave[i];
+        REQUIRE(decoded8.bytes[i] == expected);
+    }
+}
+
+TEST_CASE("Variant drum descriptors decode layout-specific fields") {
+    using sxg::RomLayout;
+    auto check = [](RomLayout layout, auto fill, uint32_t a, uint32_t b,
+                    uint32_t anchor, uint8_t flags, uint8_t byte13,
+                    uint8_t internal_index, uint8_t internal_value,
+                    uint8_t other_index) {
+        sxg::Metadata meta;
+        meta.layout = layout;
+        uint8_t d[32]{};
+        fill(d);
+        CHECK(sxg::is_internal_drum_descriptor(meta, d));
+        d[other_index] = internal_value;  // unrelated byte must not matter
+        CHECK(sxg::is_internal_drum_descriptor(meta, d));
+        d[internal_index] = 0;
+        CHECK_FALSE(sxg::is_internal_drum_descriptor(meta, d));
+        d[internal_index] = internal_value;
+        sxg::SampleRecord rec;
+        sxg::decode_drum_sample_record(meta, d, rec);
+        CHECK(rec.a_before == a);
+        CHECK(rec.b_after == b);
+        CHECK(rec.anchor == anchor);
+        CHECK(rec.flags12 == flags);
+        CHECK(rec.byte13 == byte13);
+    };
+    check(RomLayout::Classic, [](uint8_t* d) {
+        d[16] = 0xFF;
+        put_be16(d + 19, 100);
+        put_be24(d + 21, 200);
+        put_be24(d + 24, 300);
+        d[27] = 0x80;
+        d[28] = 7;
+    }, 100, 200, 300, 0x80, 7, 16, 0xFF, 17);
+    check(RomLayout::SxgBig, [](uint8_t* d) {
+        d[17] = 0xFF;
+        put_be24(d + 18, 10);
+        put_be24(d + 21, 20);
+        put_be32(d + 24, 0x80000100u);
+        d[28] = 5;
+    }, 10, 20, 0x100, 0x80, 5, 17, 0xFF, 16);
+    check(RomLayout::Sxg2018Ru, [](uint8_t* d) {
+        d[16] = 0xFF;
+        put_be24(d + 19, 11);
+        put_be16(d + 22, 22);
+        put_be32(d + 24, 0x12345678u);
+        d[28] = 3;
+    }, 11, 22, 0x12345678u, 0, 3, 16, 0xFF, 17);
+    check(RomLayout::TyRus, [](uint8_t* d) {
+        d[16] = 0xFF;
+        put_be24(d + 18, 12);
+        put_be24(d + 21, 23);
+        put_be24(d + 24, 0x010203u);
+        d[28] = 4;
+    }, 12, 23, 0x010203u, 0, 4, 16, 0xFF, 17);
+    check(RomLayout::Vampire, [](uint8_t* d) {
+        d[17] = 0xFF;
+        put_be24(d + 18, 12);
+        put_be24(d + 21, 23);
+        put_be24(d + 24, 0x010203u);
+        d[28] = 4;
+    }, 12, 23, 0x020406u, 0, 4, 17, 0xFF, 16);
+    check(RomLayout::Ymf724, [](uint8_t* d) {
+        d[16] = 0xFF;
+        put_be16(d + 19, 13);
+        put_be16(d + 21, 24);
+        put_be32(d + 23, 0x0A0B0C0Du);
+        d[27] = 0x81;
+        d[28] = 9;
+    }, 13, 24, 0x0A0B0C0Du, 0x81, 9, 16, 0xFF, 17);
+}
+
+TEST_CASE("MAP2 appendix switches MU Native and MU Basic voice maps") {
+    auto meta = sxg::Metadata::parse(make_map2_metadata(true));
+    CHECK(meta.layout == sxg::RomLayout::SxgBig);
+    CHECK(meta.has_voice_map2);
+    CHECK(meta.has_voice_map_appendix);
+    CHECK(meta.has_msb48_row);
+    CHECK(meta.voice_map_default_basic);
+
+    uint8_t byte = 0;
+    REQUIRE(sxg::metadata_map_byte(meta, 8, 0, false, &byte));
+    CHECK(byte == 1);  // native XG MSB 0 -> LSB map
+    REQUIRE(sxg::metadata_map_byte(meta, 9, 0, false, &byte));
+    CHECK(byte == 0);  // native row 0
+    REQUIRE(sxg::metadata_map_byte(meta, 9, 0, true, &byte));
+    CHECK(byte == 1);  // MU Basic row 1
+    REQUIRE(sxg::metadata_map_byte(meta, 1, 0, false, &byte));
+    CHECK(byte == 0);  // native drum kit block 0
+    REQUIRE(sxg::metadata_map_byte(meta, 1, 0, true, &byte));
+    CHECK(byte == 1);  // MU Basic drum kit block 1
+
+    sxg::PreVoiceInfo native_info;
+    sxg::PreVoiceInfo basic_info;
+    const uint8_t* native_pre = sxg::find_prevoice(
+        meta, 1, 0, 0, 0, &native_info, false);
+    const uint8_t* basic_pre = sxg::find_prevoice(
+        meta, 1, 0, 0, 0, &basic_info, true);
+    REQUIRE(native_pre != nullptr);
+    REQUIRE(basic_pre != nullptr);
+    CHECK(native_info.base != basic_info.base);
+    REQUIRE(sxg::prevoice_element(native_info, 0) != nullptr);
+    REQUIRE(sxg::prevoice_element(basic_info, 0) != nullptr);
+    CHECK(sxg::prevoice_element(native_info, 0)[0] == 0);
+    CHECK(sxg::prevoice_element(basic_info, 0)[0] == 1);
+
+    const sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    const sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    std::vector<uint8_t> wave(4096, 0);
+    auto engine = std::make_unique<sxg::NativeEngine>();
+    engine->configure(params, render, wave, &meta);
+    CHECK(engine->has_mu_basic_voice_map());
+    CHECK(engine->mu_basic_voice_map());  // MAP2 +4 default = Basic
+    auto active_anchor = [&]() -> uint32_t {
+        for (int i = 0; i < engine->polyphony(); ++i) {
+            const uint32_t mask =
+                engine->params().active_mask[static_cast<size_t>(i >> 5)];
+            if ((mask & (1u << (i & 31))) == 0) continue;
+            const auto* v = engine->params().voices[static_cast<size_t>(i)];
+            if (v == nullptr) continue;
+            uint32_t anchor = 0;
+            std::memcpy(&anchor, v->bytes.data() + 328, sizeof(anchor));
+            return anchor;
+        }
+        return 0;
+    };
+    REQUIRE(engine->note_on(0, 60, 100, 0, 0, 0));
+    CHECK(active_anchor() == 0x300u);  // basic: wave 1 -> record 2
+    engine->all_sound_off(0);
+    engine->set_mu_basic_voice_map(false);
+    REQUIRE(engine->note_on(0, 60, 100, 0, 0, 0));
+    CHECK(active_anchor() == 0x200u);  // native: wave 0 -> record 1
+    engine->all_sound_off(0);
+    engine->set_mu_basic_voice_map(true);
+    REQUIRE(engine->note_on(0, 60, 100, 0, 0, 0));
+    CHECK(active_anchor() == 0x300u);
+
+    auto native_default = sxg::Metadata::parse(make_map2_metadata(false));
+    CHECK_FALSE(native_default.voice_map_default_basic);
+    auto native_engine = std::make_unique<sxg::NativeEngine>();
+    native_engine->configure(params, render, wave, &native_default);
+    CHECK_FALSE(native_engine->mu_basic_voice_map());
 }

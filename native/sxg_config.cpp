@@ -293,6 +293,15 @@ bool load_native_config(const std::filesystem::path& path, NativeConfig& out,
                             "' (expected true/false or 1/0)");
             }
             parsed.variation = enabled;
+        } else if (key == "mubasic" || key == "mu_basic" ||
+                   key == "mu_basic_voice_map") {
+            bool enabled = false;
+            if (!parse_bool(value, enabled)) {
+                return fail("line " + std::to_string(line_number) +
+                            ": invalid value for '" + key +
+                            "' (expected true/false or 1/0)");
+            }
+            parsed.mu_basic_voice_map = enabled;
         } else if (key == "pvl" || key == "pvl_enabled") {
             bool enabled = false;
             if (!parse_bool(value, enabled)) {

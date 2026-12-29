@@ -32,6 +32,7 @@ TEST_CASE("NativeConfig defaults", "[config]") {
     CHECK_FALSE(config.lag_free_controllers);
     CHECK(config.native_pvl);
     CHECK(config.native_sg);
+    CHECK_FALSE(config.mu_basic_voice_map.has_value());
 }
 
 TEST_CASE("config values can be overridden", "[config]") {
@@ -49,6 +50,7 @@ TEST_CASE("config values can be overridden", "[config]") {
                "allow_extended_pitch_bend = true\n"
                "fix_broken_legato_porta = false\n"
                "lag_free_controllers = true\n"
+               "MUBasic = 1\n"
                "pvl = true\n"
                "sg = true\n"
                "[original]\n"
@@ -77,4 +79,6 @@ TEST_CASE("config values can be overridden", "[config]") {
     CHECK(config.native_sg);
     CHECK_FALSE(config.pvl);
     CHECK_FALSE(config.sg);
+    REQUIRE(config.mu_basic_voice_map.has_value());
+    CHECK(*config.mu_basic_voice_map);
 }

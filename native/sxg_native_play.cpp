@@ -58,6 +58,8 @@ struct Options {
     bool lag_free_option_set = false;
     bool channel10_melodic_option = false;
     bool channel10_melodic_option_set = false;
+    bool mu_basic_option = false;
+    bool mu_basic_option_set = false;
     bool reverb_option = true;
     bool reverb_option_set = false;
     bool chorus_option = true;
@@ -98,6 +100,10 @@ int usage() {
         << "  --channel10-melodic-bank-select / --no-channel10-melodic-bank-select\n"
         << "                     allow melodic bank selection on channel 10\n"
         << "                     (overrides config.ini)\n"
+        << "  --mu-basic / --mu-native\n"
+        << "                     select MU Basic or MU Native voice map for\n"
+        << "                     SXG-Create-NF MAP2 appendix tables\n"
+        << "                     (overrides config.ini MUBasic)\n"
         << "  --reverb / --no-reverb\n"
         << "                     enable/disable the reverb stage (default: on)\n"
         << "  --chorus / --no-chorus\n"
@@ -201,6 +207,12 @@ bool parse_args(int argc, char** argv, Options& opt) {
         } else if (arg == "--no-channel10-melodic-bank-select") {
             opt.channel10_melodic_option = false;
             opt.channel10_melodic_option_set = true;
+        } else if (arg == "--mu-basic") {
+            opt.mu_basic_option = true;
+            opt.mu_basic_option_set = true;
+        } else if (arg == "--mu-native") {
+            opt.mu_basic_option = false;
+            opt.mu_basic_option_set = true;
         } else if (arg == "--reverb") {
             opt.reverb_option = true;
             opt.reverb_option_set = true;
@@ -393,6 +405,9 @@ bool load_native_playback_config(Options& opt) {
     if (opt.channel10_melodic_option_set) {
         opt.native_config.channel10_melodic_bank_select =
             opt.channel10_melodic_option;
+    }
+    if (opt.mu_basic_option_set) {
+        opt.native_config.mu_basic_voice_map = opt.mu_basic_option;
     }
     if (opt.reverb_option_set) {
         opt.native_config.reverb = opt.reverb_option;
@@ -671,6 +686,10 @@ int run_playback(const Options& opt) {
         engine.native.set_reverb_enabled(opt.native_config.reverb);
         engine.native.set_chorus_enabled(opt.native_config.chorus);
         engine.native.set_variation_enabled(opt.native_config.variation);
+        if (opt.native_config.mu_basic_voice_map) {
+            engine.native.set_mu_basic_voice_map(
+                *opt.native_config.mu_basic_voice_map);
+        }
         fast_midi_offline = !live && opt.native_config.fast_midi;
         engine.native.set_fast_midi(fast_midi_offline);
     }

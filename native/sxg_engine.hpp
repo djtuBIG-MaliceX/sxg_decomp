@@ -386,6 +386,7 @@ private:
     bool allow_extended_pitch_bend_ = false;
     bool fast_midi_mode_ = false;
     bool mu_basic_voice_map_ = false;
+    bool mu_basic_voice_map_explicit_ = false;
     bool fix_broken_legato_porta_ = true;
     bool reverb_enabled_ = true;
     bool chorus_enabled_ = true;

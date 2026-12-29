@@ -146,6 +146,9 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
         engine_.set_reverb_enabled(config.reverb);
         engine_.set_chorus_enabled(config.chorus);
         engine_.set_variation_enabled(config.variation);
+        if (config.mu_basic_voice_map) {
+            engine_.set_mu_basic_voice_map(*config.mu_basic_voice_map);
+        }
         // The plugin stream adapter feeds arbitrary host block sizes in
         // 16-frame aligned chunks; fast-midi keeps the 128-frame voice
         // control cadence and dispatches scheduled events inside each block.
