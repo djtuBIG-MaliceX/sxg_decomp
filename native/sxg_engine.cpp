@@ -2159,7 +2159,7 @@ void NativeEngine::update_effect_config() {
     const int reverb_internal_type = rev.gs_reverb_macro >= 0
         ? (rev.gs_reverb_macro <= 5 ? 1 : 0)  // GS macro selection uses the base reverb; character picks coefficients
         : rev.internal_type;
-    const bool rev_on = reverb_internal_type > 0;
+    const bool rev_on = reverb_enabled_ && reverb_internal_type > 0;
     bool cho_on = false;
     effects_.kernel_slice2 = nullptr;
     effects_.kernel_context2 = nullptr;
@@ -2182,6 +2182,11 @@ void NativeEngine::update_effect_config() {
             break;
         default:
             break;
+    }
+    if (!chorus_enabled_) {
+        cho_on = false;
+        effects_.kernel_slice2 = nullptr;
+        effects_.kernel_context2 = nullptr;
     }
     // Chorus EQ and parameter coefficients come from the exact driver effect
     // driver below; keep the pipeline EQ bypassed.
@@ -2290,6 +2295,12 @@ void NativeEngine::update_effect_config() {
             effects_.kernel_context3 = &var_simple_;
             var_simple_selected = true;
         }
+    }
+    if (!variation_enabled_) {
+        var_on = false;
+        var_simple_selected = false;
+        effects_.kernel_slice3 = nullptr;
+        effects_.kernel_context3 = nullptr;
     }
     effects_.kernel_slice1 = rev_on ? &render_reverb_kernel : nullptr;
     effects_.kernel_context = rev_on ? &reverb_ : nullptr;
@@ -4311,6 +4322,24 @@ void NativeEngine::reset_work_item_scheduler() {
     controller_envelope_dirty_ = 0;
     controller_eg_rates_dirty_ = 0;
     voice_work_item_.fill(-1);
+}
+
+void NativeEngine::set_reverb_enabled(bool enabled) {
+    if (reverb_enabled_ == enabled) return;
+    reverb_enabled_ = enabled;
+    if (!reverb_buffer_.empty()) update_effect_config();
+}
+
+void NativeEngine::set_chorus_enabled(bool enabled) {
+    if (chorus_enabled_ == enabled) return;
+    chorus_enabled_ = enabled;
+    if (!reverb_buffer_.empty()) update_effect_config();
+}
+
+void NativeEngine::set_variation_enabled(bool enabled) {
+    if (variation_enabled_ == enabled) return;
+    variation_enabled_ = enabled;
+    if (!reverb_buffer_.empty()) update_effect_config();
 }
 
 void NativeEngine::set_lag_free_controllers(bool lag_free) {

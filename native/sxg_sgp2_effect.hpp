@@ -44,8 +44,14 @@ public:
                        const double* chorus_send_r,
                        uint64_t effect_sample_pos);
 
-    bool reverb_enabled() const { return reverb_enabled_; }
-    bool chorus_enabled() const { return chorus_enabled_; }
+    void set_reverb_enabled(bool enabled) { reverb_allowed_ = enabled; }
+    void set_chorus_enabled(bool enabled) { chorus_allowed_ = enabled; }
+    bool reverb_enabled() const {
+        return reverb_algo_enabled_ && reverb_allowed_;
+    }
+    bool chorus_enabled() const {
+        return chorus_algo_enabled_ && chorus_allowed_;
+    }
 
 private:
     static constexpr int kRingReverbFloats = 0x80000 / 4;
@@ -91,8 +97,10 @@ private:
     int r_chor_depth_l_ = 0;          // +472
     int r_chor_depth_r_ = 0;          // +476
     int r_chor_depth_c_ = 0;          // +480
-    bool reverb_enabled_ = false;
-    bool chorus_enabled_ = false;
+    bool reverb_algo_enabled_ = false;
+    bool chorus_algo_enabled_ = false;
+    bool reverb_allowed_ = true;
+    bool chorus_allowed_ = true;
     int sample_rate_ = 44100;
     uint8_t reverb_return_ = 64;
     uint8_t reverb_pan_ = 64;

@@ -61,6 +61,15 @@ struct NativeConfig {
     // voices immediately. Emscripten builds default true.
     bool lag_free_controllers = kLagFreeControllers;
 
+    // Effect stage enables matching the original driver/VST defaults (all
+    // enabled). Disabling a stage bypasses it without changing its type or
+    // parameters, as command 14/0x1A..0x1C does in the original driver.
+    // SGP2 has no variation audio chain; its variation flag gates the
+    // external variation bus plane and is retained for interface parity.
+    bool reverb = true;
+    bool chorus = true;
+    bool variation = true;
+
     // Optional native defaults:
     //   polyphony = 512
     //   meta_bank = sxgbin41.tbl

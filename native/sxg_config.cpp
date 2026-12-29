@@ -269,6 +269,30 @@ bool load_native_config(const std::filesystem::path& path, NativeConfig& out,
                             "' (expected true/false or 1/0)");
             }
             parsed.lag_free_controllers = enabled;
+        } else if (key == "reverb") {
+            bool enabled = true;
+            if (!parse_bool(value, enabled)) {
+                return fail("line " + std::to_string(line_number) +
+                            ": invalid value for '" + key +
+                            "' (expected true/false or 1/0)");
+            }
+            parsed.reverb = enabled;
+        } else if (key == "chorus") {
+            bool enabled = true;
+            if (!parse_bool(value, enabled)) {
+                return fail("line " + std::to_string(line_number) +
+                            ": invalid value for '" + key +
+                            "' (expected true/false or 1/0)");
+            }
+            parsed.chorus = enabled;
+        } else if (key == "variation") {
+            bool enabled = true;
+            if (!parse_bool(value, enabled)) {
+                return fail("line " + std::to_string(line_number) +
+                            ": invalid value for '" + key +
+                            "' (expected true/false or 1/0)");
+            }
+            parsed.variation = enabled;
         } else if (key == "pvl" || key == "pvl_enabled") {
             bool enabled = false;
             if (!parse_bool(value, enabled)) {

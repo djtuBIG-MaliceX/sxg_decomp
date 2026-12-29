@@ -265,6 +265,7 @@ void Sgp2Engine::configure(const sgp2::Metadata& metadata,
     wave_bytes_ = wave_bank_.bytes();
     sample_rate_ = sample_rate > 0 ? sample_rate : 44100;
     effect_ = sgp2::Sgp2Effect(sample_rate_);
+    apply_effect_enables();
     polyphony_ = std::clamp(polyphony, 1, kMaxVoices);
     ready_ = wave_ != nullptr && wave_bytes_ >= 2 &&
              wave_bank_.samples.size() >= metadata_.samples.size();
@@ -307,6 +308,7 @@ void Sgp2Engine::set_sample_rate(int rate_hz) {
     if (rate_hz > 0 && rate_hz != sample_rate_) {
         sample_rate_ = rate_hz;
         effect_ = sgp2::Sgp2Effect(sample_rate_);
+        apply_effect_enables();
         reset_effect1_parameters();
         effect_.reset_audio_state();
         effect_sample_pos_ = 0;
@@ -858,6 +860,11 @@ void Sgp2Engine::reset_master_state() {
     master_attenuation_ = 0;
     master_attenuation_level_ = 0;
     transpose_semitones_ = 0;
+}
+
+void Sgp2Engine::apply_effect_enables() {
+    effect_.set_reverb_enabled(reverb_enabled_);
+    effect_.set_chorus_enabled(chorus_enabled_);
 }
 
 void Sgp2Engine::reset_effect1_parameters() {
@@ -5051,7 +5058,8 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
             // NativeEngine/original on Dinojung, whose PVL output is all plane 3).
             // Nothing here touches base-voice CC91/CC93 sends.
             constexpr double kPluginToNormalized = 4.0 / 32768.0;
-            constexpr double kPluginVariationToDryGain = 1.0 / 3.4;
+            const double kPluginVariationToDryGain =
+                variation_enabled_ ? 1.0 / 3.4 : 0.0;
             for (int f = 0; f < chunk_len; ++f) {
                 const size_t idx = static_cast<size_t>(rendered + f) * 2;
                 const double p0l =

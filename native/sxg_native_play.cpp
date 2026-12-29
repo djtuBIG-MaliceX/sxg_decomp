@@ -58,6 +58,12 @@ struct Options {
     bool lag_free_option_set = false;
     bool channel10_melodic_option = false;
     bool channel10_melodic_option_set = false;
+    bool reverb_option = true;
+    bool reverb_option_set = false;
+    bool chorus_option = true;
+    bool chorus_option_set = false;
+    bool variation_option = true;
+    bool variation_option_set = false;
     bool quiet = false;
     bool list_midi = false;
     bool list_devices = false;
@@ -92,6 +98,12 @@ int usage() {
         << "  --channel10-melodic-bank-select / --no-channel10-melodic-bank-select\n"
         << "                     allow melodic bank selection on channel 10\n"
         << "                     (overrides config.ini)\n"
+        << "  --reverb / --no-reverb\n"
+        << "                     enable/disable the reverb stage (default: on)\n"
+        << "  --chorus / --no-chorus\n"
+        << "                     enable/disable the chorus stage (default: on)\n"
+        << "  --variation / --no-variation\n"
+        << "                     enable/disable the variation stage (default: on)\n"
         << "  --offline          render as fast as possible to WAV (no realtime audio)\n"
         << "  --config PATH      config.ini path (default: search near executable,\n"
         << "                     ancestors, then working directory; SYXG50_CONFIG\n"
@@ -189,6 +201,24 @@ bool parse_args(int argc, char** argv, Options& opt) {
         } else if (arg == "--no-channel10-melodic-bank-select") {
             opt.channel10_melodic_option = false;
             opt.channel10_melodic_option_set = true;
+        } else if (arg == "--reverb") {
+            opt.reverb_option = true;
+            opt.reverb_option_set = true;
+        } else if (arg == "--no-reverb") {
+            opt.reverb_option = false;
+            opt.reverb_option_set = true;
+        } else if (arg == "--chorus") {
+            opt.chorus_option = true;
+            opt.chorus_option_set = true;
+        } else if (arg == "--no-chorus") {
+            opt.chorus_option = false;
+            opt.chorus_option_set = true;
+        } else if (arg == "--variation") {
+            opt.variation_option = true;
+            opt.variation_option_set = true;
+        } else if (arg == "--no-variation") {
+            opt.variation_option = false;
+            opt.variation_option_set = true;
         } else if (arg == "--offline") {
             opt.offline = true;
         } else if (arg == "--config") {
@@ -363,6 +393,15 @@ bool load_native_playback_config(Options& opt) {
     if (opt.channel10_melodic_option_set) {
         opt.native_config.channel10_melodic_bank_select =
             opt.channel10_melodic_option;
+    }
+    if (opt.reverb_option_set) {
+        opt.native_config.reverb = opt.reverb_option;
+    }
+    if (opt.chorus_option_set) {
+        opt.native_config.chorus = opt.chorus_option;
+    }
+    if (opt.variation_option_set) {
+        opt.native_config.variation = opt.variation_option;
     }
     if (!opt.pvl_option_set) {
         opt.pvl_option = opt.native_config.native_pvl;
@@ -603,6 +642,9 @@ int run_playback(const Options& opt) {
             opt.native_config.channel10_melodic_bank_select);
         engine.sgp2.set_fix_broken_legato_porta(
             opt.native_config.fix_broken_legato_porta);
+        engine.sgp2.set_reverb_enabled(opt.native_config.reverb);
+        engine.sgp2.set_chorus_enabled(opt.native_config.chorus);
+        engine.sgp2.set_variation_enabled(opt.native_config.variation);
     } else {
         native_meta = std::make_unique<sxg::Metadata>(
             sxg::Metadata::parse(meta_bytes));
@@ -626,6 +668,9 @@ int run_playback(const Options& opt) {
             opt.native_config.fix_broken_legato_porta);
         engine.native.set_lag_free_controllers(
             opt.native_config.lag_free_controllers);
+        engine.native.set_reverb_enabled(opt.native_config.reverb);
+        engine.native.set_chorus_enabled(opt.native_config.chorus);
+        engine.native.set_variation_enabled(opt.native_config.variation);
         fast_midi_offline = !live && opt.native_config.fast_midi;
         engine.native.set_fast_midi(fast_midi_offline);
     }

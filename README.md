@@ -252,6 +252,9 @@ The root example [`config.ini`](config.ini) carries these `[native]` keys:
 | `allow_extended_pitch_bend` | `false` (`true` on Emscripten) | Allow RPN 0/0 pitch-bend sensitivity and RPN 0/2 coarse tuning outside the default 24-semitone limits (`0..127` and `-64..+63`) |
 | `lag_free_controllers` | `false` (`true` on Emscripten) | Apply controller changes (gain/pan/sends/LFO and pitch/filter/envelope refreshes) immediately instead of through the driver's 8-drain work-item rotation |
 | `fix_broken_legato_porta` | `true` | Retune the active shared mono voice in place on mono Note On and Note Off held-key restores only while portamento is active; without portamento mono note changes release the previous layer voices and initialize fresh voice/slot state (fresh EG and velocity). Set `false` for the original/VST fallback where mono voice allocation is bypassed while portamento is active so gliding notes allocate new voices like polyphonic portamento (applies to NativeEngine and Sgp2Engine; poly mode is unaffected) |
+| `reverb` | `true` | Enable the reverb stage (`--reverb` / `--no-reverb` in `sxg_native_play`; applies to NativeEngine and Sgp2Engine) |
+| `chorus` | `true` | Enable the chorus stage (`--chorus` / `--no-chorus` in `sxg_native_play`; applies to NativeEngine and Sgp2Engine) |
+| `variation` | `true` | Enable the variation stage (`--variation` / `--no-variation` in `sxg_native_play`; applies to NativeEngine; SGP2 has no variation chain and gates the external variation bus plane) |
 
 GM mode always keeps MIDI channel 10 on drums; GS uses the SysEx
 drum-channel/part-mode setting (default channel 10). XG normally keeps the

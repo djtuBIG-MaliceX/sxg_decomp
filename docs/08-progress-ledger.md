@@ -23,6 +23,15 @@ parity.
   bit 32 for `fix_broken_legato_porta` (default ON), wired to both
   `NativeEngine` and `Sgp2Engine`; `web/index.html` exposes a checked-by-default
   "Fix broken legato/porta" checkbox for offline and live playback.
+- **Effect enable flags (DONE):** added `NativeEngine` and `Sgp2Engine`
+  reverb/chorus/variation enables (default ON) matching original driver
+  command 14 `0x1A`/`0x1B`/`0x1C`; SGP2 has no variation chain, so its
+  variation flag gates the external variation bus plane. Added
+  `NativeConfig` `reverb`/`chorus`/`variation` parsing (used by native player,
+  CLAP/VST2 plugin core, and native tool), `sxg_native_play`
+  `--reverb`/`--no-reverb`, `--chorus`/`--no-chorus`, and
+  `--variation`/`--no-variation`, plus WASM config bits 64/128/256 and
+  checked-by-default Reverb/Chorus/Variation toggles in `web/index.html`.
 - **Emscripten defaults (DONE):** added compile-time playback defaults in
   `native/sxg_config.hpp`: Emscripten/WASM builds default
   `allow_extended_pitch_bend`, `lag_free_controllers`, and

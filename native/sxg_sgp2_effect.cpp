@@ -1202,7 +1202,7 @@ void Sgp2Effect::update_chorus_routing() {
 void Sgp2Effect::manager_write_type_reverb(uint8_t* xg_block) {
     int algo = rate_from_type(xg_block[0], xg_block[1], false);
     algo_reverb_ = static_cast<uint8_t>(algo);
-    reverb_enabled_ = algo >= 1 && algo <= 18;
+    reverb_algo_enabled_ = algo >= 1 && algo <= 18;
     const uint16_t* preset = ed::kManagerReverbPreset + 16 * algo;
     for (int i = 0; i < 10; ++i) xg_block[2 + i] = static_cast<uint8_t>(preset[i]);
     for (int i = 0; i < 6; ++i) xg_block[16 + i] = static_cast<uint8_t>(preset[10 + i]);
@@ -1220,7 +1220,7 @@ void Sgp2Effect::manager_write_type_reverb(uint8_t* xg_block) {
 void Sgp2Effect::manager_write_type_chorus(uint8_t* xg_block) {
     int algo = rate_from_type(xg_block[32], xg_block[33], true);
     algo_chorus_ = static_cast<uint8_t>(algo);
-    chorus_enabled_ = (algo >= 1 && algo <= 8) || (algo >= 12 && algo <= 20);
+    chorus_algo_enabled_ = (algo >= 1 && algo <= 8) || (algo >= 12 && algo <= 20);
     const uint16_t* preset = ed::kManagerChorusPreset + 16 * algo;
     for (int i = 0; i < 10; ++i) xg_block[34 + i] = static_cast<uint8_t>(preset[i]);
     for (int i = 0; i < 6; ++i) xg_block[48 + i] = static_cast<uint8_t>(preset[10 + i]);
@@ -1259,14 +1259,14 @@ void Sgp2Effect::reset_config(const uint8_t* default_block) {
     applier_419e0(0xFF, true);
     // E3D0(0): reverb algorithm and 16 parameters.
     algo_reverb_ = static_cast<uint8_t>(algo_rev);
-    reverb_enabled_ = algo_rev >= 1 && algo_rev <= 18;
+    reverb_algo_enabled_ = algo_rev >= 1 && algo_rev <= 18;
     applier_40450(0, 255);
     applier_41ab0(0);
     for (int i = 0; i < 16; ++i) manager_send_param(0, i, reverb_words_[i]);
     // E3D0(1): chorus algorithm and 16 parameters.
     algo_chorus_ = static_cast<uint8_t>(algo_ch);
-    chorus_enabled_ = (algo_ch >= 1 && algo_ch <= 8) ||
-                      (algo_ch >= 12 && algo_ch <= 20);
+    chorus_algo_enabled_ = (algo_ch >= 1 && algo_ch <= 8) ||
+                           (algo_ch >= 12 && algo_ch <= 20);
     applier_40450(1, 255);
     applier_41ab0(1);
     for (int i = 0; i < 16; ++i) manager_send_param(1, i, chorus_words_[i]);
@@ -1609,7 +1609,7 @@ void Sgp2Effect::process_chunk(double* dry_l, double* dry_r,
     };
     double out_l[64], out_r[64];
     bool reverb_feed_hot = false;
-    if (chorus_enabled_) {
+    if (chorus_enabled()) {
         if (!chorus_mix_latched_ && hot2(cho_l, cho_r, kHot)) {
             chorus_gate_latched_ = true;
             chorus_quiet_counter_ = 0;
@@ -1648,7 +1648,7 @@ void Sgp2Effect::process_chunk(double* dry_l, double* dry_r,
                     const double gain = old_gain + step * i;
                     dry_l[i] += gain * ret_l * out_l[i];
                     dry_r[i] += gain * ret_r * out_r[i];
-                    if (reverb_enabled_) {
+                    if (reverb_enabled()) {
                         rev_send[i] += gain * (send_l * out_l[i] +
                                                send_r * out_r[i]);
                     }
@@ -1658,7 +1658,7 @@ void Sgp2Effect::process_chunk(double* dry_l, double* dry_r,
         }
     }
     (void)reverb_feed_hot;
-    if (reverb_enabled_) {
+    if (reverb_enabled()) {
         if (!reverb_mix_latched_ && hot1(rev_send, kHot)) {
             reverb_gate_latched_ = true;
             reverb_quiet_counter_ = 0;

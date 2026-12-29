@@ -34,7 +34,7 @@
 
 <fieldset>
   <legend>Configuration</legend>
-  <p><label for="poly">Polyphony <input id="poly" type="number" min="32" max="512" step="1" value="128"></label></p>
+  <p><label for="poly">Polyphony <input id="poly" type="number" min="32" max="512" step="1" value="128" inputmode="numeric" required> <sub>32–512</sub></label></p>
   <p>
     <label class="inline"><input id="pvl" type="checkbox" checked> Enable PVL (PolyVL)</label>
     <label class="inline"><input id="sg" type="checkbox" checked> Enable SG (Speech Generation)</label>
@@ -44,6 +44,11 @@
     <label class="inline"><input id="lag-free-controllers" type="checkbox" checked> Lag-free controllers</label>
     <label class="inline"><input id="channel10-melodic-bank-select" type="checkbox" checked> Channel 10 melodic bank select</label>
     <label class="inline"><input id="fix-broken-legato-porta" type="checkbox" checked> Fix broken legato/porta</label>
+  </p>
+  <p>
+    <label class="inline"><input id="reverb" type="checkbox" checked> Reverb</label>
+    <label class="inline"><input id="chorus" type="checkbox" checked> Chorus</label>
+    <label class="inline"><input id="variation" type="checkbox" checked> Variation</label>
   </p>
 </fieldset>
 
@@ -132,6 +137,46 @@
   const CONFIG_LAG_FREE_CONTROLLERS = 8;
   const CONFIG_CHANNEL10_MELODIC_BANK_SELECT = 16;
   const CONFIG_FIX_BROKEN_LEGATO_PORTA = 32;
+  const CONFIG_REVERB = 64;
+  const CONFIG_CHORUS = 128;
+  const CONFIG_VARIATION = 256;
+
+  const POLY_MIN = 32;
+  const POLY_MAX = 512;
+  const POLY_DEFAULT = 128;
+
+  function normalizePolyphony(raw) {
+    if (typeof raw === "string" && raw.trim() === "") return POLY_DEFAULT;
+    const value = Number(raw);
+    if (!Number.isFinite(value)) return POLY_DEFAULT;
+    return Math.max(POLY_MIN, Math.min(POLY_MAX, Math.round(value)));
+  }
+
+  function syncPolyphonyInput(finalize) {
+    const input = $("poly");
+    if (!finalize && input.value === "") return;
+    const value = Number(input.value);
+    if (!finalize && Number.isFinite(value) && value > POLY_MAX) {
+      input.value = String(POLY_MAX);
+      return;
+    }
+    if (finalize) input.value = String(normalizePolyphony(input.value));
+  }
+
+  function getPolyphony() {
+    const input = $("poly");
+    const value = normalizePolyphony(input.value);
+    input.value = String(value);
+    return value;
+  }
+
+  $("poly").addEventListener("input", () => syncPolyphonyInput(false));
+  $("poly").addEventListener("change", () => syncPolyphonyInput(true));
+  $("poly").addEventListener("keydown", (event) => {
+    if (["e", "E", "+", "-", ".", ","].includes(event.key)) {
+      event.preventDefault();
+    }
+  });
 
   function loadScript(src) {
     return new Promise((resolve, reject) => {
@@ -248,6 +293,9 @@
     if ($("fix-broken-legato-porta").checked) {
       flags |= CONFIG_FIX_BROKEN_LEGATO_PORTA;
     }
+    if ($("reverb").checked) flags |= CONFIG_REVERB;
+    if ($("chorus").checked) flags |= CONFIG_CHORUS;
+    if ($("variation").checked) flags |= CONFIG_VARIATION;
     return flags;
   }
 
@@ -323,7 +371,7 @@
       ]);
       const fullLength = $("full-length").checked;
       const requestedDuration = fullLength ? 0 : Number($("duration").value);
-      const polyphony = Math.max(32, Math.min(512, Math.round(Number($("poly").value) || 128)));
+      const polyphony = getPolyphony();
       if (!fullLength && (!Number.isFinite(requestedDuration) || requestedDuration <= 0)) {
         throw new Error("Duration must be positive (enable full MIDI length for the whole file).");
       }
@@ -854,7 +902,7 @@ registerProcessor("sxg-player", SxgPlayerProcessor);
         readSelected($("meta"), "metadata"),
         readSelected($("wave"), "wave bank"),
       ]);
-      const polyphony = Math.max(32, Math.min(512, Math.round(Number($("poly").value) || 128)));
+      const polyphony = getPolyphony();
       const configFlags = configFlagsFromUi();
       const pvlEnabled = (configFlags & CONFIG_PVL) !== 0;
       const sgEnabled = (configFlags & CONFIG_SG) !== 0;

@@ -41,6 +41,9 @@ enum WasmConfigFlags : int {
     kWasmConfigLagFreeControllers = 1 << 3,
     kWasmConfigChannel10MelodicBankSelect = 1 << 4,
     kWasmConfigFixBrokenLegatoPorta = 1 << 5,
+    kWasmConfigReverb = 1 << 6,
+    kWasmConfigChorus = 1 << 7,
+    kWasmConfigVariation = 1 << 8,
 };
 
 constexpr int kWasmDefaultConfigFlags =
@@ -50,7 +53,8 @@ constexpr int kWasmDefaultConfigFlags =
     (sxg::kChannel10MelodicBankSelect
          ? kWasmConfigChannel10MelodicBankSelect
          : 0) |
-    kWasmConfigFixBrokenLegatoPorta;
+    kWasmConfigFixBrokenLegatoPorta |
+    kWasmConfigReverb | kWasmConfigChorus | kWasmConfigVariation;
 
 struct WasmHandle {
     int rate = 44100;
@@ -63,6 +67,9 @@ struct WasmHandle {
     bool channel10_melodic_bank_select =
         sxg::kChannel10MelodicBankSelect;
     bool fix_broken_legato_porta = true;
+    bool reverb_enabled = true;
+    bool chorus_enabled = true;
+    bool variation_enabled = true;
     int plugin_status = 0;
     std::unique_ptr<sxg::Metadata> native_meta;
     std::unique_ptr<sxg::bank::WaveBank> native_bank;
@@ -236,6 +243,9 @@ struct Session {
                 h.channel10_melodic_bank_select);
             h.sgp2->set_fix_broken_legato_porta(
                 h.fix_broken_legato_porta);
+            h.sgp2->set_reverb_enabled(h.reverb_enabled);
+            h.sgp2->set_chorus_enabled(h.chorus_enabled);
+            h.sgp2->set_variation_enabled(h.variation_enabled);
             sgp2 = h.sgp2.get();
             router.sgp2 = sgp2;
         } else {
@@ -251,6 +261,9 @@ struct Session {
                 h.channel10_melodic_bank_select);
             native->set_fix_broken_legato_porta(
                 h.fix_broken_legato_porta);
+            native->set_reverb_enabled(h.reverb_enabled);
+            native->set_chorus_enabled(h.chorus_enabled);
+            native->set_variation_enabled(h.variation_enabled);
             router.native = native.get();
         }
         if (h.pvl_enabled || h.sg_enabled) {
@@ -309,6 +322,9 @@ void* wasm_create_impl(const uint8_t* meta, int meta_len,
             (config_flags & kWasmConfigChannel10MelodicBankSelect) != 0;
         h->fix_broken_legato_porta =
             (config_flags & kWasmConfigFixBrokenLegatoPorta) != 0;
+        h->reverb_enabled = (config_flags & kWasmConfigReverb) != 0;
+        h->chorus_enabled = (config_flags & kWasmConfigChorus) != 0;
+        h->variation_enabled = (config_flags & kWasmConfigVariation) != 0;
         std::vector<uint8_t> meta_bytes(meta, meta + meta_len);
         std::vector<uint8_t> wave_bytes(wave, wave + wave_len);
         if (sxg::sgp2::is_metadata(meta_bytes)) {
@@ -365,7 +381,8 @@ int sxg_wasm_plugin_status(void* handle) {
 
 // config_flags bits: 1 = PVL, 2 = SG, 4 = extended pitch bend,
 // 8 = lag-free controllers, 16 = channel-10 melodic bank select,
-// 32 = fix broken legato/porta (default on).
+// 32 = fix broken legato/porta, 64 = reverb, 128 = chorus,
+// 256 = variation (all effect enables default on).
 void* sxg_wasm_create_with_config(const uint8_t* meta, int meta_len,
                                   const uint8_t* wave, int wave_len,
                                   int rate, int polyphony, int config_flags) {

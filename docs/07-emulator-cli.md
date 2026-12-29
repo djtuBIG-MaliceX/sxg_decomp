@@ -341,6 +341,11 @@ voice allocation is bypassed while portamento is active, so gliding notes
 allocate new voices like polyphonic portamento, matching the original S-YXG50
 VST / S-YXG2006LE VST. Poly mode is unaffected. Both the native and SGP2
 backends honor the flag.
+`reverb`, `chorus`, and `variation` (each default true) enable or bypass the
+three effect stages, matching the original driver's command 14
+`0x1A`/`0x1B`/`0x1C` enables. Both backends honor reverb and chorus; SGP2 has
+no variation audio chain, so its variation flag gates the external variation
+bus plane.
 
 ## Native realtime playback CLI
 
@@ -378,6 +383,9 @@ Options:
   `--channel10-melodic-bank-select` / `--no-channel10-melodic-bank-select`
   override the corresponding `config.ini` booleans for this run (useful for
   reproducing desktop defaults on the Node/Emscripten CLI and vice versa).
+- `--reverb` / `--no-reverb`, `--chorus` / `--no-chorus`, and
+  `--variation` / `--no-variation` enable or bypass the three effect stages
+  (matching `sxg_original_play`'s `--no-*` flags; overrides `config.ini`).
 - `--pvl` / `--no-pvl` and `--sg` / `--no-sg` enable/disable the portable
   PolyVL and Speech Generation plugin reconstructions (44.1 kHz only).
   `[native] pvl` / `sg` default to `true` both in code and in the checked-in

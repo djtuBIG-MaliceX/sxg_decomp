@@ -59,6 +59,23 @@ public:
     bool fix_broken_legato_porta() const {
         return fix_broken_legato_porta_;
     }
+    // Original driver/VST effect enables (all default enabled). SGP2 has no
+    // variation audio chain; variation_enabled_ gates the external variation
+    // bus plane and is retained for interface parity.
+    void set_reverb_enabled(bool enabled) {
+        reverb_enabled_ = enabled;
+        effect_.set_reverb_enabled(enabled);
+    }
+    bool reverb_enabled() const { return reverb_enabled_; }
+    void set_chorus_enabled(bool enabled) {
+        chorus_enabled_ = enabled;
+        effect_.set_chorus_enabled(enabled);
+    }
+    bool chorus_enabled() const { return chorus_enabled_; }
+    void set_variation_enabled(bool enabled) {
+        variation_enabled_ = enabled;
+    }
+    bool variation_enabled() const { return variation_enabled_; }
     int active_voice_count() const {
         int count = 0;
         for (const auto& voice : voices_) {
@@ -454,6 +471,7 @@ private:
                           int preferred_slot = -1, int* out_slot = nullptr,
                           int portamento_source_override = -1);
     double sample_at(double frame) const;
+    void apply_effect_enables();
     void reset_effect1_parameters();
 
     sgp2::Metadata metadata_{};
@@ -466,6 +484,9 @@ private:
     bool allow_extended_pitch_bend_ = false;
     bool xg_channel10_melodic_bank_select_ = false;
     bool fix_broken_legato_porta_ = true;
+    bool reverb_enabled_ = true;
+    bool chorus_enabled_ = true;
+    bool variation_enabled_ = true;
     bool gs_mode_ = false;
     bool gm_mode_ = false;
     bool active_sensing_seen_ = false;

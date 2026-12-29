@@ -149,6 +149,14 @@ public:
     }
     void set_lag_free_controllers(bool lag_free);
     bool lag_free_controllers() const { return lag_free_controllers_; }
+    // Original driver/VST effect enables (command 14/0x1A..0x1C). Disabling
+    // a stage bypasses it without changing its selected type or parameters.
+    void set_reverb_enabled(bool enabled);
+    bool reverb_enabled() const { return reverb_enabled_; }
+    void set_chorus_enabled(bool enabled);
+    bool chorus_enabled() const { return chorus_enabled_; }
+    void set_variation_enabled(bool enabled);
+    bool variation_enabled() const { return variation_enabled_; }
     void set_fast_midi(bool fast) { fast_midi_mode_ = fast; }
     bool fast_midi() const { return fast_midi_mode_; }
     bool note_on(int channel, int note, int velocity,
@@ -371,6 +379,9 @@ private:
     bool allow_extended_pitch_bend_ = false;
     bool fast_midi_mode_ = false;
     bool fix_broken_legato_porta_ = true;
+    bool reverb_enabled_ = true;
+    bool chorus_enabled_ = true;
+    bool variation_enabled_ = true;
     // Driver-faithful controller scheduler state. When
     // lag_free_controllers_ is false, each active voice is assigned a FIFO
     // work-item index (sub_39138/sub_39107) and refreshed on the 8-drain
