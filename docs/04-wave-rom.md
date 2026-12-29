@@ -22,6 +22,22 @@ After applying these rules the data is plausible signed 8-bit / signed 16-bit
 PCM. Pre-decoded wave files and a reproducible decoder are checked into
 `rom/decrypted/` and `tools/sxg_rom.py`.
 
+## Format inventory and native status
+
+The native loader (`native/sxg_rom.*`, `native/sxg_voice.*`) currently handles
+these S-YXG50-derived metadata/wave families (magic detection is in
+`Metadata::parse`; SGP2 has its own parser/engine):
+
+| Family / magic | Pre-voice & elements | Sample index / records | Drums | Wave data | Status |
+|---|---|---|---|---|---|
+| Classic S-YXG50 (`MU50 2MB V2.0`, `MU50 4MB V2.0`) | sections 11/12 `uint16` selectors; 78-byte elements; header bit 1 = two elements | sec15 `uint16 >> 4`; 16-byte records, BE24 A/B/C, format at `+0x0C` | sec0..3 maps, sec4/5 descriptors, sec6 `uint16` ext voices, root key `+0x12` | encrypted stage-1 ROM; signed PCM after XOR `0xDC` | Native + VST parity; supported |
+| SXG-Create-NF big (`SXG MU100/128/2000`, or sec15 > 512) | 32-bit LE table byte offsets; 78-byte elements | sec15 32-bit LE 3-page 768 multisamples; records BE32 anchor `+9`, format `+0x0D` | big descriptors: BE24 A/B, 30-bit address + fmt bit31, root `+0x0A`, sec6 `uint32` ext voice | unencrypted unsigned U8/U16 `.UPCM`; MAP2 appendix rows | Native supported; MAP2 MU Basic/Native toggle wired (`MUBasic`, `--mu-basic/--mu-native`) |
+| `S-YXG2018RU` | sec11/12 `uint16` selectors; 78-byte elements; header bit mask | sec15 256×u16 byte offsets (0 = record 0 chain); BE32 anchor, format `+0x0D` | RU descriptor fields (see below); sec6 `uint16` ext voices; root `+0x12` | plain signed 16-bit LE | Native A/B .999 corr vs VST on probe; supported |
+| `TyRUS v2.000` | sec11/12 32-bit LE byte offsets; 79-byte elements (16-bit wave index `+0x00/+0x4E`) | sec15 32768×u32 byte offsets (0 = unused); BE32 anchor, format `+0x0D` | 23-bit A/B, BE24 anchor, root `+0x0A`, sec6 u32 ext voices | plain signed 16-bit LE; VST reader returns `~word` | Native A/B .996 corr vs VST; polarity applied in decode; supported |
+| `Vampire Synth` | sec11/12 32-bit LE byte offsets; 79-byte elements; header byte 1 = element count (1..4), not flags | sec15 32768×u32 byte offsets; BE32 anchor stored in 16-bit frames (×2) | BE24 A/B/C (C×2), root `+0x0A`, sec6 u32 ext voices indexed by LE16 at `+0x10` | plain signed 16-bit LE + unsigned 8-bit (format bit 7) | Native supported; residual note-on envelope/delayed-decay level delta vs VST on some dual-element presets |
+| `YmF-724m 44100` | sec11/12 `uint16` selectors; 78-byte elements | sec15 247×u16 byte offsets; BE32 anchor, format `+0x0D` | 16-bit A/B, BE32 anchor at `+0x17`, format `+0x1B`, root `+0x12` | plain signed 16-bit LE | Native A/B .999 corr vs VST; supported |
+| SGP2 UTG (`UTG VPRM`) | separate zone/parameter tree (see SGP2 section) | separate 16-bit/24-bit zone records | section-8 drum setup | two-stage wave transform | Supported by `Sgp2Engine` (not the classic path) |
+
 ## Set selection and load path
 
 ```mermaid
@@ -466,12 +482,110 @@ available. The native player/tool/CLAP paths share `wave_to_stage1` so classic
 encrypted waves, `rom/decrypted/*.plain.bin`, and `.UPCM` all load through the
 same `--meta`/`--wave` (or `config.ini`) path.
 
+### MAP2 appendix and MU tone map
+
+SXG-Create-NF "Full" tables append a `MAP2` appendix after all 17 sections
+(`table_end` = `0x64 + sum(section_sizes)`):
+
+| Offset (from appendix) | Size | Meaning |
+|---:|---:|---|
+| `+0x00` | 4 | `"MAP2"` |
+| `+0x04` | 1 | Default tone map: `0` = MU100 Native, `1` = MU Basic |
+| `+0x05` | 1 | Nonzero when the shared MSB 48/LSB row exists at `+0x408` |
+| `+0x08` | `4*128` | MU Basic drum program rows for sections 0..3 (GS/XG/SFX/GM2) |
+| `+0x208` | `4*128` | MU Basic bank-map rows for sections 7..10 (GS/SFX/XG/GM2) |
+| `+0x408` | 128 | Shared MSB 48/LSB bank row (same in both maps) |
+
+`metadata_map_byte()` swaps only sections 0..3 and 7..10 to the appendix
+rows when MU Basic is selected; sections 4..6, 11..16 and the MSB 48 row are
+shared. `NativeEngine` initializes its map from `+0x04`; `config.ini`
+`MUBasic=1`/`0` (or `mu_basic_voice_map`) and
+`sxg_native_play`/`sxg_native_tool` `--mu-basic`/`--mu-native` override it.
+`NativeEngine::set_mu_basic_voice_map()` re-resolves active programs on all
+parts, so the next note uses the selected map.
+
+## Hacked S-YXG50 VST variant banks (RU/TyRUS/Vampire/YmF)
+
+The Yamaha TyRUS, S-YXG2018RU, VampireXG and YmF-724m VST packages ship
+patched `S-YXG50.dll` engines with modified 100-byte metadata headers,
+modified section-15/16 tables, and plain-PCM wave files. They share the
+100-byte header / 17 LE32 section sizes layout, with `header_flags` at
+`+0x1F` bit 0 set (no stage-1 encryption); bit 7 is the embedded-wave flag.
+Native `RomLayout` values are `Sxg2018Ru`, `TyRus`, `Vampire`, `Ymf724`.
+
+### Pre-voice / element formats
+
+| Layout | Pre-voice table | Selector/offset rule | Header byte 1 | Element stride | Wave index | Pitch trim |
+|---|---|---|---:|---:|---|---|
+| `Sxg2018Ru` | sec11/12 row×128 `uint16` | selector `> 0x8000` → sec14 `(sel&0x7fff)*2`; else sec13 `sel*2` | bitmask (`0x03` = 2 elems) | 78 | `elem[0]` (0xFF dynamic) | `elem[76] \| elem[75]<<7` |
+| `Ymf724` | same as RU | same as RU | bitmask | 78 | `elem[0]` | same as RU |
+| `TyRus` | sec11/12 `uint32` byte offsets into sec13+14 | direct byte offset | bitmask | 79 | `elem[0] \| elem[0x4E]<<8` | `(elem[75]<<8) \| elem[76]` |
+| `Vampire` | sec11/12 `uint32` byte offsets into sec13+14 | direct byte offset | element count 1..4 | 79 | `elem[0] \| elem[0x4E]<<8` | `(elem[75]<<8) \| elem[76]` |
+
+All variants keep the same 78-byte element field meanings as the classic
+layout (`0` wave index, `1/2` key range, `3/4` velocity range, `13/14`
+coarse/fine pitch, `15/16` key-scale index/center, `31` resonance base,
+`33` filter cutoff index, `34..41` filter key scaling, `42..54` filter EG,
+`55` element volume, `65` element pan, `69..77` amp envelope/LFO fields);
+TyRUS/Vampire append byte 78 as the high wave-index byte. True value of the
+TyRUS/Vampire sample bounds parser uses `(elem[75]<<8)|elem[76]`, with
+`0xFFFF` wave index treated as dynamic/no trim.
+
+### Sample records and section 15
+
+All four layouts use the big-layout 16-byte record geometry: `A`/`B` are
+BE24 at `+0x03`/`+0x06`, anchor is BE32 at `+0x09`, format byte at `+0x0D`
+(bit 7 = 8-bit), key range at `+0x0E`/`+0x0F` (low 7 bits / sign bit stops
+scan). Differences:
+
+| Layout | Section 15 entries | Record anchor | Special behavior |
+|---|---|---|---|
+| `Sxg2018Ru` | 256×`uint16` byte offsets | BE32 bytes | offset `0` is a valid record-0 chain |
+| `Ymf724` | 247×`uint16` byte offsets | BE32 bytes | offset `0` valid |
+| `TyRus` | 32768×`uint32` byte offsets | BE32 bytes | offset `0` = unused; reader returns bitwise `~word` (XOR 0xFFFF), applied as polarity inversion in native wave decode |
+| `Vampire` | 32768×`uint32` byte offsets | BE32 stored in 16-bit sample frames, multiplied by 2 | offset `0` = unused; some records use 8-bit format |
+
+Because section 16 contains names/strings/gaps in TyRUS/Vampire, native
+sample-region scanning walks only records reachable from section-15 index
+chains plus internal section-5 drum descriptors; walking every 16-byte chunk
+would incorrectly treat strings as wave bounds.
+
+### Drum descriptors and external voices
+
+| Layout | `A` (before anchor) | `B` (after anchor) | `C` (anchor) | Format | Root key | Internal marker | Ext table |
+|---|---|---|---|---|---|---|---|
+| Classic | BE16 `+19` | BE24 `+21` | BE24 `+24` | `+27` | `+18` | `d[16]==0xFF` | sec6 `uint16` |
+| SxgBig | BE24 `+18` | BE24 `+21` | BE32 `+24` (flags bit7 from address bit31) | address bits | `+10` | `d[17]==0xFF` | sec6 `uint32`, index LE16 `+16` |
+| `Sxg2018Ru` | BE24 `+19` | BE16 `+22` | BE32 `+24` | byte 0 | `+18` | `d[16]==0xFF` | sec6 `uint16` |
+| `TyRus` | BE24 `+18` | BE24 `+21` | BE24 `+24` | byte 0 | `+10` | `d[16]==0xFF` | sec6 `uint32` indexed by `d[17]` |
+| `Vampire` | BE24 `+18` | BE24 `+21` | BE24 `+24`, ×2 | byte 0 | `+10` | `d[17]==0xFF` | sec6 `uint32` indexed by LE16 `+16` |
+| `Ymf724` | BE16 `+19` | BE16 `+21` | BE32 `+23` | `+27` | `+18` | `d[16]==0xFF` | sec6 `uint16` |
+
+The native engine uses `decode_drum_sample_record()`/`is_internal_drum_descriptor()`
+for these layouts and keeps the legacy classic fallback paths unchanged.
+TyRUS/Vampire drum keys in the shipped banks are external voices through
+section 6 (all target descriptors have the external marker).
+
+### Wave encoding
+
+Variant `.smp`/`.bsm` files are plain PCM rather than the classic encrypted
+stage-1 stream: 16-bit signed little-endian samples, plus unsigned 8-bit
+samples (centered at `0x80`) where a record's format bit 7 is set. Native
+`decode_wave(..., "auto" | "variant")` returns `variant-pcm`: it shifts only
+8-bit region bytes by `0x80`, leaves 16-bit samples signed, and for TyRUS
+bitwise-inverts 16-bit sample regions (XOR `0xFF` per byte) to match the
+patched DLL's `~word` reader polarity. RU/YmF and Vampire do not invert.
+
 ## Decoder tool
 
 `tools/sxg_rom.py` supports:
 
 - `info` — inspect metadata record counts and section sizes;
 - `decrypt` — decode a wave ROM; `--format auto|encrypted|stage1|plain`;
+- native `sxg_native_tool rom-decode <meta> <wave> <out> [auto|variant|...]`
+  accepts the hacked VST banks and reports `input format: variant-pcm`;
+  `rom-info` reports `layout: s-yxg2018ru|tyrus|vampire|ymf-724` and MAP2
+  defaults;
 - `roundtrip` — verify the stage-1 inverse and sample-region XOR round-trip.
 
 Auto-detection compares sample smoothness of the plain, stage-1, and encrypted

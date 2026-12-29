@@ -346,6 +346,12 @@ three effect stages, matching the original driver's command 14
 `0x1A`/`0x1B`/`0x1C` enables. Both backends honor reverb and chorus; SGP2 has
 no variation audio chain, so its variation flag gates the external variation
 bus plane.
+`MUBasic` (or `mu_basic_voice_map`) is an optional boolean for
+SXG-Create-NF tables with a `MAP2` appendix: `1` selects the MU Basic drum/bank
+rows, `0` selects MU Native; absent keeps the appendix default byte. It is
+overridden for a single run by `--mu-basic` / `--mu-native` on
+`sxg_native_play`, `sxg_native_tool native-render`, and by `--basic` on
+`sxg_native_tool prevoice`.
 
 ## Native realtime playback CLI
 
@@ -362,9 +368,16 @@ Options:
 - `--meta` / `--wave` select the metadata and wave table. They default to
   `sxgbin41.tbl` and `sxgwave4.tbl`; `SYXG50_DATA_DIR` is also checked.
   Accepted pairs include classic SXG metadata with encrypted or
-  `rom/decrypted/*.plain.bin` wave data and SXG-Create-NF big-layout tables
+  `rom/decrypted/*.plain.bin` wave data, SXG-Create-NF big-layout tables
   with unsigned U8/U16 `.UPCM` wave data (e.g. `SXGMU1KX.TBL` +
-  `SXGMU1KX.UPCM`); `config.ini` `meta_bank`/`wave_bank` use the same loader.
+  `SXGMU1KX.UPCM`), and the hacked S-YXG50 VST banks (`S-YXG2018RU`,
+  TyRUS, Vampire, YmF-724m `.bin` + `.smp`/`.bsm` plain PCM pairs);
+  `config.ini` `meta_bank`/`wave_bank` use the same loader. `sxg_native_tool
+  rom-info` reports the detected layout (`classic`, `sxg-big`,
+  `s-yxg2018ru`, `tyrus`, `vampire`, `ymf-724`) and MAP2 default.
+- `--mu-basic` / `--mu-native` select the MU100-Native or MU Basic voice map
+  for SXG-Create-NF `MAP2` appendix tables (overrides `config.ini`
+  `MUBasic`).
 - If no MIDI file is supplied, `sxg_native_play` opens a live MIDI input
   device. `--list-midi` lists available inputs, `--list-devices` lists
   non-null stereo audio outputs and MIDI inputs, `--midi-device N` selects an

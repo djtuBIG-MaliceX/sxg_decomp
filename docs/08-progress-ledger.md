@@ -3451,3 +3451,61 @@ Stretch: keep the canonical `WaveBank` loading path shared so all S-YXG50
 derived banks load through the same native metadata descriptors, and assess
 whether SGP2 can consume the same canonical bank without changing its synth
 semantics.
+
+## 2026-12-29 status: hacked VST ROM banks implemented and MU Basic toggle
+
+Stages 2-6 of the plan are implemented for `S-YXG2018RU`, `TyRUS`,
+`Vampire`, and `YmF-724m`; commits are local only (no push).
+
+- Core ROM support (`native/sxg_rom.*`, `native/sxg_voice.*`,
+  `native/sxg_engine.*`):
+  - `RomLayout` detection by magic (`S-YXG2018`, `TyRUS`, `Vampire`,
+    `YmF-724`); classic/SXG-Create-NF big paths retained. Variant record
+    parsing uses BE32 anchors (`+0x09`), format `+0x0D`, Vampire anchor ×2.
+  - Variant pre-voice lookup handles 16-bit selector tables (RU/YmF) vs
+    32-bit byte-offset tables (TyRUS/Vampire), 78/79-byte elements, and
+    Vampire's element-count header byte. 16-bit wave indices
+    (`elem[0]|elem[0x4E]<<8`), direct offset sample tables, and wide pitch
+    trim are implemented. TyRUS/RU zero offset semantics are preserved.
+  - Variant sample-region discovery walks only section-15-reachable chains
+    plus internal section-5 drum descriptors, avoiding TyRUS/Vampire section-16
+    strings/gaps. Vampire 8-bit ranges get `0x80` centering; TyRUS 16-bit
+    regions are bitwise-inverted to match the patched DLL's `~word` reader
+    polarity. RU/YmF zero-offset record chains are included.
+  - `decode_drum_sample_record()`/`is_internal_drum_descriptor()` implement
+    RU/TyRUS/Vampire/YmF drum descriptor fields, root keys, external voice
+    tables, and big-layout ext-drum voices.
+  - MAP2 appendix parsing adds default-map byte, drum/bank row offsets and
+    the shared MSB 48 row. `metadata_map_byte()` swaps sections 0..3/7..10
+    for MU Basic; `NativeEngine::set_mu_basic_voice_map()` switches the map
+    and re-resolves active programs. `MUBasic` config key and
+    `--mu-basic`/`--mu-native` (player/tool) plus `prevoice --basic` are
+    wired.
+- Frontends/tests:
+  - `sxg_native_tool rom-info` reports `layout` and MAP2 defaults;
+    `rom-decode` accepts `variant`; `native-render` accepts MU map flags.
+    `sxg_native_play`, `sxg_plugin_core`, and `sxg_wasm` benefit from the
+    shared loader; plugin/player config reads `MUBasic`.
+  - Synthetic tests added in `tests/engine_alloc_test.cpp` for all four
+    layout lookups, Vampire element count/anchor scaling, drum descriptor
+    decoding, variant wave conversion/polarity, and MAP2 native/basic map
+    switching. `tests/config_test.cpp` covers `MUBasic`.
+- Verification after the final edits:
+  - `ctest --test-dir build-win -C Release` 5/5 passed.
+  - Probe renders (`smoke.mid`, program 0, 0.4 s onset, signed correlation
+    at native latency 171) against the four 32-bit variant VST DLLs:
+    YmF `+0.9988`, S-YXG2018RU `+0.9988` (per-channel RMS within 1%),
+    TyRUS `+0.9958` (polarity fix verified), Vampire `+0.9871`.
+  - Vampire residual: dual-element presets show higher native level and a
+    longer tail vs VST, traced to the existing element-envelope/delayed-decay
+    approximation (`elem[73]/[74]` paths, already marked PARTIAL in the AWM
+    amplitude-envelope ledger row), not to variant ROM lookup. Single-element
+    Vampire program 10 matched VST waveform at 0.998.
+- Documentation updated: `docs/04-wave-rom.md` now has a format inventory
+  table, MAP2 appendix table, and hacked-variant offset tables;
+  `docs/07-emulator-cli.md` documents `MUBasic`, `--mu-basic/--mu-native`,
+  `prevoice --basic`, and variant pair support.
+- User follow-ups recorded in the active TODO list: troubleshoot VL SysEx
+  program change from init (`D:/Downloads/vlSysexProgramChange.mid`), produce
+  full waveROM/metadata offset/description/status documentation, and work
+  through `sxg_decomp` issues #3 and #19 when done.
