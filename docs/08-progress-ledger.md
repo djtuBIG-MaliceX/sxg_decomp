@@ -14,6 +14,11 @@ parity.
 
 ## 2026-12-29 WASM config defaults, configuration pane, and playback CLI overrides
 
+- **WASM render length (DONE):** `web/index.html` adds a "Full MIDI length"
+  checkbox backed by `sxg_wasm_midi_duration`, removes the 300 s hard rejection
+  and input max, clamps requested durations longer than the uploaded MIDI to
+  the MIDI length, and enforces a 1-hour hard cap. The status and result
+  details report MIDI length, clamping, and full-length mode.
 - **Emscripten defaults (DONE):** added compile-time playback defaults in
   `native/sxg_config.hpp`: Emscripten/WASM builds default
   `allow_extended_pitch_bend`, `lag_free_controllers`, and

@@ -59,7 +59,8 @@
   <label for="midi">MIDI file (.mid / .midi)</label>
   <input id="midi" type="file" accept=".mid,.midi,.smf">
   <div class="row">
-    <label for="duration">Duration (seconds) <input id="duration" type="number" min="0.5" max="300" step="0.5" value="30"></label>
+    <label for="duration">Duration (seconds) <input id="duration" type="number" min="0.5" step="0.5" value="30"></label>
+    <label class="inline"><input id="full-length" type="checkbox"> Full MIDI length</label>
   </div>
   <p>
     <button id="render">Render</button>
@@ -122,6 +123,7 @@
 
   const LIVE_BLOCK_FRAMES = 512;
   const LIVE_PREFILL_BLOCKS = 3;
+  const MAX_RENDER_SECONDS = 3600;
 
   const CONFIG_PVL = 1;
   const CONFIG_SG = 2;
@@ -290,6 +292,12 @@
 
   // ---- Offline render ----
 
+  function syncDurationInput() {
+    $("duration").disabled = $("full-length").checked;
+  }
+  $("full-length").addEventListener("change", syncDurationInput);
+  syncDurationInput();
+
   renderBtn.addEventListener("click", async () => {
     if (live) stopLive("Live playback stopped for offline render.");
     renderBtn.disabled = true;
@@ -308,12 +316,13 @@
         readSelected($("wave"), "wave bank"),
         readSelected($("midi"), "MIDI"),
       ]);
-      const duration = Number($("duration").value);
+      const fullLength = $("full-length").checked;
+      const requestedDuration = fullLength ? 0 : Number($("duration").value);
       const polyphony = Math.max(32, Math.min(512, Math.round(Number($("poly").value) || 128)));
-      if (!Number.isFinite(duration) || duration <= 0) throw new Error("Duration must be positive.");
+      if (!fullLength && (!Number.isFinite(requestedDuration) || requestedDuration <= 0)) {
+        throw new Error("Duration must be positive (enable full MIDI length for the whole file).");
+      }
       const sampleRate = 44100;
-      const frames = Math.round(duration * sampleRate);
-      if (frames > 300 * sampleRate) throw new Error("Duration is too long.");
       const configFlags = configFlagsFromUi();
       const pvlEnabled = (configFlags & CONFIG_PVL) !== 0;
       const sgEnabled = (configFlags & CONFIG_SG) !== 0;
@@ -322,6 +331,32 @@
       metaPtr = mallocBytes(Module, metaBytes);
       wavePtr = mallocBytes(Module, waveBytes);
       midiPtr = mallocBytes(Module, midiBytes);
+      const midiSeconds = Module._sxg_wasm_midi_duration(midiPtr, midiBytes.length);
+      let renderSeconds = requestedDuration;
+      let durationNote = "";
+      if (fullLength) {
+        if (midiSeconds <= 0) {
+          throw new Error("Could not determine MIDI length (empty or invalid SMF).");
+        }
+        renderSeconds = midiSeconds;
+        durationNote = "full MIDI length";
+      } else if (midiSeconds >= 0 && requestedDuration > midiSeconds) {
+        renderSeconds = midiSeconds;
+        durationNote = "requested " + requestedDuration +
+          " s exceeds MIDI length; using " + midiSeconds.toFixed(2) + " s";
+      }
+      if (renderSeconds > MAX_RENDER_SECONDS) {
+        renderSeconds = MAX_RENDER_SECONDS;
+        durationNote = (durationNote ? durationNote + "; " : "") +
+          "capped at " + MAX_RENDER_SECONDS + " s";
+      }
+      const frames = Math.round(renderSeconds * sampleRate);
+      if (!Number.isFinite(frames) || frames <= 0) {
+        throw new Error("Duration must be positive.");
+      }
+      if (frames * 4 > 0x7fffffff) {
+        throw new Error("Render is too large for WebAssembly memory.");
+      }
       setStatus("Initializing synth engine…");
       await new Promise((r) => setTimeout(r, 0));
       handle = Module._sxg_wasm_create_with_config(
@@ -333,7 +368,9 @@
 
       outPtr = Module._malloc(frames * 4);
       if (!outPtr) throw new Error("Out of WASM memory for the render buffer.");
-      setStatus("Rendering " + duration + " seconds…");
+      setStatus(durationNote
+        ? "Rendering " + renderSeconds.toFixed(2) + " s — " + durationNote + "…"
+        : "Rendering " + renderSeconds + " seconds…");
       await new Promise((r) => setTimeout(r, 0));
       const rendered = Module._sxg_wasm_render(handle, midiPtr, midiBytes.length, frames, outPtr, frames);
       if (rendered < 0) throw new Error(lastError(Module, "Rendering failed."));
@@ -363,7 +400,10 @@
         " · " + formatPluginStatus(pluginStatus, pvlEnabled, sgEnabled) +
         " · Polyphony: " + polyphony +
         " · Output: " + rendered + " frames (" + (rendered / sampleRate).toFixed(2) + " s) @ " +
-        sampleRate + " Hz stereo 16-bit · Peak: " + peak + " / 32767 · Non-zero samples: " + nonzero;
+        sampleRate + " Hz stereo 16-bit" +
+        (midiSeconds >= 0 ? " · MIDI length: " + midiSeconds.toFixed(2) + " s" : "") +
+        (durationNote ? " · " + durationNote : "") +
+        " · Peak: " + peak + " / 32767 · Non-zero samples: " + nonzero;
       setStatus("Render complete — press Play to audition or download the WAV.", "ok");
 
       try {
