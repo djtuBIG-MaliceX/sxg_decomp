@@ -3031,7 +3031,6 @@ void NativeEngine::apply_xg_parameter(uint32_t address, const uint8_t* data, siz
                     }
                     if (total <= 512) {
                         p.element_reserve = static_cast<uint8_t>(requested);
-                        part_reserve_custom_[channel] = 1;
                     }
                     break;
                 }
@@ -3276,7 +3275,6 @@ void NativeEngine::apply_gs_parameter(uint32_t address, const uint8_t* data, siz
                     const uint8_t ch = kGsPartToChannel[i];
                     parts_[static_cast<size_t>(ch)].element_reserve =
                         static_cast<uint8_t>(values[static_cast<size_t>(i)]);
-                    part_reserve_custom_[ch] = 1;
                 }
             }
             return;
@@ -4118,7 +4116,6 @@ void NativeEngine::configure(const ParamTables& param_tables,
     }
     voice_note_.fill(-1);
     voice_channel_.fill(-1);
-    voice_low_priority_.fill(0);
     voice_pending_release_.fill(0);
     voice_held_sustain_.fill(0);
     voice_held_sostenuto_.fill(0);
@@ -4149,7 +4146,7 @@ void NativeEngine::configure(const ParamTables& param_tables,
     eg_frames_until_tick_ = 0;
     controller_tick_index_ = 0;
     controller_chunk_remaining_ = 0;
-    reset_work_item_scheduler();
+    reset_voice_pool();
     reset_all_parts();
     reset_all_voices(params_);
 
@@ -4209,7 +4206,6 @@ void NativeEngine::reset_voices() {
     reset_all_voices(params_);
     voice_note_.fill(-1);
     voice_channel_.fill(-1);
-    voice_low_priority_.fill(0);
     voice_pending_release_.fill(0);
     voice_held_sustain_.fill(0);
     voice_held_sostenuto_.fill(0);
@@ -4238,7 +4234,7 @@ void NativeEngine::reset_voices() {
     for (auto& st : pitch_eg_) st = PitchEgState{};
     eg_tick_index_ = 0;
     eg_frames_until_tick_ = 0;
-    reset_work_item_scheduler();
+    reset_voice_pool();
 }
 
 void NativeEngine::configure(const ParamTables& param_tables,
@@ -4267,23 +4263,11 @@ void NativeEngine::set_sample_rate(int rate_hz) {
 }
 
 int NativeEngine::default_part_reserve(int channel) const {
-    // Spread the configured polyphony across the 16 MIDI channels. Standard
-    // UI values (32/48/64/96/128/256/512) divide evenly; non-multiples give
-    // the remainder to the lowest channels, keeping every channel >= 2.
-    const int base = polyphony_ / 16;
-    const int extra = polyphony_ % 16;
-    int reserve = base + (channel >= 0 && channel < extra ? 1 : 0);
-    if (reserve < 2) reserve = 2;
-    return reserve;
-}
-
-void NativeEngine::refresh_default_part_reserves() {
-    for (int ch = 0; ch < 16; ++ch) {
-        if (part_reserve_custom_[static_cast<size_t>(ch)] == 0) {
-            parts_[static_cast<size_t>(ch)].element_reserve =
-                static_cast<uint8_t>(default_part_reserve(ch));
-        }
-    }
+    // Driver sub_398B0 byte_516F0 defaults: the XG drum part (logical MIDI
+    // channel 9, internal part 0) reserves 0 voices; every melodic part
+    // reserves 2. Explicit XG element-reserve / GS partial-reserve writes
+    // replace this value per part.
+    return channel == 9 ? 0 : 2;
 }
 
 void NativeEngine::set_polyphony(int voices) {
@@ -4292,30 +4276,174 @@ void NativeEngine::set_polyphony(int voices) {
     } else if (voices > kMaxPolyphony) {
         voices = kMaxPolyphony;
     }
-    polyphony_ = voices;
-    refresh_default_part_reserves();
-    for (int i = polyphony_; i < 512; ++i) {
-        if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
-             (1u << (i & 31))) != 0) {
-            deactivate_index(i);
-        }
+    if (voices == polyphony_) {
+        return;
     }
+    resize_voice_pool(voices);
 }
 
-void NativeEngine::reset_work_item_scheduler() {
+void NativeEngine::reset_voice_pool() {
     for (int i = 0; i < 512; ++i) {
-        work_item_free_slots_[static_cast<size_t>(i)] =
+        voice_pool_free_ring_[static_cast<size_t>(i)] =
             static_cast<int16_t>(i);
     }
-    work_item_free_slots_[512] = -2;
-    work_item_head_ = 0;
-    work_item_tail_ = 512;
+    voice_pool_free_ring_[512] = -2;
+    voice_pool_head_ = 0;
+    voice_pool_tail_ = 512;
+    voice_pool_inactive_.fill(-1);
+    voice_pool_inactive_top_ = -1;
+    voice_part_next_.fill(-1);
+    voice_part_head_.fill(-1);
+    voice_part_tail_.fill(-1);
+    voice_chain_count_.fill(0);
+    voice_chain_next_.fill(-1);
+    voice_priority_byte_.fill(0);
+    voice_held_.fill(0);
+    voice_mark_.fill(0);
     work_refresh_word_ = 0;
     controller_pitch_dirty_ = 0;
     controller_filter_dirty_ = 0;
     controller_envelope_dirty_ = 0;
     controller_eg_rates_dirty_ = 0;
-    voice_work_item_.fill(-1);
+    const int target =
+        std::clamp(polyphony_, kMinPolyphony, kMaxPolyphony);
+    polyphony_ = 512;
+    resize_voice_pool(target);
+}
+
+int NativeEngine::voice_pool_free_count() const {
+    int count = voice_pool_tail_ - voice_pool_head_;
+    if (count < 0) {
+        count += 513;
+    }
+    return count;
+}
+
+int NativeEngine::pop_voice_pool_slot() {
+    if (voice_pool_free_count() <= 0) {
+        return -1;
+    }
+    const int slot =
+        voice_pool_free_ring_[static_cast<size_t>(voice_pool_head_)];
+    voice_pool_free_ring_[static_cast<size_t>(voice_pool_head_)] = -2;
+    ++voice_pool_head_;
+    if (voice_pool_head_ > 512) {
+        voice_pool_head_ = 0;
+    }
+    if (slot < 0 || slot >= 512) {
+        return -1;
+    }
+    return slot;
+}
+
+void NativeEngine::push_voice_pool_slot(int slot) {
+    if (slot < 0 || slot >= 512) {
+        return;
+    }
+    voice_pool_free_ring_[static_cast<size_t>(voice_pool_tail_)] =
+        static_cast<int16_t>(slot);
+    ++voice_pool_tail_;
+    if (voice_pool_tail_ > 512) {
+        voice_pool_tail_ = 0;
+    }
+}
+
+int NativeEngine::pop_voice_inactive_slot() {
+    if (voice_pool_inactive_top_ < 0) {
+        return -1;
+    }
+    const int slot =
+        voice_pool_inactive_[static_cast<size_t>(voice_pool_inactive_top_)];
+    voice_pool_inactive_[static_cast<size_t>(voice_pool_inactive_top_)] = -1;
+    --voice_pool_inactive_top_;
+    return slot;
+}
+
+void NativeEngine::push_voice_inactive_slot(int slot) {
+    if (slot < 0 || slot >= 512 || voice_pool_inactive_top_ >= 511) {
+        return;
+    }
+    ++voice_pool_inactive_top_;
+    voice_pool_inactive_[static_cast<size_t>(voice_pool_inactive_top_)] =
+        static_cast<int16_t>(slot);
+}
+
+void NativeEngine::attach_voice_to_part(int slot, int channel) {
+    if (slot < 0 || slot >= 512 || channel < 0 || channel >= 16) {
+        return;
+    }
+    voice_part_next_[static_cast<size_t>(slot)] = -1;
+    const int tail = voice_part_tail_[static_cast<size_t>(channel)];
+    if (tail >= 0 && tail < 512) {
+        voice_part_next_[static_cast<size_t>(tail)] =
+            static_cast<int16_t>(slot);
+    } else {
+        voice_part_head_[static_cast<size_t>(channel)] =
+            static_cast<int16_t>(slot);
+    }
+    voice_part_tail_[static_cast<size_t>(channel)] =
+        static_cast<int16_t>(slot);
+}
+
+void NativeEngine::detach_voice_from_part(int slot, int channel) {
+    if (slot < 0 || slot >= 512) {
+        return;
+    }
+    auto unlink_from = [&](int ch) {
+        int prev = -1;
+        int cur = voice_part_head_[static_cast<size_t>(ch)];
+        while (cur >= 0 && cur < 512) {
+            if (cur == slot) {
+                const int next =
+                    voice_part_next_[static_cast<size_t>(cur)];
+                if (prev >= 0) {
+                    voice_part_next_[static_cast<size_t>(prev)] =
+                        static_cast<int16_t>(next);
+                } else {
+                    voice_part_head_[static_cast<size_t>(ch)] =
+                        static_cast<int16_t>(next);
+                }
+                if (voice_part_tail_[static_cast<size_t>(ch)] == slot) {
+                    voice_part_tail_[static_cast<size_t>(ch)] =
+                        static_cast<int16_t>(prev);
+                }
+                voice_part_next_[static_cast<size_t>(slot)] = -1;
+                return true;
+            }
+            prev = cur;
+            cur = voice_part_next_[static_cast<size_t>(cur)];
+        }
+        return false;
+    };
+    if (channel >= 0 && channel < 16 && unlink_from(channel)) {
+        return;
+    }
+    for (int ch = 0; ch < 16; ++ch) {
+        if (unlink_from(ch)) {
+            return;
+        }
+    }
+}
+
+void NativeEngine::part_voice_counts(int channel, int* total,
+                                     int* held) const {
+    int count_total = 0;
+    int count_held = 0;
+    if (channel >= 0 && channel < 16) {
+        int cur = voice_part_head_[static_cast<size_t>(channel)];
+        while (cur >= 0 && cur < 512) {
+            if ((params_.active_mask[static_cast<size_t>(cur >> 5)] &
+                 (1u << (cur & 31))) != 0) {
+                ++count_total;
+                if (voice_held_[static_cast<size_t>(cur)] != 0) {
+                    ++count_held;
+                }
+            }
+            cur = voice_part_next_[static_cast<size_t>(cur)];
+        }
+    }
+    if (total != nullptr) *total = count_total;
+    if (held != nullptr) *held = count_held;
 }
 
 void NativeEngine::set_reverb_enabled(bool enabled) {
@@ -4377,35 +4505,338 @@ void NativeEngine::advance_controller_scheduler_frames(int frames) {
     }
 }
 
-int NativeEngine::alloc_work_item() {
-    const int slot = work_item_head_;
-    int value = work_item_free_slots_[static_cast<size_t>(slot)];
-    work_item_free_slots_[static_cast<size_t>(slot)] = -2;
-    ++work_item_head_;
-    if (work_item_head_ > 512) work_item_head_ = 0;
-    if (value < 0 || value >= 512) value = 0;
-    return value;
+int NativeEngine::voice_chain_score(int slot) {
+    if (slot < 0 || slot >= 512) {
+        return 0;
+    }
+    int count = voice_chain_count_[static_cast<size_t>(slot)];
+    if (count <= 0) {
+        count = 1;
+    }
+    int result = 0;
+    int cur = slot;
+    for (int i = 0; i < count; ++i) {
+        if (cur < 0 || cur >= 512) {
+            break;
+        }
+        voice_mark_[static_cast<size_t>(cur)] = 1;
+        result = std::max(
+            result, static_cast<int>(voice_priority_byte_[static_cast<size_t>(cur)]));
+        const int next = voice_chain_next_[static_cast<size_t>(cur)];
+        if (next < 0 || next >= 512 || next == cur) {
+            break;
+        }
+        cur = next;
+    }
+    return result;
 }
 
-void NativeEngine::release_voice_work_item(int index) {
-    if (index < 0 || index >= 512) return;
-    const int work = voice_work_item_[static_cast<size_t>(index)];
-    if (work < 0) return;
-    voice_work_item_[static_cast<size_t>(index)] = -1;
-    work_item_free_slots_[static_cast<size_t>(work_item_tail_)] =
-        static_cast<int16_t>(work);
-    ++work_item_tail_;
-    if (work_item_tail_ > 512) work_item_tail_ = 0;
+int NativeEngine::select_part_voice_chain(int channel, bool released_only) {
+    if (channel < 0 || channel >= 16) {
+        return -1;
+    }
+    voice_mark_.fill(0);
+    int min_note = 256;
+    if (!released_only) {
+        int cur = voice_part_head_[static_cast<size_t>(channel)];
+        while (cur >= 0 && cur < 512) {
+            if ((params_.active_mask[static_cast<size_t>(cur >> 5)] &
+                 (1u << (cur & 31))) != 0) {
+                const int note = voice_note_[static_cast<size_t>(cur)] < 0
+                    ? 255 : static_cast<int>(voice_note_[static_cast<size_t>(cur)]);
+                if (note < min_note) {
+                    min_note = note;
+                }
+            }
+            cur = voice_part_next_[static_cast<size_t>(cur)];
+        }
+    }
+    int best = -1;
+    int best_score = 256;
+    int alternative = -1;
+    int alternative_score = 256;
+    int cur = voice_part_head_[static_cast<size_t>(channel)];
+    while (cur >= 0 && cur < 512) {
+        const int next = voice_part_next_[static_cast<size_t>(cur)];
+        if ((params_.active_mask[static_cast<size_t>(cur >> 5)] &
+             (1u << (cur & 31))) == 0 ||
+            voice_mark_[static_cast<size_t>(cur)] != 0) {
+            cur = next;
+            continue;
+        }
+        if (released_only &&
+            voice_held_[static_cast<size_t>(cur)] != 0) {
+            cur = next;
+            continue;
+        }
+        const int note = voice_note_[static_cast<size_t>(cur)] < 0
+            ? 255 : static_cast<int>(voice_note_[static_cast<size_t>(cur)]);
+        const int score = voice_chain_score(cur);
+        if (best < 0 || score < best_score) {
+            best = cur;
+            best_score = score;
+        }
+        if (!released_only && note != min_note &&
+            (alternative < 0 || score < alternative_score)) {
+            alternative = cur;
+            alternative_score = score;
+        }
+        cur = next;
+    }
+    if (!released_only && best >= 0 && alternative >= 0) {
+        const int best_note = voice_note_[static_cast<size_t>(best)] < 0
+            ? 255 : static_cast<int>(voice_note_[static_cast<size_t>(best)]);
+        if (best_note == min_note) {
+            return alternative;
+        }
+    }
+    return best;
+}
+
+int NativeEngine::select_global_voice_victim() {
+    voice_mark_.fill(0);
+    int best = -1;
+    int best_score = 256;
+    for (int i = 0; i < 512; ++i) {
+        if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
+             (1u << (i & 31))) == 0 ||
+            voice_mark_[static_cast<size_t>(i)] != 0) {
+            continue;
+        }
+        const int score = voice_chain_score(i);
+        if (best < 0 || score < best_score) {
+            best = i;
+            best_score = score;
+        }
+    }
+    return best;
+}
+
+int NativeEngine::select_voice_steal_victim(int requesting_channel) {
+    // Driver sub_3940A: scan parts in descending internal part order. The
+    // XG driver's part order is drum channel 9 first, then channels 0..8 and
+    // 10..15; scanning descending picks channel 15 first and channel 9 last.
+    static constexpr int kPartToChannel[16] = {
+        9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15};
+    std::array<int, 16> total{};
+    std::array<int, 16> held{};
+    for (int ch = 0; ch < 16; ++ch) {
+        part_voice_counts(ch, &total[static_cast<size_t>(ch)],
+                          &held[static_cast<size_t>(ch)]);
+    }
+    const int fallback =
+        requesting_channel >= 0 && requesting_channel < 16 &&
+                total[static_cast<size_t>(requesting_channel)] != 0
+            ? requesting_channel : -1;
+    int over_reserve = -1;
+    for (int p = 15; p >= 0; --p) {
+        const int ch = kPartToChannel[p];
+        const int count = total[static_cast<size_t>(ch)];
+        const int reserve =
+            static_cast<int>(parts_[static_cast<size_t>(ch)].element_reserve);
+        if (count != 0 && count > reserve) {
+            if (over_reserve < 0) {
+                over_reserve = ch;
+            }
+            if (count > held[static_cast<size_t>(ch)]) {
+                const int victim = select_part_voice_chain(ch, true);
+                if (victim >= 0) {
+                    return victim;
+                }
+            }
+        }
+    }
+    if (over_reserve >= 0) {
+        return select_part_voice_chain(over_reserve, false);
+    }
+    if (fallback >= 0) {
+        return select_part_voice_chain(fallback, false);
+    }
+    return -1;
+}
+
+void NativeEngine::unlink_voice_from_chain(int slot) {
+    if (slot < 0 || slot >= 512) {
+        return;
+    }
+    const int count = voice_chain_count_[static_cast<size_t>(slot)];
+    if (count <= 1) {
+        voice_chain_count_[static_cast<size_t>(slot)] = 0;
+        voice_chain_next_[static_cast<size_t>(slot)] = -1;
+        return;
+    }
+    const int next_after = voice_chain_next_[static_cast<size_t>(slot)];
+    int prev = slot;
+    int node = next_after;
+    int guard = 0;
+    while (node != slot && node >= 0 && node < 512 && guard <= count + 1) {
+        prev = node;
+        node = voice_chain_next_[static_cast<size_t>(node)];
+        ++guard;
+    }
+    if (prev != slot) {
+        voice_chain_next_[static_cast<size_t>(prev)] =
+            static_cast<int16_t>(next_after);
+    }
+    const int new_count = count - 1;
+    int cur = next_after;
+    for (int i = 0; i < new_count; ++i) {
+        if (cur < 0 || cur >= 512 || cur == slot) {
+            break;
+        }
+        voice_chain_count_[static_cast<size_t>(cur)] =
+            static_cast<uint8_t>(new_count);
+        if (new_count == 1) {
+            voice_chain_next_[static_cast<size_t>(cur)] =
+                static_cast<int16_t>(cur);
+        }
+        cur = voice_chain_next_[static_cast<size_t>(cur)];
+    }
+    voice_chain_count_[static_cast<size_t>(slot)] = 0;
+    voice_chain_next_[static_cast<size_t>(slot)] = -1;
+}
+
+int NativeEngine::free_voice_chain(int slot) {
+    if (slot < 0 || slot >= 512) {
+        return 0;
+    }
+    int count = voice_chain_count_[static_cast<size_t>(slot)];
+    if (count <= 0) {
+        count = 1;
+    }
+    int cur = slot;
+    int freed = 0;
+    for (int i = 0; i < count; ++i) {
+        if (cur < 0 || cur >= 512) {
+            break;
+        }
+        const int next = voice_chain_next_[static_cast<size_t>(cur)];
+        const bool active =
+            (params_.active_mask[static_cast<size_t>(cur >> 5)] &
+             (1u << (cur & 31))) != 0;
+        const int channel = voice_channel_[static_cast<size_t>(cur)];
+        if (active) {
+            steal_voice(params_, cur);
+        }
+        detach_voice_from_part(cur, channel);
+        voice_chain_count_[static_cast<size_t>(cur)] = 0;
+        voice_chain_next_[static_cast<size_t>(cur)] = -1;
+        clear_voice_metadata(cur);
+        push_voice_pool_slot(cur);
+        ++freed;
+        if (next == slot && i + 1 < count) {
+            break;
+        }
+        cur = next;
+    }
+    return freed;
+}
+
+void NativeEngine::retire_voice_slot(int slot, bool steal_to_spare) {
+    if (slot < 0 || slot >= 512) {
+        return;
+    }
+    const bool active =
+        (params_.active_mask[static_cast<size_t>(slot >> 5)] &
+         (1u << (slot & 31))) != 0;
+    const int channel = voice_channel_[static_cast<size_t>(slot)];
+    if (active) {
+        if (steal_to_spare) {
+            steal_voice(params_, slot);
+        } else {
+            deactivate_voice(params_, slot);
+        }
+    }
+    detach_voice_from_part(slot, channel);
+    voice_chain_count_[static_cast<size_t>(slot)] = 0;
+    voice_chain_next_[static_cast<size_t>(slot)] = -1;
+    clear_voice_metadata(slot);
+    if (active) {
+        push_voice_pool_slot(slot);
+    }
+}
+
+bool NativeEngine::allocate_note_voice_slots(int channel, int needed,
+                                             std::array<int, 2>* slots) {
+    if (slots == nullptr || needed <= 0 || needed > 2) {
+        return false;
+    }
+    slots->fill(-1);
+    int remaining = needed - voice_pool_free_count();
+    while (remaining > 0) {
+        const int victim = select_voice_steal_victim(channel);
+        if (victim < 0) {
+            return false;
+        }
+        const int freed = free_voice_chain(victim);
+        if (freed <= 0) {
+            return false;
+        }
+        remaining -= freed;
+    }
+    for (int i = 0; i < needed; ++i) {
+        const int slot = pop_voice_pool_slot();
+        if (slot < 0 || slot >= 512) {
+            for (int j = 0; j < i; ++j) {
+                push_voice_pool_slot((*slots)[static_cast<size_t>(j)]);
+            }
+            return false;
+        }
+        (*slots)[static_cast<size_t>(i)] = slot;
+    }
+    return true;
+}
+
+void NativeEngine::resize_voice_pool(int new_size) {
+    if (new_size < kMinPolyphony) {
+        new_size = kMinPolyphony;
+    } else if (new_size > kMaxPolyphony) {
+        new_size = kMaxPolyphony;
+    }
+    const int old_size = polyphony_;
+    if (new_size == old_size) {
+        return;
+    }
+    if (new_size < old_size) {
+        // Driver sub_3342B shrink path: drain low-priority voices while
+        // (512 - free ring count) > new target, then move old-new free
+        // slots from the ring head to the inactive LIFO stack.
+        while (512 - voice_pool_free_count() > new_size) {
+            const int victim = select_global_voice_victim();
+            if (victim < 0) {
+                break;
+            }
+            const int freed = free_voice_chain(victim);
+            if (freed <= 0) {
+                break;
+            }
+        }
+        const int moves = old_size - new_size;
+        for (int i = 0; i < moves; ++i) {
+            const int slot = pop_voice_pool_slot();
+            if (slot < 0) {
+                break;
+            }
+            push_voice_inactive_slot(slot);
+        }
+    } else {
+        const int moves = new_size - old_size;
+        for (int i = 0; i < moves; ++i) {
+            const int slot = pop_voice_inactive_slot();
+            if (slot >= 0 && slot < 512) {
+                push_voice_pool_slot(slot);
+            }
+        }
+    }
+    polyphony_ = new_size;
 }
 
 void NativeEngine::clear_voice_metadata(int index) {
     if (index < 0 || index >= 512) {
         return;
     }
-    release_voice_work_item(index);
     voice_note_[static_cast<size_t>(index)] = -1;
     voice_channel_[static_cast<size_t>(index)] = -1;
-    voice_low_priority_[static_cast<size_t>(index)] = 0;
     voice_pending_release_[static_cast<size_t>(index)] = 0;
     voice_held_sustain_[static_cast<size_t>(index)] = 0;
     voice_held_sostenuto_[static_cast<size_t>(index)] = 0;
@@ -4424,14 +4855,22 @@ void NativeEngine::clear_voice_metadata(int index) {
     voice_delayed_decay_pending_[static_cast<size_t>(index)] = 0;
     voice_delayed_decay_target_[static_cast<size_t>(index)] = 0;
     voice_delayed_decay_rate_[static_cast<size_t>(index)] = 0;
+    voice_priority_byte_[static_cast<size_t>(index)] = 0;
+    voice_held_[static_cast<size_t>(index)] = 0;
+    voice_mark_[static_cast<size_t>(index)] = 0;
 }
 
 void NativeEngine::deactivate_index(int index) {
     if (index < 0 || index >= 512) {
         return;
     }
-    deactivate_voice(params_, index);
-    clear_voice_metadata(index);
+    if ((params_.active_mask[static_cast<size_t>(index >> 5)] &
+         (1u << (index & 31))) == 0) {
+        clear_voice_metadata(index);
+        return;
+    }
+    unlink_voice_from_chain(index);
+    retire_voice_slot(index, false);
 }
 
 void NativeEngine::release_voice_mono(int index, int channel) {
@@ -4615,6 +5054,7 @@ void NativeEngine::release_voice(int index, int channel) {
     }
     voice_delayed_decay_pending_[static_cast<size_t>(index)] = 0;
     release_eg(index, channel);
+    voice_held_[static_cast<size_t>(index)] = 0;
     voice_note_[static_cast<size_t>(index)] = -1;
     // Keep the channel association until the renderer retires the voice so
     // All Sound Off / Reset All Controllers can still reach its release tail.
@@ -4689,11 +5129,10 @@ void NativeEngine::all_notes_off_part(int channel) {
                 }
             }
             if (!receives_note_off) {
-                voice_note_[static_cast<size_t>(i)] = -1;
-                voice_low_priority_[static_cast<size_t>(i)] = 1;
                 continue;
             }
         }
+        voice_held_[static_cast<size_t>(i)] = 0;
         voice_note_[static_cast<size_t>(i)] = -1;
         const bool sustain = p.sustain != 0;
         const bool sostenuto =
@@ -4751,7 +5190,6 @@ void NativeEngine::flush_mode_change_notes(int channel) {
 }
 
 void NativeEngine::reset_all_parts() {
-    part_reserve_custom_.fill(0);
     for (size_t ch = 0; ch < parts_.size(); ++ch) {
         PartState& p = parts_[ch];
         p.reset_xg();
@@ -4759,8 +5197,8 @@ void NativeEngine::reset_all_parts() {
         p.rcv_channel = static_cast<uint8_t>(ch & 0x0F);
         p.element_reserve = static_cast<uint8_t>(default_part_reserve(static_cast<int>(ch)));
     }
-    // XG default for part 10 (channel 9): drum part, drum kit bank. The
-    // element-reserve floor still applies to the drum channel.
+    // XG default for part 10 (channel 9): drum part, drum kit bank, and the
+    // byte_516F0 default element reserve of 0.
     if (parts_.size() > 9) {
         parts_[9].part_mode = 2;
         parts_[9].bank_msb = 0x7F;
@@ -5232,8 +5670,7 @@ void NativeEngine::run_controller_rotation_tick() {
         for (int i = 0; i < 512; ++i) {
             if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
                  (1u << (i & 31))) == 0) continue;
-            const int work = voice_work_item_[static_cast<size_t>(i)];
-            if (work < 0 || (work & 31) != static_cast<int>(work_refresh_word_)) {
+            if ((i & 31) != static_cast<int>(work_refresh_word_)) {
                 continue;
             }
             const int channel = voice_channel_[static_cast<size_t>(i)];
@@ -6293,7 +6730,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
     }
     if (mono_effective) {
         int active_layers = 0;
-        for (int i = 0; i < polyphony_; ++i) {
+        for (int i = 0; i < 512; ++i) {
             if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
                  (1u << (i & 31))) == 0) continue;
             if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
@@ -6306,7 +6743,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         // starts the target note's zone in the saved mono slots instead.
         if (mono_retune_fix && !mono_retriggering_ &&
             active_layers == element_count) {
-            for (int i = 0; i < polyphony_; ++i) {
+            for (int i = 0; i < 512; ++i) {
                 if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
                      (1u << (i & 31))) == 0) continue;
                 if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
@@ -6317,7 +6754,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             return true;
         }
         if (active_layers > 0) {
-            for (int i = 0; i < polyphony_; ++i) {
+            for (int i = 0; i < 512; ++i) {
                 if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
                      (1u << (i & 31))) == 0) continue;
                 if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
@@ -6338,7 +6775,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         single_assign = drum_override->key_assign == 0;
     }
     if (single_assign) {
-        for (int i = 0; i < polyphony_; ++i) {
+        for (int i = 0; i < 512; ++i) {
             if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
                  (1u << (i & 31))) == 0) continue;
             if (voice_channel_[static_cast<size_t>(i)] != channel) continue;
@@ -6348,64 +6785,12 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
     }
 
     const uint32_t note_instance = next_note_instance_++;
-    auto spawn_voice = [&](const uint8_t* elem, const SampleRecord* rec) -> bool {
-        int voice_index = -1;
-        // The driver's mono Note On allocates fresh voices through the
-        // shared pool (sub_3C901) after stopping the previous part voices;
-        // it never steals a saved slot if another channel now owns it.
-        for (int i = 0; i < polyphony_; ++i) {
-            const uint32_t mask = params_.active_mask[static_cast<size_t>(i >> 5)];
-            if ((mask & (1u << (i & 31))) == 0) {
-                voice_index = i;
-                break;
-            }
-        }
-        if (voice_index < 0) {
-            std::array<int, 16> part_counts{};
-            std::array<int, 16> part_reserve{};
-            std::array<uint8_t, 512> low_priority{};
-            for (int ch = 0; ch < 16; ++ch) {
-                // Effective floor is 2 even if an XG element-reserve write
-                // asked for 0/1 on a channel.
-                const int configured =
-                    static_cast<int>(parts_[static_cast<size_t>(ch)].element_reserve);
-                part_reserve[static_cast<size_t>(ch)] =
-                    configured < 2 ? 2 : configured;
-            }
-            for (int i = 0; i < polyphony_; ++i) {
-                if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
-                     (1u << (i & 31))) == 0) continue;
-                VoiceParamState* v = params_.voices[static_cast<size_t>(i)];
-                const bool finished =
-                    v != nullptr && (get_u32(*v, 24) & 0x20000u) != 0;
-                const bool low =
-                    voice_low_priority_[static_cast<size_t>(i)] != 0 ||
-                    voice_note_[static_cast<size_t>(i)] < 0 || finished;
-                low_priority[static_cast<size_t>(i)] = low ? 1u : 0u;
-                if (low) continue;
-                const int ch = voice_channel_[static_cast<size_t>(i)];
-                if (ch >= 0 && ch < 16) ++part_counts[static_cast<size_t>(ch)];
-            }
-            voice_index = select_steal_candidate_reserved(
-                params_, polyphony_, voice_channel_, part_counts, part_reserve,
-                &low_priority);
-            if (voice_index < 0) {
-                voice_index = 0;
-            } else {
-                steal_voice(params_, voice_index);
-                release_voice_work_item(voice_index);
-                voice_note_[static_cast<size_t>(voice_index)] = -1;
-                voice_channel_[static_cast<size_t>(voice_index)] = -1;
-                voice_low_priority_[static_cast<size_t>(voice_index)] = 0;
-            }
-        }
+    auto spawn_voice = [&](const uint8_t* elem, const SampleRecord* rec,
+                           int voice_index) -> bool {
         VoiceParamState* voice = params_.voices[static_cast<size_t>(voice_index)];
         if (voice == nullptr) {
             return false;
         }
-        release_voice_work_item(voice_index);
-        voice_work_item_[static_cast<size_t>(voice_index)] =
-            static_cast<int16_t>(alloc_work_item());
         init_note_template(*voice, envelope_rate_scale(params_.rate_hz), elem,
                            note, part, velocity, *params_.tables,
                            voice_mode_ != 0, is_drum && !ext_drum_voice);
@@ -6912,7 +7297,6 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         voice_drum_desc_[static_cast<size_t>(voice_index)] = drum_descriptor;
         voice_alt_group_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(alt_group);
         voice_instance_[static_cast<size_t>(voice_index)] = note_instance;
-        voice_low_priority_[static_cast<size_t>(voice_index)] = 0;
         voice_velocity_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(velocity & 0x7F);
         voice_lfo_phase_[static_cast<size_t>(voice_index)] = 0.0f;
         voice_lfo_delay_[static_cast<size_t>(voice_index)] =
@@ -6921,6 +7305,11 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                 : (static_cast<float>(part.vibrato_delay) / 127.0f) * 2.0f;
         voice_sound117_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(sound117);
         voice_sound118_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(sound118);
+        voice_priority_byte_[static_cast<size_t>(voice_index)] =
+            static_cast<uint8_t>(-1 - 2 * sound118);
+        voice_held_[static_cast<size_t>(voice_index)] = 1;
+        voice_mark_[static_cast<size_t>(voice_index)] = 0;
+        attach_voice_to_part(voice_index, channel);
         voice_is_drum_[static_cast<size_t>(voice_index)] = is_drum ? 1 : 0;
         voice_ext_drum_[static_cast<size_t>(voice_index)] = ext_drum_voice ? 1 : 0;
         voice_porta_offset_cents_[static_cast<size_t>(voice_index)] =
@@ -6940,11 +7329,38 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         return true;
     };
 
+    // Driver sub_3C901 allocates every layer slot before any voice setup,
+    // stealing whole note chains when the pool has fewer free slots than
+    // the new note needs. Layers of one note are linked into a cyclic chain
+    // (voice+128 count / voice+130 next) for whole-note stealing.
+    std::array<int, 2> allocated_slots{{-1, -1}};
+    if (!allocate_note_voice_slots(channel, element_count, &allocated_slots)) {
+        return false;
+    }
+    for (int i = 0; i < element_count; ++i) {
+        const int slot = allocated_slots[static_cast<size_t>(i)];
+        voice_chain_count_[static_cast<size_t>(slot)] =
+            static_cast<uint8_t>(element_count);
+        voice_chain_next_[static_cast<size_t>(slot)] = static_cast<int16_t>(
+            allocated_slots[static_cast<size_t>((i + 1) % element_count)]);
+    }
     bool started = false;
     for (int i = 0; i < element_count; ++i) {
+        const int slot = allocated_slots[static_cast<size_t>(i)];
         if (spawn_voice(elements[static_cast<size_t>(i)],
-                        records[static_cast<size_t>(i)])) {
+                        records[static_cast<size_t>(i)], slot)) {
             started = true;
+        } else {
+            const bool active =
+                (params_.active_mask[static_cast<size_t>(slot >> 5)] &
+                 (1u << (slot & 31))) != 0;
+            if (active) {
+                deactivate_index(slot);
+            } else {
+                voice_chain_count_[static_cast<size_t>(slot)] = 0;
+                voice_chain_next_[static_cast<size_t>(slot)] = -1;
+                push_voice_pool_slot(slot);
+            }
         }
     }
     return started;
@@ -7073,13 +7489,13 @@ void NativeEngine::note_off_part(int channel, int note) {
                 }
             }
             if (!receives_note_off) {
-                // Let the one-shot ring out, but release its slot priority:
-                // if other notes exhaust the pool this voice is consumed
-                // before held/active voices and their channel reserves.
-                voice_low_priority_[static_cast<size_t>(i)] = 1;
+                // Reference sub_3A818 leaves both the note field (voice+126)
+                // and held flag (voice+8) set; the voice is protected by the
+                // part reserve until its envelope retires the slot.
                 continue;
             }
         }
+        voice_held_[static_cast<size_t>(i)] = 0;
         voice_note_[static_cast<size_t>(i)] = -1;
         const bool sustain = part.sustain != 0;
         const bool sostenuto =
@@ -7261,6 +7677,32 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
                  (1u << (i & 31))) == 0) continue;
             VoiceParamState* voice = params_.voices[static_cast<size_t>(i)];
             if (voice == nullptr) continue;
+            // sub_327C3/sub_357C5: refresh the driver voice+114 steal
+            // priority byte from the work-item envelope diagnostics. v2 is
+            // the diagnostics[group*256 + (slot%32)|0x40] byte
+            // (update_voice_diagnostics out[64]): completed-stage bit 0x40,
+            // active-stage bit 0x80, and field120>>5 amplitude attenuation.
+            {
+                const uint32_t stage = get_u32(*voice, 272);
+                const int stage_target_off =
+                    4 * (static_cast<int>(stage) + 69);
+                const bool stage_done =
+                    stage_target_off >= 0 && stage_target_off <= 360 &&
+                    get_u32(*voice, 64) == get_u32(*voice, stage_target_off);
+                const uint8_t query = static_cast<uint8_t>(
+                    (stage_done ? 0x40u : 0u) |
+                    (stage == 0 ? 0u : 0x80u) |
+                    ((get_u32(*voice, 120) >> 5) & 0x3Fu));
+                int priority = static_cast<int>(~static_cast<int>(4 * query)) & 0xFC;
+                if ((query & 0x80u) != 0) {
+                    int attenuation = 2 * static_cast<int>(voice_sound118_[static_cast<size_t>(i)]);
+                    if (attenuation > 0xC0) attenuation = 0xC0;
+                    priority = priority >= attenuation
+                        ? priority - attenuation : 0;
+                }
+                voice_priority_byte_[static_cast<size_t>(i)] =
+                    static_cast<uint8_t>(std::clamp(priority, 0, 255));
+            }
             // sub_17A14: once the EG enters the near-silent region
             // (field64 > 0x05FF0000) while still short of its current stage
             // target, the driver steals the voice into the spare/work list so
@@ -7272,8 +7714,7 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
                 const uint32_t stage_target =
                     get_u32(*voice, static_cast<int>(276u + 4u * stage));
                 if (current < stage_target && current > 0x05FF0000u) {
-                    steal_voice(params_, i);
-                    clear_voice_metadata(i);
+                    retire_voice_slot(i, true);
                     continue;
                 }
             }

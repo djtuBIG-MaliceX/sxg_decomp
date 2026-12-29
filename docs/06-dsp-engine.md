@@ -115,9 +115,52 @@ sub_3234C(channel = (status & 0x0F) + 16 * group,
 
  Part objects expose per-part fields at `+41`/`+42`/`+44`/`+45` (pitch bend,
  channel pressure, CC, poly-pressure enable flags), `+109` channel pressure,
- `+110` pitch bend, and note/CC state in the 0x120-byte region. Voice
- allocation/stealing happens in the note paths (`sub_34183`, `sub_34131`,
- `sub_34E14`, etc.) and is a key target for the portable rewrite.
+ `+110` pitch bend, and note/CC state in the 0x120-byte region.
+
+### Voice pool and stealing (`sub_390D0` / `sub_3C901`)
+
+- The driver has 512 fixed 148-byte voice records (`unk_D3A80`). Idle active
+  slots live in the 513-entry FIFO ring `word_F4908` (`word_F4D0C` head,
+  `word_F4D10` tail), initialized with slots `0..511` and guarded by `-2`
+  at index 512. A second LIFO stack `word_F4D18` (`word_F5118`) holds slots
+  removed from the active pool by `sub_3342B`.
+- `sub_3342B(poly)` grows/shrank the active pool. Shrinking drains active
+  voices through `sub_392DC` while `(512 - free ring count) > poly`, then pops
+  `old-new` free slots from the ring head into the inactive stack; growing
+  pops the inactive stack and appends slots to the ring tail. Because of the
+  `(512 - free ring count)` test, a shrink while notes are active retires
+  every active voice before moving free slots; probe: poly 32 -> 5 active
+  notes -> poly 31 leaves zero active voices, ring head 486 / tail 4.
+- Note On (`sub_3C901`) allocates all layers for the note as a batch. It
+  compares the ring free count with the needed layers; when short it calls
+  `sub_39489` repeatedly, freeing victim note chains until enough slots are
+  free, then pops the needed slots from the ring head. `sub_394BA` appends
+  each allocated voice to its part's doubly linked list
+  (part+224/head, part+228/tail, voice+40 next); `sub_3C9AE` links all layers
+  of the note into a cyclic chain (`voice+128` count, `voice+130` next slot).
+  `sub_39560` increments part+196 (held voices) and part+198 (all active
+  voices) and sets voice+7/+8; `sub_3952A` clears voice+8 (Note Off/release
+  tail), while `sub_391E9`/`sub_3C8AC` free whole chains and push their slot
+  indices to the ring tail.
+- Victim selection is `sub_3940A`: it scans parts in descending internal
+  part order (drum channel 9 is internal part 0, then channels 0..8 and
+  10..15). A part is eligible only when its active count `part+198` exceeds
+  its **byte element reserve `part+0`** (defaults from `byte_516F0`: melodic
+  2, drum part 0; XG element-reserve and GS partial-reserve writes replace
+  the value, including 0/1). If an eligible part has active > held
+  (`part+198 > part+196`, i.e. released tails exist), `sub_39274` selects
+  the lowest-score released voice chain; otherwise the first eligible
+  over-reserve part (or the requesting part when every part is at its
+  reserve) is passed to `sub_39340`, which selects the lowest-score chain and
+  avoids stealing the part's minimum-note voice when an alternative exists.
+- `sub_39230` scores a chain by the maximum `voice+114` byte over its layers.
+  The initial value is `255 - 2*sound118` (`sub_3BF84` velocity-curve
+  attenuation); during rendering `sub_327C3` refreshes it from
+  `sub_357C5`/diagnostics (`out[64]`: stage-complete 0x40, active-stage
+  0x80, field120 amplitude attenuation >>5), subtracting `2*sound118`
+  when bit 7 is set. `NativeEngine` now mirrors this pool ring/stack,
+  per-part lists, chain stealing, reserve selection, held-flag lifecycle,
+  and priority refresh in `native/sxg_engine.cpp`.
 
 The CC handler table is at VA `0x4E210` (128 DWORD function pointers, indexed by
 CC number; CC 120–127 enter through the stub at `0x34E45`).

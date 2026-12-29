@@ -329,7 +329,7 @@ where `aa`=part10 and `bb`..`pp`=part1..part16 (16 values); the page's sum=24
 
 | Function | N | S | Notes |
 |---|---|---|---|
-| Partial Reserve (16 parts) | DONE | DONE | Both accept `40 01 10..1F`, clamp each part 0–64, and apply only when the 16-value sum ≤ 512. Native stores `element_reserve`/`part_reserve_custom_`; SGP2's reserve-aware allocator now uses `Part::element_reserve` with the same XG-style floor (minimum 2), low-priority-first order, over-reserve stealing, and oldest fallback. Page notes SC-88 and later ignore partial reserve; S-YXG50 behavior here is an implementation choice. |
+| Partial Reserve (16 parts) | DONE | DONE | Both accept `40 01 10..1F`, clamp each part 0–64, and apply only when the 16-value sum ≤ 512. Native stores exact `Part::element_reserve` values (defaults from `byte_516F0`: melodic 2, drum part 0) and uses them as the `sub_3940A` over-reserve threshold, with released-voice preference (`sub_39274`) before held voices (`sub_39340`); values 0/1 and custom values are not clamped to a 2-voice floor. SGP2 parses/stores GS Partial Reserve and XG element reserve but SGP2.OLD's element-pool selectors do not apply a reserve floor (selector 8 prefers released payload flags, selector 0 chooses rank/tie); see the SGP2 allocator note in `docs/04-wave-rom.md`. Page notes SC-88 and later ignore partial reserve; S-YXG50 behavior here is an implementation choice. |
 
 ### 5.8 Related GS effect status (beyond the excerpt)
 

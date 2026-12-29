@@ -12,6 +12,57 @@ Status key:
  player and `tools/sxg_render.py` are reference oracles, not completed native
  parity.
 
+## 2026-12-30 NativeEngine driver voice pool allocator and configurable reserves
+
+- **Driver pool mechanics ported (DONE):** `NativeEngine` now uses the
+  original WDM driver's 512-slot voice pool instead of first-free-slot
+  allocation plus the synthetic reserve/oldest heuristic. The 513-entry FIFO
+  free ring (`word_F4908`, head/tail), inactive 512-slot LIFO stack
+  (`word_F4D18`), polyphony grow/shrink slot movement (`sub_3342B`), and
+  FIFO slot-index reuse are implemented. At polyphony 32 the active slots are
+  480..511, matching a driver runtime dump; shrinking while notes are active
+  drains those voices before moving free slots (probe: poly 32 with 5 active
+  notes -> poly 31 leaves 0 active, ring head 486 / tail 4).
+- **Work-item index is the pool slot index:** the 513-slot work-item ring was
+  actually the driver's voice-slot allocator (`sub_390D0`/`sub_39138`/
+  `sub_39107`). Removed the separate `voice_work_item_`/work-item FIFO
+  approximation; controller rotation now filters active pool slots by
+  `(slot & 31) == word_F4528` as the driver does.
+- **Batch allocation and note chains (DONE):** `note_on_part` allocates all
+  layers before spawning voices (`sub_3C901`), links note layers into a
+  cyclic chain (`voice+128` layer count, `voice+130` next slot via
+  `sub_3C9AE`), and steals/frees whole note chains through `sub_391E9`/
+  `sub_3C8AC`; freed slots are appended to the free ring tail.
+- **Part lists, reserves, and victim selection (DONE):** added per-part
+  linked lists (`part+224`/`228`, `voice+40`), held flags (`voice+8`), active
+  counts (`part+196` held / `part+198` total), and priority marks. Victim
+  selection ports `sub_3940A`: scan parts in descending internal part order;
+  only parts with total active > `part+0` element reserve are eligible;
+  released voices (`total > held`) use `sub_39274` (lowest-score released
+  chain), otherwise `sub_39340` chooses the lowest-score chain with the
+  driver's minimum-note avoidance. Chain score is max `voice+114` over
+  layers (`sub_39230`); initial priority is `255 - 2*sound118` and is
+  refreshed from work-item stage/attenuation state (`sub_327C3`/
+  `sub_357C5` diagnostics out[64]) after render blocks.
+- **Reserve defaults and configurability:** driver `byte_516F0` defaults are
+  melodic channels = 2 and drum channel 9 = 0 (independent of polyphony);
+  XG element reserve (`08 nn 00`) and GS Partial Reserve (`40 01 10..1F`)
+  replace the exact per-part value, including 0/1/5, with no effective
+  minimum-2 clamp. Removed the old `part_reserve_custom_`/priority heuristic
+  paths. Verified with emulator probes: 32-note pool shrink/steal order,
+  min-note avoidance (second note slot 481 stolen instead of lowest note
+  60), released-tail stealing, and repeated polyphony shrink/grow.
+- **Verification:** `ctest --test-dir build-win -C Release` passes all 5
+  suites; `sxg_engine_alloc_tests` is 29 cases / 1530 assertions (new tests
+  cover FIFO slot order, configurable reserves 0/1/5, released preference,
+  and shrink drain), `sxg_sgp2_tests` 42 cases / 1833 assertions. Build is
+  green (`build-win` Release).
+- **Residual gap:** driver `voice+114` stage state machine (`sub_327C3`
+  cases 1/3/4/5/6 and `voice+111..144`) is approximated by the diagnostics
+  priority formula plus NativeEngine's existing envelope retirement; exact
+  dynamic priority during release tails may differ by a few points until the
+  work-item state machine is ported completely.
+
 ## 2026-12-30 SGP2 element pool and voice-object allocator
 
 - **Reference allocator ported (DONE):** `Sgp2Engine` now implements the
@@ -2492,7 +2543,7 @@ fully wired into normal playback.
 | 16 parts and part state | PARTIAL | All 16 parts exist; most common controllers/sends/levels/pans/banks are applied. Gaps listed under Multi Part. |
 | Normal prevoices and drum kits | PARTIAL | Dynamic prevoice/element/sample and drum-set lookup implemented; not exhaustively validated over all 676 voices/21 kits. |
 | One/two-element voices | DONE | `note_on` selects up to two matching elements and spawns a voice per element. |
-| Element reserve / part priority / stealing | DONE | 512-voice pool; 32..512 polyphony clamp; even default reserve distribution with minimum 2/channel; low-priority released/one-shot-off/finished slots are stolen before reserved active voices; `sxg_engine_alloc_tests` covers clamps/reserves/stealing. |
+| Element reserve / part priority / stealing | DONE | 512-voice pool with 513-entry FIFO free ring and inactive LIFO stack; 32..512 polyphony clamp; driver `byte_516F0` default reserves melodic 2 / drum channel 0 (configurable to any 0..64 via XG/GS reserve SysEx); batch whole-note chain allocation/stealing; `sub_3940A`/`sub_39274`/`sub_39340` released preference, over-reserve threshold, and min-note avoidance; dynamic `voice+114` priority refresh; `sxg_engine_alloc_tests` covers clamps/reserves/slot order/shrink drain. |
 | Velocity depth/offset | DONE | Applied to incoming note velocity before element range selection/voice gain; verified velocity-sense probes against original (depth 0/64/127 and offset 0/64/127). |
 | Note/velocity limits and element key/velocity ranges | DONE | Enforced in `note_on`. |
 | Pitch keytracking (element 15/16) | DONE | Element byte 15 selects {100,50,20,10,5,0}% key scaling around byte 16 center; verified against original for SFX programs (e.g. PC 122/123, 118/119, 125/126/127). |

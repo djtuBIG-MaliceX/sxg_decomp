@@ -310,10 +310,6 @@ private:
     std::array<std::array<DrumSetupOverride, 128>, 7> drum_setup_extra_{};
     std::array<int16_t, 512> voice_note_{};
     std::array<int8_t, 512> voice_channel_{};
-    // Set for one-shot percussion after Note Off: the sample may keep
-    // sounding, but its voice slot is the first reusable candidate when the
-    // pool is exhausted. Released and finished voices are detected as well.
-    std::array<uint8_t, 512> voice_low_priority_{};
     std::array<uint8_t, 512> voice_release_base_{};
     std::array<int8_t, 512> voice_sound106_{};
     std::array<uint8_t, 512> voice_drum_{};
@@ -332,7 +328,6 @@ private:
     std::array<uint8_t, 512> voice_sostenuto_captured_{};
     std::array<int8_t, 16> part_last_note_{};
     std::array<int8_t, 16> part_last_pressed_note_{};
-    std::array<uint8_t, 16> part_reserve_custom_{};
     std::array<uint8_t, 16> part_last_velocity_{};
     std::array<std::array<uint8_t, 8>, 16> mono_notes_{};
     std::array<std::array<uint8_t, 8>, 16> mono_notes_vel_{};
@@ -404,15 +399,29 @@ private:
     bool chorus_enabled_ = true;
     bool variation_enabled_ = true;
     // Driver-faithful controller scheduler state. When
-    // lag_free_controllers_ is false, each active voice is assigned a FIFO
-    // work-item index (sub_39138/sub_39107) and refreshed on the 8-drain
-    // sub_32BF5(4) rotation (word_F4528 advances 4 residues per drain,
-    // processing 16 work items per residue).
+    // lag_free_controllers_ is false, active voices are refreshed on the
+    // 8-drain sub_32BF5(4) rotation (word_F4528 advances 4 residues per
+    // drain, processing 16 work items per residue). The work-item index is
+    // the voice pool slot index allocated by sub_390D0/sub_39138.
     bool lag_free_controllers_ = false;
-    std::array<int16_t, 512> voice_work_item_{};
-    std::array<int16_t, 513> work_item_free_slots_{};
-    int work_item_head_ = 0;
-    int work_item_tail_ = 512;
+    // Reference 512-slot voice pool metadata (unk_D3A80 voice records):
+    // FIFO free ring word_F4908 (513 entries), inactive stack word_F4D18,
+    // per-part linked lists (part+224/+228 via voice+40), note layer chains
+    // (voice+128 count / voice+130 next slot), held flag (voice+8), priority
+    // byte (voice+114), and temporary selector mark (voice+142).
+    std::array<int16_t, 513> voice_pool_free_ring_{};
+    int voice_pool_head_ = 0;
+    int voice_pool_tail_ = 512;
+    std::array<int16_t, 512> voice_pool_inactive_{};
+    int voice_pool_inactive_top_ = -1;
+    std::array<int16_t, 512> voice_part_next_{};
+    std::array<int16_t, 16> voice_part_head_{};
+    std::array<int16_t, 16> voice_part_tail_{};
+    std::array<uint8_t, 512> voice_chain_count_{};
+    std::array<int16_t, 512> voice_chain_next_{};
+    std::array<uint8_t, 512> voice_priority_byte_{};
+    std::array<uint8_t, 512> voice_held_{};
+    std::array<uint8_t, 512> voice_mark_{};
     uint16_t work_refresh_word_ = 0;
     uint32_t controller_tick_index_ = 0;
     int32_t controller_chunk_remaining_ = 0;
@@ -464,16 +473,31 @@ private:
     }
     void clear_voice_metadata(int index);
     void deactivate_index(int index);
-    void reset_work_item_scheduler();
-    int alloc_work_item();
-    void release_voice_work_item(int index);
+    void reset_voice_pool();
+    void resize_voice_pool(int new_size);
+    int voice_pool_free_count() const;
+    int pop_voice_pool_slot();
+    void push_voice_pool_slot(int slot);
+    int pop_voice_inactive_slot();
+    void push_voice_inactive_slot(int slot);
+    void attach_voice_to_part(int slot, int channel);
+    void detach_voice_from_part(int slot, int channel);
+    void part_voice_counts(int channel, int* total, int* held) const;
+    int voice_chain_score(int slot);
+    int select_part_voice_chain(int channel, bool released_only);
+    int select_global_voice_victim();
+    int select_voice_steal_victim(int requesting_channel);
+    int free_voice_chain(int slot);
+    void retire_voice_slot(int slot, bool steal_to_spare);
+    bool allocate_note_voice_slots(int channel, int needed,
+                                   std::array<int, 2>* slots);
+    void unlink_voice_from_chain(int slot);
     void apply_voice_gain_update(int index, int channel);
     void apply_voice_pan_update(int index, int channel);
     void apply_voice_sends_update(int index, int channel);
     void apply_voice_lfo_update(int index, int channel, float elapsed);
     void run_controller_rotation_tick();
     void advance_controller_scheduler_frames(int frames);
-    void refresh_default_part_reserves();
     int default_part_reserve(int channel) const;
     void reset_xg_effects();
     void reset_effect_dsp();

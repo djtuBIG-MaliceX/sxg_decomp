@@ -106,7 +106,7 @@ recovered from `sub_15B50` and the `sub_15EE8` jump table at VA `0x16107`.
 | `0x05` | clears `word_EB4B0/B4/B8` | Reset timing/CPU counters |
 | `0x14` | `sub_31AD9(arg2)` | Parse 100-byte metadata header (`sxgbin21/41.tbl`) into 17 section pointers |
 | `0x20` | `sub_3366B`, `sub_30AF2` | Engine/XG reset and init. `sub_3366B` -> `sub_39B5E(0)` resets XG state, then `sub_399BD(3)` -> `sub_398B0(3)` initializes per-part element reserves from the XG default table `byte_516F0` (drum parts 0/16/32/48 = 0, melodic parts = 2; totals clamped to 512 by `sub_3CBED`). `sub_30AF2` resets the event/work state. |
-| `0x30` | `word_E8CAC = arg2` | Set the voice-pool polyphony target. `sub_30504` calls `sub_3342B(word_E8CAC)` on each drain to grow/shrink the active voice-slot pool (clamped to 512). This is separate from `engine+0x6E0B8`, the render/voice-stealing limit maintained by `sub_1731C`. |
+| `0x30` | `word_E8CAC = arg2` | Set the voice-pool polyphony target. `sub_30504` calls `sub_3342B(word_E8CAC)` on each drain to grow/shrink the active voice-slot pool (clamped to 512). The 512-slot pool keeps its free-slot FIFO ring and inactive LIFO stack (`sub_390D0`/`sub_3342B`); shrinking moves free ring slots to the inactive stack and drains active voices through `sub_392DC`, so shrinking while notes are active retires them. This is separate from `engine+0x6E0B8`, the render/voice-stealing limit maintained by `sub_1731C`. |
 | `0x40` | `sub_32BC0` | Engine reset (calls `sub_3571E`) |
 | `0x50` | `sub_31826` | Set global pointer `dword_EB780 = &unk_EB788` |
 | `0x51` | `nullsub_8` | Shutdown/no-op |

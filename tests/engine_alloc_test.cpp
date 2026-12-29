@@ -488,46 +488,104 @@ struct ConfiguredEngine {
 
 }  // namespace
 
-TEST_CASE("Native polyphony clamps 32..512 and reserves evenly per channel") {
+TEST_CASE("Native polyphony clamps 32..512 and keeps driver reserves") {
     ConfiguredEngine fixture;
     auto& engine = fixture.engine;
 
+    // Driver sub_398B0 byte_516F0 defaults: drum part (channel 9) reserves
+    // 0 voices; every melodic channel reserves 2. Reserves are independent
+    // of the voice-pool polyphony target and stay configurable.
+    auto check_default_reserves = [&]() {
+        int sum = 0;
+        for (int ch = 0; ch < 16; ++ch) {
+            const int expected = ch == 9 ? 0 : 2;
+            CHECK(engine.part(ch).element_reserve == expected);
+            sum += engine.part(ch).element_reserve;
+        }
+        CHECK(sum == 30);
+    };
+    check_default_reserves();
+
     engine.set_polyphony(1);
     CHECK(engine.polyphony() == 32);
-    for (int ch = 0; ch < 16; ++ch) {
-        CHECK(engine.part(ch).element_reserve == 2);
-    }
+    check_default_reserves();
 
     engine.set_polyphony(48);
     CHECK(engine.polyphony() == 48);
-    int sum = 0;
-    for (int ch = 0; ch < 16; ++ch) {
-        CHECK(engine.part(ch).element_reserve == 3);
-        sum += engine.part(ch).element_reserve;
-    }
-    CHECK(sum == 48);
+    check_default_reserves();
 
     engine.set_polyphony(64);
-    for (int ch = 0; ch < 16; ++ch) {
-        CHECK(engine.part(ch).element_reserve == 4);
-    }
+    CHECK(engine.polyphony() == 64);
+    check_default_reserves();
+
+    // Explicit XG element-reserve writes replace the default and are not
+    // clamped back to an effective floor of 2 (including 0/1 values).
+    engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x08, 0x00, 0x00, 0x05, 0xF7});
+    CHECK(engine.part(0).element_reserve == 5);
+    engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x08, 0x01, 0x00, 0x01, 0xF7});
+    CHECK(engine.part(1).element_reserve == 1);
 
     engine.set_polyphony(33);
     CHECK(engine.polyphony() == 33);
-    sum = 0;
-    for (int ch = 0; ch < 16; ++ch) {
-        const int expect = ch == 0 ? 3 : 2;
-        CHECK(engine.part(ch).element_reserve == expect);
-        CHECK(engine.part(ch).element_reserve >= 2);
-        sum += engine.part(ch).element_reserve;
-    }
-    CHECK(sum == 33);
+    CHECK(engine.part(0).element_reserve == 5);
+    CHECK(engine.part(1).element_reserve == 1);
+    CHECK(engine.part(2).element_reserve == 2);
+    CHECK(engine.part(9).element_reserve == 0);
 
     engine.set_polyphony(600);
     CHECK(engine.polyphony() == 512);
-    for (int ch = 0; ch < 16; ++ch) {
-        CHECK(engine.part(ch).element_reserve == 32);
+    CHECK(engine.part(0).element_reserve == 5);
+    CHECK(engine.part(1).element_reserve == 1);
+    CHECK(engine.part(9).element_reserve == 0);
+}
+
+TEST_CASE("Native voice pool uses driver FIFO slot order and min-note avoidance") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto raw = make_native_melodic_metadata();
+    auto meta = sxg::Metadata::parse(raw);
+    std::vector<uint8_t> wave(128, 0);
+    sxg::NativeEngine engine;
+    engine.configure(params, render, wave, &meta);
+    engine.set_polyphony(32);
+
+    auto active_slots = [&]() {
+        std::vector<int> slots;
+        for (int i = 0; i < 512; ++i) {
+            if ((engine.params().active_mask[static_cast<size_t>(i >> 5)] &
+                 (1u << (i & 31))) != 0) {
+                slots.push_back(i);
+            }
+        }
+        return slots;
+    };
+
+    // Initial 512-slot pool shrunk to 32 leaves slots 480..511 active in
+    // FIFO order; the first notes pop 480, 481, ...
+    REQUIRE(engine.note_on(0, 60, 100));
+    CHECK(active_slots() == std::vector<int>{480});
+    REQUIRE(engine.note_on(0, 61, 100));
+    CHECK(active_slots() == (std::vector<int>{480, 481}));
+
+    // Fill all 32 active slots with notes 60..91. The next note steals the
+    // lowest-priority voice chain; all held voices tie, and the lowest-note
+    // avoidance rule keeps note 60 and steals note 61 (slot 481).
+    for (int note = 62; note <= 91; ++note) {
+        REQUIRE(engine.note_on(0, note, 100));
     }
+    REQUIRE(active_slots().size() == 32);
+    REQUIRE(engine.note_on(0, 92, 100));
+    const auto after_steal = active_slots();
+    REQUIRE(after_steal.size() == 32);
+    CHECK(std::find(after_steal.begin(), after_steal.end(), 480) !=
+          after_steal.end());
+    CHECK(std::find(after_steal.begin(), after_steal.end(), 481) !=
+          after_steal.end());
+    // The stolen slot is pushed to the ring tail and immediately popped
+    // again for the new note (pool was full), so slot 481 stays active.
+    CHECK(engine.active_voice_count() == 32);
 }
 
 TEST_CASE("Drum Setup NRPNs keep default channel 10 separate from other channels") {
@@ -1277,52 +1335,98 @@ TEST_CASE("Held ext drum cymbal keeps sounding past delayed decay") {
     CHECK(engine.active_voice_count() == 1);
 }
 
-TEST_CASE("Released or one-shot-off voices are stolen before reserved active voices") {
-    sxg::ParamTables tables = sxg::parse_param_tables(
+TEST_CASE("Native voice stealing honors configurable part reserves and released voices") {
+    sxg::ParamTables params = sxg::parse_param_tables(
         sxg::embedded::param_tables, sxg::embedded::param_tables_size);
-    sxg::VoiceParamEngine voice_engine;
-    voice_engine.tables = &tables;
-    std::vector<sxg::VoiceParamState> states(512);
-    for (int i = 0; i < 512; ++i) {
-        voice_engine.voices[static_cast<size_t>(i)] = &states[static_cast<size_t>(i)];
-        sxg::reset_voice(voice_engine, voice_engine.voices[static_cast<size_t>(i)]);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    std::vector<uint8_t> wave(128, 0);
+
+    auto fill_channel = [](sxg::NativeEngine& engine, int channel, int count,
+                           int base_note) {
+        for (int i = 0; i < count; ++i) {
+            REQUIRE(engine.note_on(channel, base_note + i, 100));
+        }
+    };
+
+    // Default reserves (melodic 2, drum 0): fill channel 1 over its reserve
+    // while channel 0 sits exactly at its reserve, then request a new
+    // channel-0 note. The over-reserve channel-1 voice is stolen; channel 0
+    // keeps all three notes.
+    {
+        auto meta = sxg::Metadata::parse(make_native_melodic_metadata());
+        sxg::NativeEngine engine;
+        engine.configure(params, render, wave, &meta);
+        engine.set_polyphony(32);
+        fill_channel(engine, 0, 2, 60);
+        fill_channel(engine, 1, 30, 60);
+        REQUIRE(engine.active_voice_count() == 32);
+        REQUIRE(engine.note_on(0, 62, 100));
+        engine.all_sound_off(1);
+        CHECK(engine.active_voice_count() == 3);
     }
 
-    std::array<int8_t, 512> channels{};
-    channels.fill(0);
-    std::array<int, 16> counts{};
-    std::array<int, 16> reserves{};
-    reserves.fill(2);
-    std::array<uint8_t, 512> low_priority{};
-    low_priority.fill(0);
-
-    // Part 0 is at its reserve floor with two active voices. Part 1 is over
-    // its reserve with three active voices. A keyed-off one-shot in part 0
-    // must still be consumable before the over-reserve active voices.
-    channels[0] = channels[1] = 0;
-    channels[2] = channels[3] = channels[4] = 1;
-    counts[0] = 2;
-    counts[1] = 3;
-    for (int i = 0; i < 5; ++i) {
-        voice_engine.active_mask[static_cast<size_t>(i >> 5)] |=
-            1u << (i & 31);
-        voice_engine.group_data[static_cast<size_t>(2 * i)] = 100 - i;
+    // Reserve values are the actual driver part+0 values, not clamped to a
+    // minimum of 2. Raise channel 15's reserve to 5 and fill the pool while
+    // every active part is at or below its reserve. A new channel-14 note has
+    // no over-reserve part, so sub_3940A falls back to the requesting part
+    // (channel 14) and leaves channel 15's five reserved voices intact.
+    {
+        auto meta = sxg::Metadata::parse(make_native_melodic_metadata());
+        sxg::NativeEngine engine;
+        engine.configure(params, render, wave, &meta);
+        engine.set_polyphony(32);
+        engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x08, 0x0F, 0x00, 0x05, 0xF7});
+        REQUIRE(engine.part(15).element_reserve == 5);
+        fill_channel(engine, 15, 5, 60);
+        fill_channel(engine, 14, 1, 60);
+        for (int ch = 0; ch <= 8; ++ch) {
+            fill_channel(engine, ch, 2, 60);
+        }
+        for (int ch = 10; ch <= 13; ++ch) {
+            fill_channel(engine, ch, 2, 60);
+        }
+        REQUIRE(engine.active_voice_count() == 32);
+        REQUIRE(engine.note_on(14, 80, 100));
+        engine.all_sound_off(14);
+        CHECK(engine.active_voice_count() == 31);
     }
-    low_priority[1] = 1;
-    CHECK(sxg::select_steal_candidate_reserved(
-              voice_engine, 32, channels, counts, reserves, &low_priority) == 1);
 
-    // Without a low-priority slot, reservation protection picks the
-    // over-reserve part rather than dipping into part 0's reserved voices.
-    low_priority.fill(0);
-    CHECK(sxg::select_steal_candidate_reserved(
-              voice_engine, 32, channels, counts, reserves, &low_priority) == 4);
+    // Released-voice preference (sub_39274): channel 0 has 3 voices over its
+    // reserve of 2 with one note released; channel 1 has 29 held voices over
+    // its reserve and is the higher internal part index. The new channel-1
+    // note still steals channel 0's released tail, leaving channel 0 with 2
+    // active voices (30 remain after channel 0 is silenced).
+    {
+        auto meta = sxg::Metadata::parse(make_native_melodic_metadata());
+        sxg::NativeEngine engine;
+        engine.configure(params, render, wave, &meta);
+        engine.set_polyphony(32);
+        fill_channel(engine, 0, 3, 60);
+        fill_channel(engine, 1, 29, 60);
+        REQUIRE(engine.active_voice_count() == 32);
+        engine.note_off(0, 61);
+        REQUIRE(engine.note_on(1, 100, 100));
+        engine.all_sound_off(0);
+        CHECK(engine.active_voice_count() == 30);
+    }
 
-    // A released tail (channel/note association cleared) is detected by the
-    // caller as low priority and has the same consumable behavior.
-    low_priority[0] = 1;
-    CHECK(sxg::select_steal_candidate_reserved(
-              voice_engine, 32, channels, counts, reserves, &low_priority) == 0);
+    // Driver sub_3342B shrink behavior: while (512 - free ring count) exceeds
+    // the new target it drains active voices through sub_392DC before moving
+    // the old-new free slots to the inactive stack, so shrinking the pool
+    // while notes are active retires those voices. NativeEngine clamps the
+    // target to 32..512, so shrink 64 -> 63 rather than 32 -> 31.
+    {
+        auto meta = sxg::Metadata::parse(make_native_melodic_metadata());
+        sxg::NativeEngine engine;
+        engine.configure(params, render, wave, &meta);
+        engine.set_polyphony(64);
+        fill_channel(engine, 0, 5, 60);
+        REQUIRE(engine.active_voice_count() == 5);
+        engine.set_polyphony(63);
+        CHECK(engine.active_voice_count() == 0);
+        CHECK(engine.polyphony() == 63);
+    }
 }
 
 TEST_CASE("NativeEngine XG velocity sense follows driver depth/offset formula") {
