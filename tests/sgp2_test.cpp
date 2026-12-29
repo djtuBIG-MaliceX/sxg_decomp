@@ -517,15 +517,17 @@ TEST_CASE("SGP2 soft pedal shifts the filter velocity curve at note-on") {
     REQUIRE(normal != soft);
 }
 
-TEST_CASE("SGP2 partial reserve protects per-part voice floors") {
+TEST_CASE("SGP2 element pool steals by rank and highest slot on tie") {
     const auto meta = sxg::sgp2::Metadata::parse(make_looping_metadata());
     const auto wave = make_loop_wave();
     sxg::Sgp2Engine engine;
     engine.configure(meta, wave, 44100, 5);
 
-    // GS Partial Reserve 40 01 10..1F: data order is part10, part1..part16.
-    // Give part 1 (index 1 -> MIDI channel 0) a reserve of 3 and part 2
-    // (index 2 -> MIDI channel 1) the default floor of 2.
+    // GS Partial Reserve 40 01 10..1F is parsed, but SGP2.OLD's element
+    // pool selector does not apply a per-part reserve floor to victim choice.
+    // Fill all five elements: each note takes the next FIFO element. All
+    // ranks remain at their initial value 1, so selector 0 steals the highest
+    // element slot (element 4, channel 0 note 65).
     std::vector<uint8_t> gs{0xF0, 0x41, 0x10, 0x42, 0x12,
                             0x40, 0x01, 0x10};
     for (int i = 0; i < 16; ++i) gs.push_back(i == 1 ? 3 : 2);
@@ -533,20 +535,16 @@ TEST_CASE("SGP2 partial reserve protects per-part voice floors") {
     gs.push_back(0xF7);
     engine.sysex(gs);
 
-    // Fill all five slots: channel 1 has 1 voice, channel 0 has 4 voices
-    // (one above its reserve of 3). The oldest voice is on channel 1, but
-    // it is within its reserve; the new channel-1 note must steal channel
-    // 0's oldest over-reserve voice instead.
     REQUIRE(engine.note_on(1, 60, 100));
     REQUIRE(engine.note_on(0, 60, 100));
     REQUIRE(engine.note_on(0, 62, 100));
     REQUIRE(engine.note_on(0, 64, 100));
     REQUIRE(engine.note_on(0, 65, 100));
     REQUIRE(engine.note_on(1, 67, 100));
-    CHECK(engine.active_voice_count(0, 60) == 0);
+    CHECK(engine.active_voice_count(0, 60) == 1);
     CHECK(engine.active_voice_count(0, 62) == 1);
     CHECK(engine.active_voice_count(0, 64) == 1);
-    CHECK(engine.active_voice_count(0, 65) == 1);
+    CHECK(engine.active_voice_count(0, 65) == 0);
     CHECK(engine.active_voice_count(1, 60) == 1);
     CHECK(engine.active_voice_count(1, 67) == 1);
 }
@@ -1401,21 +1399,21 @@ TEST_CASE("SGP2 mono mode reuses voice slots and restores the previous key") {
     REQUIRE(glide.note_on(0, 60, 100));
     REQUIRE(glide.active_voice_count() == 2);
 
-    // Mono note changes prefer the part's saved voice slot only when it is
-    // still free. With a two-voice pool, channel 1's second note takes
-    // channel 0's saved slot; the next mono note must allocate through the
-    // shared pool instead of forcibly reclaiming that now-active slot from
-    // the other channel (which would cancel notes in full-song renders).
+    // Mono note changes prefer the part's saved element slot only when it is
+    // still free. With a two-element pool and equal initial ranks, selector 0
+    // steals the highest element slot (channel 1 note 50 on element 1); the
+    // next mono note releases/reuses channel 0's element instead of
+    // reclaiming channel 1's active slot.
     sxg::Sgp2Engine reuse;
     reuse.configure(meta, wave, 44100, 2);
     reuse.control_change(0, 126, 1);  // mono on channel 0
-    REQUIRE(reuse.note_on(0, 48, 100));  // slot 0
-    REQUIRE(reuse.note_on(1, 50, 100));  // slot 1
-    REQUIRE(reuse.note_on(1, 55, 100));  // pool full: steals slot 0
-    REQUIRE(reuse.active_voice_count(0, 48) == 0);
-    REQUIRE(reuse.active_voice_count(1, 50) == 1);
+    REQUIRE(reuse.note_on(0, 48, 100));  // element 0
+    REQUIRE(reuse.note_on(1, 50, 100));  // element 1
+    REQUIRE(reuse.note_on(1, 55, 100));  // pool full: steals element 1
+    REQUIRE(reuse.active_voice_count(0, 48) == 1);
+    REQUIRE(reuse.active_voice_count(1, 50) == 0);
     REQUIRE(reuse.active_voice_count(1, 55) == 1);
-    REQUIRE(reuse.note_on(0, 60, 100));  // allocates/steals normally
+    REQUIRE(reuse.note_on(0, 60, 100));  // mono ch0 reuses saved element 0
     CHECK(reuse.active_voice_count(0, 60) == 1);
     CHECK(reuse.active_voice_count(1, 55) == 1);
     CHECK(reuse.active_voice_count(1, 50) == 0);
@@ -1764,15 +1762,16 @@ TEST_CASE("SGP2 steals low-priority released and one-shot-off voices first") {
         engine.program_change(9, 0);
     };
 
-    // With no low-priority voices, the oldest held voice is stolen.
+    // With no released voices and equal ranks, selector 0 steals the highest
+    // element slot (the second note on element 1).
     bytes[sample_off + 6] = 0x80;  // one-shot
     sxg::Sgp2Engine oldest_engine;
     configure(oldest_engine);
     REQUIRE(oldest_engine.note_on(9, 60, 100));
     REQUIRE(oldest_engine.note_on(9, 61, 100));
     REQUIRE(oldest_engine.note_on(9, 62, 100));
-    CHECK(oldest_engine.active_voice_count(9, 60) == 0);
-    CHECK(oldest_engine.active_voice_count(9, 61) == 1);
+    CHECK(oldest_engine.active_voice_count(9, 60) == 1);
+    CHECK(oldest_engine.active_voice_count(9, 61) == 0);
     CHECK(oldest_engine.active_voice_count(9, 62) == 1);
 
     // A keyed-off one-shot keeps its slot low priority and is stolen before
@@ -1798,6 +1797,25 @@ TEST_CASE("SGP2 steals low-priority released and one-shot-off voices first") {
     CHECK(release_engine.active_voice_count(9, 60) == 1);
     CHECK(release_engine.active_voice_count(9, 61) == 0);
     CHECK(release_engine.active_voice_count(9, 62) == 1);
+}
+
+TEST_CASE("SGP2 element pool prefers released elements on a rank tie") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_looping_metadata());
+    const auto wave = make_loop_wave();
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 3);
+    REQUIRE(engine.note_on(0, 60, 100));  // element 0
+    REQUIRE(engine.note_on(0, 62, 100));  // element 1
+    REQUIRE(engine.note_on(0, 64, 100));  // element 2
+    engine.note_off(0, 62);               // element 1 payload flags bit 7
+    // Selector 8 considers only released elements (flags bit 7 set, bit 3
+    // clear) and keeps the lowest element slot on an equal rank, so the
+    // release tail of note 62 is stolen instead of held note 64 (element 2).
+    REQUIRE(engine.note_on(0, 65, 100));
+    CHECK(engine.active_voice_count(0, 60) == 1);
+    CHECK(engine.active_voice_count(0, 62) == 0);
+    CHECK(engine.active_voice_count(0, 64) == 1);
+    CHECK(engine.active_voice_count(0, 65) == 1);
 }
 
 TEST_CASE("SGP2 drum alt groups choke hi-hat open/closed/pedal voices") {

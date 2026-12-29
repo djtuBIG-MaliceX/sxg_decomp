@@ -220,6 +220,14 @@ private:
         // False until the voice has produced samples in a render block.
         // SGP2.OLD drops such voices on All Notes Off (same-block STOP).
         bool rendered = false;
+        // Reference per-element start delay (parameter record header+2,
+        // 10 ms units). Voices with a nonzero delay enter the gated state
+        // and are neither updated nor rendered until both the 30 ms start
+        // gate and the delay counter complete.
+        bool start_delayed = false;
+        bool start_gated = false;
+        int start_delay_counter = 0;
+        int start_delay_target = 0;
         bool sustained = false;
         bool sostenuto_captured = false;
         bool sostenuto_held = false;
@@ -231,6 +239,8 @@ private:
         int note = 0;
         int velocity = 0;
         uint32_t age = 0;
+        // Element/layer pool slot currently bound to this voice object.
+        int element_id = -1;
         int sample_index = -1;
         int gs_pan_override = -1;
         int gs_reverb_override = -1;
@@ -456,7 +466,7 @@ private:
     MatrixLfoDepths matrix_lfo_depths(const Part& part, int note) const;
     int matrix_amp_offset(const Part& part, int note) const;
     void update_voice_pitch(Voice& voice, double bend_semitones);
-    void update_lfo_tick(Voice& voice);
+    void update_lfo_tick(Voice& voice, size_t slot);
     void update_pitch_eg_tick(Voice& voice);
     void update_filter_tick(Voice& voice);
     void recompute_filter_coefficient(Voice& voice);
@@ -468,11 +478,18 @@ private:
     void clear_mono_voices(int channel);
     bool start_mono_note(int channel, int note, int velocity,
                          int portamento_source, bool from_note_off = false);
-    Voice* allocate_voice();
+    void reset_voice_allocator();
+    int take_element_from_pool();
+    int allocate_voice_slot_for_element(int element_id);
     bool start_zone_voice(int channel, int note, int velocity,
-                          const sgp2::EntryMatch& match,
-                          int preferred_slot = -1, int* out_slot = nullptr,
+                          const sgp2::EntryMatch& match, int element_id,
+                          int* out_slot = nullptr,
                           int portamento_source_override = -1);
+    void stop_voice_and_release(Voice& voice, bool kill_immediately);
+    void finish_voice_and_release(Voice& voice);
+    void update_voice_priorities();
+    static int velocity_priority_for(int velocity);
+    static int gain_to_level_byte(double gain);
     double sample_at(double frame) const;
     void apply_effect_enables();
     void reset_effect1_parameters();
@@ -514,7 +531,22 @@ private:
     void step_lfo_shared_source();
     int part_level_curve(int channel) const;
     std::array<Part, kPartCount> parts_{};
+    // Indexed by reference voice-object slot (0..63), not by element slot.
     std::vector<Voice> voices_;
+    // Reference element/layer pool: free-slot FIFO, slot count = polyphony_,
+    // per-element rank/state, and element->voice-object binding. Voice
+    // objects persist across element reuse and rotate through the free pool.
+    int layer_capacity_ = 32;
+    std::vector<int> layer_free_queue_;
+    std::array<int, kMaxVoices> element_voice_slot_{};
+    std::array<uint8_t, kMaxVoices> voice_object_state_{};
+    std::array<uint16_t, kMaxVoices> element_rank_{};
+    std::array<uint8_t, kMaxVoices> element_flags_{};
+    int voice_bind_cursor_ = 32;
+    uint64_t next_priority_update_frame_ = 5120;
+    // Reference voice objects keep their LFO phase across note reuse; the
+    // initial phase offset is a fixed per-slot seed (sub_10035F00).
+    std::array<uint32_t, kMaxVoices> slot_lfo_phase_state_{};
 
     uint64_t effect_sample_pos_ = 0;
     // XG Effect1 parameter block (02 01 00..7F) and decoded effect state.

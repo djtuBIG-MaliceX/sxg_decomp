@@ -12,6 +12,42 @@ Status key:
  player and `tools/sxg_render.py` are reference oracles, not completed native
  parity.
 
+## 2026-12-30 SGP2 element pool and voice-object allocator
+
+- **Reference allocator ported (DONE):** `Sgp2Engine` now implements the
+  SGP2.OLD element/layer pool instead of the previous reserve/oldest-age
+  heuristic: default 32 element slots in a FIFO free queue (extended to
+  configured polyphony up to 64, never hard-locking 32), 64 persistent voice
+  objects, initial element `i -> voice i` bindings, and cursor-32 free voice
+  rotation on natural voice finish and victim stealing. Note On allocates all
+  layers as a batch before starting voices; stealing kills the victim voice,
+  rebinds its element to the next free voice object, and reuses the element
+  for the incoming layer. Killed/released voice objects are tracked as dying
+  until the next 64-frame tick, matching the reference status transition.
+- **Victim selection and ranks (DONE):** selector 8 (`sub_1000A1E0`) prefers
+  active elements with payload flags bit 7 set / bit 3 clear (note-off release
+  tails), requires rank > 0, and keeps the lowest element index on equal
+  ranks; selector 0 (`sub_1000A0F0`) otherwise picks the highest rank across
+  all active elements and the highest element index on ties. Ranks reset to 1
+  on element allocation and refresh at the reference 120 ms scheduler cadence
+  (`sub_10009490`, 5292 frames at 44.1 kHz; verified by runtime hook, not the
+  earlier 5120-frame approximation) to velocity priority (DigiBell empirical
+  `0x1000C290` curve) plus the amp-EG gain level
+  (`sub_10031AB0(voice+680) >> 12`). Element release marks the payload release
+  bit (0x80). GS partial reserve / XG element reserve SysEx remains parsed,
+  but reference victim-order probes showed no per-part reserve floor in
+  SGP2.OLD's selectors.
+- **Residual gap:** on the Icecap channel-2 probe the first steals match the
+  reference trace exactly (blocks 107/118: elements 7,9 then 11,1; block 129
+  first victim element 3), but later victim choices can differ by a few rank
+  points because the native amp-EG release gain trajectory is not bit-exact
+  with the reference (`e13` rank 102 reference vs 99 native at block 129).
+  Channel-2 30 s native-vs-VST correlation is 0.904 (RMS ratio 0.977), up from
+  0.896 overall correlation / 0.988 RMS ratio before the allocator rewrite.
+- **Verification:** SGP2 test suite updated to the reference selector tie
+  order and a released-element selector test added: 42 cases / 1833 assertions
+  pass. Build is green (`build-win` Release).
+
 ## 2026-12-30 Ext drum one-shot envelope and browser variant wave extensions
 
 - **Held ext-drum cymbals fixed (DONE):** `NativeEngine` forced the final

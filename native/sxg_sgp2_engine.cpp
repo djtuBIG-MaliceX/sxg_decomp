@@ -225,6 +225,37 @@ int gain_to_level(double gain) {
            static_cast<int>(static_cast<uint16_t>(~value));
 }
 
+// Mirrors sub_10031A10: advance a 64-frame counter toward target, returning
+// true when the counter is done. Note the reference sets the counter and
+// returns false when it lands exactly on the target; the next call reports
+// completion.
+bool advance_counter_64(int& value, int target) {
+    if (value == target) {
+        return true;
+    }
+    if (value > target) {
+        value = target;
+        return true;
+    }
+    const int next = value + 64;
+    value = next;
+    if (next > target) {
+        value = target;
+        return true;
+    }
+    return false;
+}
+
+// Reference voice slot LFO phase seed (sub_10035F00):
+// *(LFO+9) = (68157440 * slot / 360) & 0xFFFFF with 32-bit signed
+// multiply/divide semantics. The 32-bit product overflows for slots >= 32,
+// which is intentional and matches SGP2.OLD.
+uint32_t sgp2_lfo_slot_phase_seed(size_t slot) {
+    const int32_t product = static_cast<int32_t>(
+        static_cast<uint32_t>(slot) * 68157440u);
+    return static_cast<uint32_t>(product / 360) & 0xFFFFFu;
+}
+
 // Mirrors sub_100319D0: move toward target, returning true on arrival.
 bool ramp_level(int& value, int target, int rate) {
     if (value == target) {
@@ -259,6 +290,7 @@ void Sgp2Engine::configure(const sgp2::Metadata& metadata,
 void Sgp2Engine::configure(const sgp2::Metadata& metadata,
                            bank::WaveBank wave_bank,
                            int sample_rate, int polyphony) {
+    slot_lfo_phase_state_.fill(0);
     metadata_ = metadata;
     wave_bank_ = std::move(wave_bank);
     wave_ = wave_bank_.data();
@@ -316,7 +348,15 @@ void Sgp2Engine::set_sample_rate(int rate_hz) {
 }
 
 void Sgp2Engine::set_polyphony(int voices) {
-    polyphony_ = std::clamp(voices, 1, kMaxVoices);
+    const int clamped = std::clamp(voices, 1, kMaxVoices);
+    if (clamped == polyphony_) {
+        return;
+    }
+    polyphony_ = clamped;
+    reset_voice_allocator();
+    const uint64_t period = std::max<uint64_t>(
+        1, static_cast<uint64_t>(sample_rate_) * 120 / 1000);
+    next_priority_update_frame_ = render_frame_ + period;
 }
 
 int Sgp2Engine::clamp_channel(int channel) const {
@@ -836,7 +876,8 @@ void Sgp2Engine::reset_controllers() {
 }
 
 void Sgp2Engine::reset() {
-    for (auto& voice : voices_) voice = Voice{};
+    reset_voice_allocator();
+    slot_lfo_phase_state_.fill(0);
     gs_mode_ = false;
     gm_mode_ = false;
     active_sensing_seen_ = false;
@@ -1107,7 +1148,7 @@ int Sgp2Engine::matrix_amp_offset(const Part& p, int note) const {
     return offset;
 }
 
-void Sgp2Engine::update_lfo_tick(Voice& voice) {
+void Sgp2Engine::update_lfo_tick(Voice& voice, size_t slot) {
     if (!voice.lfo_available) {
         return;
     }
@@ -1198,13 +1239,17 @@ void Sgp2Engine::update_lfo_tick(Voice& voice) {
 
     const double depth_a =
         voice.lfo_depth_fade[0] ? fade * depth_a_fixed : depth_a_fixed;
+    const int preset_pitch_depth = static_cast<int>(
+        voice.lfo_depth_fade[0]
+            ? fade * static_cast<double>(voice.lfo_depth_fixed[0])
+            : voice.lfo_depth_fixed[0]);
     const double depth_b = voice.lfo_depth_fade[1]
         ? fade * voice.lfo_depth_fixed[1]
         : voice.lfo_depth_fixed[1];
     const double depth_c = voice.lfo_depth_fade[2]
         ? fade * voice.lfo_depth_fixed[2]
         : voice.lfo_depth_fixed[2];
-    int v13 = static_cast<int>(depth_a) + offset0;
+    int v13 = static_cast<int>(depth_a) + offset0 + preset_pitch_depth;
     int v5 = static_cast<int>(depth_b) + offset1;
     int v14 = static_cast<int>(depth_c) + offset2;
     v13 = clamp_int(v13, 0, voice.lfo_max_fixed[0]);
@@ -1242,6 +1287,9 @@ void Sgp2Engine::update_lfo_tick(Voice& voice) {
         const uint32_t old_phase = voice.lfo_phase;
         voice.lfo_phase =
             (voice.lfo_phase + voice.lfo_phase_inc) & 0xFFFFFu;
+        if (slot < slot_lfo_phase_state_.size()) {
+            slot_lfo_phase_state_[slot] = voice.lfo_phase;
+        }
         if (voice.lfo_wave_type == 8 &&
             ((old_phase ^ voice.lfo_phase) & 0xC0000u) != 0) {
             voice.lfo_wave8_latch = true;
@@ -1524,6 +1572,9 @@ void Sgp2Engine::release_voice(Voice& voice) {
     }
     voice.low_priority = true;
     if (!voice.releasing) {
+        if (voice.element_id >= 0 && voice.element_id < kMaxVoices) {
+            element_flags_[static_cast<size_t>(voice.element_id)] |= 0x80u;
+        }
         voice.releasing = true;
         voice.sustained = false;
         voice.sostenuto_captured = false;
@@ -1550,82 +1601,219 @@ void Sgp2Engine::release_voice(Voice& voice) {
     }
 }
 
-Sgp2Engine::Voice* Sgp2Engine::allocate_voice() {
-    int active_count = 0;
-    for (const auto& voice : voices_) {
-        if (voice.active) {
-            ++active_count;
+void Sgp2Engine::reset_voice_allocator() {
+    for (auto& voice : voices_) {
+        voice = Voice{};
+    }
+    layer_capacity_ = std::clamp(polyphony_, 1, kMaxVoices);
+    layer_free_queue_.clear();
+    layer_free_queue_.reserve(static_cast<size_t>(layer_capacity_));
+    for (int i = 0; i < layer_capacity_; ++i) {
+        layer_free_queue_.push_back(i);
+    }
+    element_voice_slot_.fill(-1);
+    for (int i = 0; i < layer_capacity_ && i < kMaxVoices; ++i) {
+        element_voice_slot_[static_cast<size_t>(i)] = i;
+    }
+    voice_object_state_.fill(0);
+    element_rank_.fill(1);
+    element_flags_.fill(0);
+    voice_bind_cursor_ = 32;
+    next_priority_update_frame_ = std::max<uint64_t>(
+        1, static_cast<uint64_t>(sample_rate_) * 120 / 1000);
+}
+
+int Sgp2Engine::allocate_voice_slot_for_element(int element_id) {
+    for (int n = 0; n < kMaxVoices; ++n) {
+        const int v = (voice_bind_cursor_ + n) % kMaxVoices;
+        if (voice_object_state_[static_cast<size_t>(v)] == 0) {
+            voice_bind_cursor_ = (v + 1) % kMaxVoices;
+            return v;
         }
     }
-    if (active_count < polyphony_) {
-        for (auto& voice : voices_) {
-            if (!voice.active) {
-                return &voice;
+    // Degrade to a free bound slot if every voice object is marked busy.
+    for (int v = 0; v < kMaxVoices; ++v) {
+        if (voice_object_state_[static_cast<size_t>(v)] == 0) {
+            voice_bind_cursor_ = (v + 1) % kMaxVoices;
+            return v;
+        }
+    }
+    (void)element_id;
+    return -1;
+}
+
+int Sgp2Engine::take_element_from_pool() {
+    if (!layer_free_queue_.empty()) {
+        const int element = layer_free_queue_.front();
+        layer_free_queue_.erase(layer_free_queue_.begin());
+        if (element >= 0 && element < kMaxVoices) {
+            element_rank_[static_cast<size_t>(element)] = 1;
+            element_flags_[static_cast<size_t>(element)] = 0;
+        }
+        return element;
+    }
+    // sub_1000A0F0 (selector 0): pick the active element with the highest
+    // stored rank; equal ranks pick the highest element slot index.
+    int victim_element = -1;
+    int victim_voice = -1;
+    int victim_rank = -1;
+    // Selector 8 (sub_1000A1E0): prefer active elements whose payload
+    // flags have bit 7 set and bit 3 clear (released voices). Ties keep the
+    // first (lowest) element slot and rank 0 is not selectable.
+    for (int e = 0; e < layer_capacity_ && e < kMaxVoices; ++e) {
+        if ((element_flags_[static_cast<size_t>(e)] & 0x88u) != 0x80u) {
+            continue;
+        }
+        const int v = element_voice_slot_[static_cast<size_t>(e)];
+        if (v < 0 || v >= static_cast<int>(voices_.size())) {
+            continue;
+        }
+        const Voice& voice = voices_[static_cast<size_t>(v)];
+        if (!voice.active || voice.element_id != e) {
+            continue;
+        }
+        const int rank = element_rank_[static_cast<size_t>(e)];
+        if (rank <= 0) {
+            continue;
+        }
+        if (victim_element < 0 || rank > victim_rank) {
+            victim_rank = rank;
+            victim_element = e;
+            victim_voice = v;
+        }
+    }
+    // Selector 0 (sub_1000A0F0) fallback: highest rank among all active
+    // elements; equal ranks pick the highest element slot index.
+    if (victim_element < 0) {
+        victim_rank = -1;
+        for (int e = 0; e < layer_capacity_ && e < kMaxVoices; ++e) {
+            const int v = element_voice_slot_[static_cast<size_t>(e)];
+            if (v < 0 || v >= static_cast<int>(voices_.size())) {
+                continue;
+            }
+            const Voice& voice = voices_[static_cast<size_t>(v)];
+            if (!voice.active || voice.element_id != e) {
+                continue;
+            }
+            const int rank = element_rank_[static_cast<size_t>(e)];
+            if (victim_element < 0 || rank >= victim_rank) {
+                victim_rank = rank;
+                victim_element = e;
+                victim_voice = v;
             }
         }
-        return nullptr;
     }
-    // Voice reserve allocator (XG Multi Part element reserve / GS Partial
-    // Reserve): released tails and keyed-off one-shot percussion are always
-    // consumable; active held voices stay above each part's reserve floor
-    // (minimum 2, matching NativeEngine's XG allocator), with an oldest-age
-    // fallback if every part is already at its reserve.
-    std::array<int, kPartCount> part_counts{};
-    std::array<int, kPartCount> part_reserve{};
-    for (int ch = 0; ch < kPartCount; ++ch) {
-        part_reserve[static_cast<size_t>(ch)] =
-            std::max(2, parts_[static_cast<size_t>(ch)].element_reserve);
+    if (victim_element < 0) {
+        return -1;
     }
-    Voice* low = nullptr;
-    Voice* preferred = nullptr;
-    Voice* fallback = nullptr;
-    for (auto& voice : voices_) {
+    Voice& victim = voices_[static_cast<size_t>(victim_voice)];
+    victim = Voice{};
+    voice_object_state_[static_cast<size_t>(victim_voice)] = 2;
+    const int new_voice =
+        allocate_voice_slot_for_element(victim_element);
+    if (new_voice >= 0) {
+        element_voice_slot_[static_cast<size_t>(victim_element)] =
+            new_voice;
+    } else {
+        element_voice_slot_[static_cast<size_t>(victim_element)] =
+            victim_voice;
+        voice_object_state_[static_cast<size_t>(victim_voice)] = 0;
+    }
+    element_rank_[static_cast<size_t>(victim_element)] = 1;
+    element_flags_[static_cast<size_t>(victim_element)] = 0;
+    return victim_element;
+}
+
+void Sgp2Engine::stop_voice_and_release(Voice& voice,
+                                        bool kill_immediately) {
+    if (!voice.active) {
+        return;
+    }
+    const int voice_slot =
+        static_cast<int>(&voice - voices_.data());
+    const int element = voice.element_id;
+    voice = Voice{};
+    if (voice_slot >= 0 && voice_slot < kMaxVoices) {
+        voice_object_state_[static_cast<size_t>(voice_slot)] =
+            kill_immediately ? 2 : 0;
+    }
+    if (element >= 0 && element < layer_capacity_ && element < kMaxVoices) {
+        layer_free_queue_.push_back(element);
+        const int new_voice = allocate_voice_slot_for_element(element);
+        if (new_voice >= 0) {
+            element_voice_slot_[static_cast<size_t>(element)] = new_voice;
+        } else {
+            element_voice_slot_[static_cast<size_t>(element)] = voice_slot;
+            if (voice_slot >= 0 && voice_slot < kMaxVoices) {
+                voice_object_state_[static_cast<size_t>(voice_slot)] = 0;
+            }
+        }
+    }
+}
+
+void Sgp2Engine::finish_voice_and_release(Voice& voice) {
+    stop_voice_and_release(voice, false);
+}
+
+void Sgp2Engine::update_voice_priorities() {
+    for (Voice& voice : voices_) {
         if (!voice.active) {
             continue;
         }
-        const bool low_priority =
-            voice.low_priority || voice.releasing || voice.eg_releasing;
-        if (low_priority) {
-            if (low == nullptr || voice.age < low->age) {
-                low = &voice;
-            }
+        const int element = voice.element_id;
+        if (element < 0 || element >= kMaxVoices) {
             continue;
         }
-        const int ch = voice.channel;
-        if (ch >= 0 && ch < kPartCount) {
-            ++part_counts[static_cast<size_t>(ch)];
+        int level = 0;
+        if (!voice.start_gated) {
+            const double gain = voice.eg_available
+                ? voice.eg_gain_curr : voice.env;
+            level = gain_to_level_byte(gain);
         }
+        const int rank = velocity_priority_for(voice.velocity) + level;
+        element_rank_[static_cast<size_t>(element)] =
+            static_cast<uint16_t>(std::clamp(rank, 0, 0xFFFF));
     }
-    for (auto& voice : voices_) {
-        if (!voice.active) {
-            continue;
-        }
-        const bool low_priority =
-            voice.low_priority || voice.releasing || voice.eg_releasing;
-        if (low_priority) {
-            continue;
-        }
-        const int ch = voice.channel;
-        const bool above_reserve =
-            ch < 0 || ch >= kPartCount ||
-            part_counts[static_cast<size_t>(ch)] >
-                part_reserve[static_cast<size_t>(ch)];
-        Voice** target = above_reserve ? &preferred : &fallback;
-        if (*target == nullptr || voice.age < (*target)->age) {
-            *target = &voice;
-        }
+}
+
+int Sgp2Engine::velocity_priority_for(int velocity) {
+    static constexpr uint8_t kVelocityPriority[128] = {
+        0, 224, 192, 174, 160, 150, 142, 134, 128, 122, 118, 114, 110, 106,
+        102, 98, 96, 94, 90, 88, 86, 84, 82, 80, 78, 76, 74, 72, 70, 68,
+        66, 66, 64, 62, 62, 60, 58, 58, 56, 54, 54, 52, 52, 50, 50, 48,
+        48, 46, 46, 44, 44, 42, 42, 40, 40, 38, 38, 38, 36, 36, 34, 34,
+        34, 32, 32, 32, 30, 30, 28, 28, 28, 26, 26, 26, 26, 24, 24, 24,
+        22, 22, 22, 20, 20, 20, 20, 18, 18, 18, 16, 16, 16, 16, 14, 14,
+        14, 14, 12, 12, 12, 12, 12, 10, 10, 10, 10, 8, 8, 8, 8, 8, 6,
+        6, 6, 6, 6, 4, 4, 4, 4, 4, 2, 2, 2, 2, 2, 0, 0, 0};
+    const int v = std::clamp(velocity, 0, 127);
+    return kVelocityPriority[v];
+}
+
+int Sgp2Engine::gain_to_level_byte(double gain) {
+    if (!(gain > 0.0)) {
+        return 255;
     }
-    Voice* candidate = low != nullptr ? low
-                       : (preferred != nullptr ? preferred : fallback);
-    if (candidate != nullptr) {
-        *candidate = Voice{};
+    const double product =
+        static_cast<double>(static_cast<float>(gain)) * 131071.0;
+    int64_t value = static_cast<int64_t>(product);
+    if (value <= 0) {
+        return 255;
     }
-    return candidate;
+    uint32_t v = static_cast<uint32_t>(value);
+    int shift = 0;
+    while ((v & 0x10000u) == 0 && shift < 31) {
+        v <<= 1;
+        ++shift;
+    }
+    const uint32_t result =
+        (static_cast<uint32_t>(shift) << 16) | ((~v) & 0xFFFFu);
+    return static_cast<int>((result >> 12) & 0xFFu);
 }
 
 bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                                   const sgp2::EntryMatch& match,
-                                  int preferred_slot, int* out_slot,
+                                  int element_id, int* out_slot,
                                   int portamento_source_override) {
     if (match.voice_index >= metadata_.voices.size()) {
         return false;
@@ -1675,20 +1863,26 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     if (end_frame <= start_frame) {
         return false;
     }
-    Voice* voice = nullptr;
-    if (preferred_slot >= 0 &&
-        preferred_slot < static_cast<int>(voices_.size()) &&
-        !voices_[static_cast<size_t>(preferred_slot)].active) {
-        voice = &voices_[static_cast<size_t>(preferred_slot)];
-    } else {
-        voice = allocate_voice();
-    }
-    if (voice == nullptr) {
+    if (element_id < 0 || element_id >= layer_capacity_ ||
+        element_id >= kMaxVoices) {
         return false;
     }
-    const int voice_slot = static_cast<int>(voice - voices_.data());
+    int voice_slot =
+        element_voice_slot_[static_cast<size_t>(element_id)];
+    if (voice_slot < 0 ||
+        voice_slot >= static_cast<int>(voices_.size()) ||
+        voices_[static_cast<size_t>(voice_slot)].active ||
+        voice_object_state_[static_cast<size_t>(voice_slot)] != 0) {
+        voice_slot = allocate_voice_slot_for_element(element_id);
+        if (voice_slot < 0) {
+            return false;
+        }
+        element_voice_slot_[static_cast<size_t>(element_id)] = voice_slot;
+    }
+    Voice* voice = &voices_[static_cast<size_t>(voice_slot)];
     *voice = Voice{};
     voice->active = true;
+    voice->element_id = element_id;
     voice->channel = clamp_channel(channel);
     voice->note = clamp_note(note);
     voice->velocity = velocity < 1 ? 1 : (velocity > 127 ? 127 : velocity);
@@ -1698,8 +1892,11 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     voice->start_frame = start_frame;
     voice->end_frame = end_frame;
     const bool one_shot = rec.one_shot;
+    voice_object_state_[static_cast<size_t>(voice_slot)] = 1;
+    element_rank_[static_cast<size_t>(element_id)] = 1;
+    element_flags_[static_cast<size_t>(element_id)] = 0;
     if (out_slot != nullptr) {
-        *out_slot = voice_slot;
+        *out_slot = element_id;
     }
     voice->loop = false;
     if (!one_shot && rec.loop_frames > 0) {
@@ -1718,6 +1915,22 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     }
     voice->position = start_frame;
     voice->env = 0.0;
+    // Reference sub_10031810: voice+20 state 1 for a nonzero element+228
+    // (parameter record header bytes +2/+3, 10 ms units). Voices without a
+    // delay start in state 2 and bypass the 30 ms start gate.
+    const int16_t start_delay_units = static_cast<int16_t>(
+        static_cast<uint16_t>(param.header[2]) |
+        (static_cast<uint16_t>(param.header[3]) << 8));
+    voice->start_delayed = start_delay_units != 0;
+    voice->start_gated = voice->start_delayed;
+    voice->start_delay_counter = 0;
+    voice->start_delay_target = static_cast<int>(
+        static_cast<double>(start_delay_units) *
+        static_cast<float>(sample_rate_) * 0.01f);
+    voice->filter_start_counter = 0;
+    voice->filter_start_target = static_cast<int>(
+        static_cast<float>(sample_rate_) * 0.030000001f);
+    voice->filter_gate = true;
 
     // Exact SGP2 pitch model (sub_10014D20/sub_10014F80/sub_10034310):
     // element+268 is a cents offset combining the played key, sample root
@@ -2069,11 +2282,20 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
         const int period = sgp2::kSgp2LfoPeriod[period_index];
         voice->lfo_base_period = period;
         voice->lfo_phase_inc = sgp2_lfo_phase_increment(period, sample_rate_);
+        const size_t lfo_slot =
+            static_cast<size_t>(voice - voices_.data());
         uint32_t phase0 = 0;
         if ((lf[0] & 0x40u) != 0) {
             const int angle = sgp2::kSgp2LfoPhaseTable[lf[2] & 0x0Fu];
             phase0 = static_cast<uint32_t>(
                 (static_cast<int64_t>(angle) << 20) / 360) & 0xFFFFFu;
+        } else {
+            const uint32_t previous =
+                lfo_slot < slot_lfo_phase_state_.size()
+                    ? slot_lfo_phase_state_[lfo_slot]
+                    : 0u;
+            phase0 = (previous + sgp2_lfo_slot_phase_seed(lfo_slot)) &
+                     0xFFFFFu;
         }
         voice->lfo_phase = phase0;
         const bool sign[3] = {
@@ -2118,7 +2340,10 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
             voice->lfo_bias[1] = 0.5;
             voice->lfo_bias[2] = 0.5;
         }
-        voice->lfo_depth_fixed[0] = 0;
+        const int leaf_pitch_depth = static_cast<int>(
+            static_cast<int16_t>(static_cast<uint16_t>(lf[4]) |
+                                 (static_cast<uint16_t>(lf[5]) << 8)));
+        voice->lfo_depth_fixed[0] = (leaf_pitch_depth << 12) / 75;
         voice->lfo_depth_fixed[1] =
             clamp_int(static_cast<int>(lf[3]), 0, 128) << 12;
         const int leaf6 = static_cast<int>(static_cast<int16_t>(
@@ -2166,7 +2391,7 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
             ? 0
             : (voice->lfo_fade_target > 0 ? 1 : 2);
         // sub_10035910 calls the LFO update once during voice init.
-        update_lfo_tick(*voice);
+        update_lfo_tick(*voice, lfo_slot);
     }
     if (setup_sub != nullptr) {
         const uint16_t curve_key =
@@ -2479,8 +2704,8 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                 voice->filter_target_cutoff = base_fixed;
                 voice->filter_smooth_rate = sgp2::kSgp2FilterRate[68];
                 voice->filter_start_counter = 0;
-                voice->filter_start_target =
-                    static_cast<int>(sample_rate_ * 0.03);
+                voice->filter_start_target = static_cast<int>(
+                    static_cast<float>(sample_rate_) * 0.030000001f);
                 voice->filter_gate = true;
                 voice->filter_delay_counter = 0;
                 voice->filter_delay_target = 0;
@@ -2533,7 +2758,7 @@ void Sgp2Engine::clear_mono_voices(int channel) {
     const int ch = clamp_channel(channel);
     for (auto& voice : voices_) {
         if (voice.active && voice.channel == ch && !voice.drum_voice) {
-            voice = Voice{};
+            stop_voice_and_release(voice, true);
         }
     }
 }
@@ -2648,13 +2873,32 @@ bool Sgp2Engine::start_mono_note(int channel, int note, int velocity,
     bool started = false;
     for (size_t i = 0; i < layer_count; ++i) {
         const int preferred = p.mono_voice_slots[i];
+        int element = -1;
+        if (preferred >= 0 && preferred < layer_capacity_) {
+            for (auto it = layer_free_queue_.begin();
+                 it != layer_free_queue_.end(); ++it) {
+                if (*it == preferred) {
+                    element = preferred;
+                    layer_free_queue_.erase(it);
+                    break;
+                }
+            }
+        }
+        if (element < 0) {
+            element = take_element_from_pool();
+        }
+        if (element < 0) {
+            continue;
+        }
         int used_slot = -1;
-        if (start_zone_voice(ch, n, vel, layers[i], preferred,
+        if (start_zone_voice(ch, n, vel, layers[i], element,
                              &used_slot, portamento_source)) {
             if (i < p.mono_voice_slots.size()) {
                 p.mono_voice_slots[i] = used_slot;
             }
             started = true;
+        } else {
+            layer_free_queue_.push_back(element);
         }
     }
     return started;
@@ -2803,7 +3047,7 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
                 if (voice.ignore_note_off) {
                     voice.low_priority = true;
                 } else {
-                    voice = Voice{};
+                    stop_voice_and_release(voice, true);
                 }
             }
         }
@@ -2812,7 +3056,7 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
         for (auto& voice : voices_) {
             if (voice.active && voice.channel == ch &&
                 voice.choke_group == choke_group) {
-                voice = Voice{};
+                stop_voice_and_release(voice, true);
             }
         }
     }
@@ -2845,10 +3089,22 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
         }
     }
 
+    // Reference sub_10024830 allocates every layer slot before any voice is
+    // started: free-list head first, then rank-based victim stealing.
+    std::array<int, 4> layer_elements{{-1, -1, -1, -1}};
+    for (size_t i = 0; i < layer_count; ++i) {
+        layer_elements[i] = take_element_from_pool();
+    }
     bool started = false;
     for (size_t i = 0; i < layer_count; ++i) {
-        if (start_zone_voice(ch, n, velocity, *layers[i].match)) {
+        const int element = layer_elements[i];
+        if (element < 0) {
+            continue;
+        }
+        if (start_zone_voice(ch, n, velocity, *layers[i].match, element)) {
             started = true;
+        } else {
+            layer_free_queue_.push_back(element);
         }
     }
     // SGP2 tracks the last real Note On as the portamento source even when
@@ -2979,7 +3235,7 @@ void Sgp2Engine::all_notes_off_part(int part) {
             // sequencer-STOP edge). Releasing them here emitted an audible
             // release blip that the reference never makes.
             if (!voice.rendered) {
-                voice = Voice{};
+                stop_voice_and_release(voice, true);
                 continue;
             }
             if (voice.ignore_note_off) {
@@ -3018,7 +3274,7 @@ void Sgp2Engine::all_sound_off_part(int part) {
     reset_mono_state(parts_[static_cast<size_t>(ch)]);
     for (auto& voice : voices_) {
         if (voice.active && voice.channel == ch) {
-            voice = Voice{};
+            stop_voice_and_release(voice, true);
         }
     }
 }
@@ -3027,7 +3283,7 @@ void Sgp2Engine::all_sound_off() {
     for (auto& part : parts_) {
         reset_mono_state(part);
     }
-    for (auto& voice : voices_) voice = Voice{};
+    reset_voice_allocator();
 }
 
 void Sgp2Engine::all_sound_off(int channel) {
@@ -3519,7 +3775,7 @@ void Sgp2Engine::apply_xg_parameter(uint32_t address, const uint8_t* data,
             }
             case 0x7E:
             case 0x7F:
-                for (auto& voice : voices_) voice = Voice{};
+                reset_voice_allocator();
                 gs_mode_ = false;
                 gm_mode_ = false;
                 reset_master_state();
@@ -4243,7 +4499,7 @@ void Sgp2Engine::sysex(const std::vector<uint8_t>& bytes) {
     if (!ready_ || bytes.size() < 3 || bytes[0] != 0xF0) return;
     const SysExInfo info = classify_sysex(bytes);
     auto reset_common = [&]() {
-        for (auto& voice : voices_) voice = Voice{};
+        reset_voice_allocator();
         reset_master_state();
         for (auto& table : gs_drum_setup_) {
             table.fill(GsDrumOverride{});
@@ -4480,6 +4736,18 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
             active_sensing_seen_ = false;
         }
     }
+    // Reference scheduler callback sub_10009490 refreshes element ranks at
+    // 120 ms intervals (6 calls x 10 scheduler periods x 2 ms tick).
+    const uint64_t priority_period = std::max<uint64_t>(
+        1, static_cast<uint64_t>(sample_rate_) * 120 / 1000);
+    const uint64_t block_end_frame =
+        render_frame_ + static_cast<uint64_t>(frames);
+    if (next_priority_update_frame_ < block_end_frame) {
+        update_voice_priorities();
+        while (next_priority_update_frame_ < block_end_frame) {
+            next_priority_update_frame_ += priority_period;
+        }
+    }
     render_frame_ += static_cast<uint64_t>(frames);
 
     // Update per-block pitch, filter, and gain state before rendering.
@@ -4487,7 +4755,8 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
         if (!voice.active) {
             continue;
         }
-        voice.rendered = true;
+        // rendered is set when samples are actually produced so gated
+        // voices still count as unrendered for All Notes Off.
         const Part& p = parts_[static_cast<size_t>(voice.channel)];
         voice.amp_matrix_offset = matrix_amp_offset(p, voice.note);
         // sub_1001ABD0 adds the amp matrix offset to the part level curve
@@ -4820,6 +5089,11 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
         double reverb_in[64] = {};
         for (int f = 0; f < chunk_len; ++f) {
         if (tick_phase_ == 0) {
+            for (uint8_t& state : voice_object_state_) {
+                if (state == 2) {
+                    state = 0;
+                }
+            }
             for (size_t slot = 0; slot < voices_.size(); ++slot) {
                 // sub_10036B00 advances the shared LFO source once per one
                 // of the 64 voice slots, then ticks the active slot.
@@ -4828,18 +5102,21 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
                 if (!voice.active) {
                     continue;
                 }
-                if (voice.filter_start_counter <
-                    voice.filter_start_target) {
-                    voice.filter_start_counter += 64;
-                    if (voice.filter_start_counter >
-                        voice.filter_start_target) {
-                        voice.filter_start_counter =
-                            voice.filter_start_target;
+                const bool start_gate_done =
+                    advance_counter_64(voice.filter_start_counter,
+                                       voice.filter_start_target);
+                voice.filter_gate = !start_gate_done;
+                if (voice.start_delayed) {
+                    const bool delay_done = advance_counter_64(
+                        voice.start_delay_counter,
+                        voice.start_delay_target);
+                    if (voice.filter_gate || !delay_done) {
+                        voice.start_gated = true;
+                        continue;
                     }
+                    voice.start_delayed = false;
+                    voice.start_gated = false;
                 }
-                voice.filter_gate =
-                    voice.filter_start_counter <
-                    voice.filter_start_target;
                 if (voice.portamento_active) {
                     const Part& vp =
                         parts_[static_cast<size_t>(voice.channel)];
@@ -4858,7 +5135,7 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
                                 ? step : -step;
                     }
                 }
-                update_lfo_tick(voice);
+                update_lfo_tick(voice, slot);
                 update_pitch_eg_tick(voice);
                 const Part& vp =
                     parts_[static_cast<size_t>(voice.channel)];
@@ -4915,13 +5192,17 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
             if (!voice.active) {
                 continue;
             }
+            if (voice.start_gated) {
+                continue;
+            }
+            voice.rendered = true;
             if (!voice.loop && voice.position >= voice.end_frame) {
-                voice = Voice{};
+                finish_voice_and_release(voice);
                 continue;
             }
             if (voice.eg_available && voice.eg_releasing &&
                 voice.eg_level >= 0x100000) {
-                voice = Voice{};
+                finish_voice_and_release(voice);
                 continue;
             }
             if (voice.loop && voice.loop_length > 0.0 &&
@@ -4935,7 +5216,7 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
             }
             if (voice.position < 0.0 || voice.position >=
                 static_cast<double>(wave_bytes_ / 2)) {
-                voice = Voice{};
+                finish_voice_and_release(voice);
                 continue;
             }
             double sample = sample_at(voice.position);
@@ -4962,7 +5243,7 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
                 if (voice.releasing) {
                     voice.env -= release_step;
                     if (voice.env <= 0.0) {
-                        voice = Voice{};
+                        finish_voice_and_release(voice);
                         continue;
                     }
                 } else if (voice.env < 1.0) {

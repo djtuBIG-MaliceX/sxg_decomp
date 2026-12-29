@@ -783,7 +783,23 @@ pair. The native SGP2 backend (`native/sxg_sgp2_engine.*`) implements
 bank/program lookup, zone selection, PCM sample playback, 32-voice polyphony,
 the SGP2 amplitude EG (element+468..484 built from the parameter-tree sub
 block and the reference attack/decay/release rate tables in
-`native/sxg_sgp2_eg_tables.hpp`), CC73 attack / CC75 decay / CC72 release
+`native/sxg_sgp2_eg_tables.hpp`), the reference element/layer pool allocator:
+`Sgp2Engine` tracks a FIFO element-slot free queue (default 32 slots, matching
+the reference lock; extended to the configured polyphony up to 64), separate
+64-slot voice objects, and element->voice bindings that rotate through free
+voice slots from cursor 32 on natural finish or victim stealing. Note On
+allocates all layers before starting any voice. When the element pool is full,
+selector 8 first prefers active elements whose payload flags have bit 7 set
+and bit 3 clear (released voices), choosing the highest element rank and
+keeping the lowest element index on ties; selector 0 otherwise chooses the
+highest rank among all active elements and picks the highest element index on
+ties. Element ranks initialize to 1 and are refreshed by the reference 120 ms
+scheduler cadence (`sub_10009490`; 5292 frames at 44.1 kHz, not 5120) to
+`velocity_priority(velocity) + amp_EG_gain_level` (the reference
+`0x1000C290`/`0x1000C420` velocity-priority curve plus
+`sub_10031AB0(voice+680) >> 12`), with the parser still accepting GS partial /
+XG element reserve messages (SGP2.OLD's victim selectors do not apply a
+per-part reserve floor). CC73 attack / CC75 decay / CC72 release
 time controllers (including live active-voice updates using the reference
 0x10058D80 and 0x10058E00 limit tables), exact setup level/pan curves, cubic
 sample interpolation, stored-region looping, byte-6 one-shot selection, sustain,
