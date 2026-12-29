@@ -2974,6 +2974,14 @@ void Sgp2Engine::all_notes_off_part(int part) {
     reset_mono_state(parts_[static_cast<size_t>(ch)]);
     for (auto& voice : voices_) {
         if (voice.active && voice.channel == ch) {
+            // SGP2.OLD drops voices whose Note On and All Notes Off arrive in
+            // the same render block before any samples were produced (the
+            // sequencer-STOP edge). Releasing them here emitted an audible
+            // release blip that the reference never makes.
+            if (!voice.rendered) {
+                voice = Voice{};
+                continue;
+            }
             if (voice.ignore_note_off) {
                 voice.low_priority = true;
                 continue;
@@ -4444,17 +4452,9 @@ double Sgp2Engine::sample_at(double frame) const {
             (static_cast<uint16_t>(wave_[off + 1]) << 8));
         return static_cast<double>(value) / 32768.0;
     };
-    // 4-point Catmull-Rom interpolation (reference SGP2 uses a windowed
-    // interpolation table; cubic avoids linear interpolation's HF loss).
-    const double xm1 = read(static_cast<ptrdiff_t>(i0) - 1);
     const double x0 = read(static_cast<ptrdiff_t>(i0));
     const double x1 = read(static_cast<ptrdiff_t>(i0) + 1);
-    const double x2 = read(static_cast<ptrdiff_t>(i0) + 2);
-    const double a0 = -0.5 * xm1 + 1.5 * x0 - 1.5 * x1 + 0.5 * x2;
-    const double a1 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
-    const double a2 = -0.5 * xm1 + 0.5 * x1;
-    const double a3 = x0;
-    return ((a0 * frac + a1) * frac + a2) * frac + a3;
+    return x0 + (x1 - x0) * frac;
 }
 
 void Sgp2Engine::active_sensing() {
@@ -4487,6 +4487,7 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
         if (!voice.active) {
             continue;
         }
+        voice.rendered = true;
         const Part& p = parts_[static_cast<size_t>(voice.channel)];
         voice.amp_matrix_offset = matrix_amp_offset(p, voice.note);
         // sub_1001ABD0 adds the amp matrix offset to the part level curve
@@ -5036,7 +5037,7 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
         // XG engine for the same MIDI material. Attenuate only the SGP2
         // voices/effect sends here so external PVL/SG buses retain their
         // calibrated level relative to NativeEngine.
-        constexpr double kSgp2BaseOutputGain = 0.8;
+        constexpr double kSgp2BaseOutputGain = 0.824;
         for (int f = 0; f < chunk_len; ++f) {
             chunk_dry_l[f] *= kSgp2BaseOutputGain;
             chunk_dry_r[f] *= kSgp2BaseOutputGain;

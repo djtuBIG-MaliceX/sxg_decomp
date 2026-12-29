@@ -564,3 +564,12 @@ Dinojung (`09 01`, family 2, `kernel_23fa6`) matches at 0.9998, so the plugin
 bus scaling is correct (1.0x for all planes); the remaining delta is in the
 base-engine family-3 variation chain (`render_mode2_var_2ec20`), not the
 PVL/SG integrations.
+
+## 2026-12-30 default effect path follows VST gold
+
+`NativeEngine` now runs the mode-1 x87/float effect chain by default, matching
+the S-YXG50 VST gold reference; the mode-2 fixed-point (MMX/WDM) chain remains
+available through `set_mode2_effects_enabled(true)` for original-driver parity
+investigations. Analog Kit drum tails (notes 38/40/51/55/59, 0.5-1.0 s) moved
+from 1.7-3.7x VST down to 0.7-1.3x VST, removing the excessive reverb tail
+heard under heavy distortion while preserving the exact mode-2 code path.

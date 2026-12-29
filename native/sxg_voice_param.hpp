@@ -42,6 +42,9 @@ void start_voice(VoiceParamEngine& engine, int voice_index);
 void deactivate_voice(VoiceParamEngine& engine, int voice_index);
 void remove_spare_voice(VoiceParamEngine& engine, int pool_index);
 void steal_voice(VoiceParamEngine& engine, int voice_index);
+// Re-runs sub_16858's control snapshot after fields 64/264/268/272/276..296
+// are edited, without moving the voice between active and spare pools.
+void refresh_voice_control_state(VoiceParamEngine& engine, int voice_index);
 int select_steal_candidate(const VoiceParamEngine& engine, int limit = 512);
 int select_steal_candidate_reserved(
     const VoiceParamEngine& engine, int limit,

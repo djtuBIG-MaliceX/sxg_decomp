@@ -568,6 +568,23 @@ TEST_CASE("SGP2 Active Sensing timeout sends All Notes Off") {
     CHECK(engine.active_voice_count(0, 60) == 0);
 }
 
+TEST_CASE("SGP2 All Notes Off before first render drops the pending voice") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_looping_metadata());
+    const auto wave = make_loop_wave();
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 32);
+    engine.control_change(0, 91, 0);
+    engine.control_change(0, 93, 0);
+    REQUIRE(engine.note_on(0, 60, 100));
+    engine.control_change(0, 123, 0);
+    std::vector<int16_t> pcm(512 * 2, 0);
+    engine.render_block(512, pcm.data());
+    CHECK(engine.active_voice_count(0, 60) == 0);
+    for (int16_t sample : pcm) {
+        CHECK(sample == 0);
+    }
+}
+
 TEST_CASE("SGP2 GS bend pitch control sets part bend range") {
     auto bytes = make_metadata();
     const uint32_t sec0 = 0x40;

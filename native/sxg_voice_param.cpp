@@ -225,6 +225,14 @@ void start_voice(VoiceParamEngine& engine, int voice_index) {
     ++engine.active_count;
 }
 
+void refresh_voice_control_state(VoiceParamEngine& engine, int voice_index) {
+    if (voice_index < 0 || voice_index >= 512 ||
+        engine.voices[static_cast<size_t>(voice_index)] == nullptr) {
+        return;
+    }
+    update_voice_diagnostics(engine, voice_index);
+}
+
 void steal_voice(VoiceParamEngine& engine, int voice_index) {
     if (voice_index < 0 || voice_index >= 512 || engine.tables == nullptr) {
         return;

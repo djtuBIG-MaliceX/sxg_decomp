@@ -1075,9 +1075,11 @@ targets, bytes +4..+7 rate offsets, word +2 delay, key/velocity curve bytes
 
 All SGP2 wave samples are mono mode3; no interleaved stereo flag exists in the
 records or readers. Stereo imaging comes from layered zone entries with
-per-layer pan attenuation. The canonical `bank::WaveBank` representation is
-used by both engines and all frontends (`Sgp2Engine` owns its bank;
-`NativeEngine` consumes the stage-1 view).
+per-layer pan attenuation. Sample playback uses linear interpolation of the
+adjacent 16-bit frames with the 15-bit phase fraction, matching the reference
+`pmaddwd` reader path (`Sgp2Engine::sample_at`). The canonical
+`bank::WaveBank` representation is used by both engines and all frontends
+(`Sgp2Engine` owns its bank; `NativeEngine` consumes the stage-1 view).
 
 ## Remaining work
 

@@ -3585,3 +3585,46 @@ Stages 2-6 of the plan are implemented for `S-YXG2018RU`, `TyRUS`,
 - Remaining issue #3 items are perceptual/preset-specific (filter-baked
   transient and VST-effect-tail calibration), not deterministic state bugs;
   leave the GitHub issue open for the next audio sweep.
+
+## 2026-12-30 issue #3 items 2/4 and issue #19 follow-up
+
+- **SGP2 DigiBell filter/attack transient (DONE):** the reference SGP2 sample
+  reader is a linear 16-bit interpolation of adjacent frames with the 15-bit
+  phase fraction (the `pmaddwd` path in `sub_299B0`/`sub_2AA94`), not a cubic
+  kernel. `Sgp2Engine::sample_at()` now uses that linear interpolation instead
+  of Catmull-Rom, and `kSgp2BaseOutputGain` was recalibrated `0.8 -> 0.824`
+  against SGP2.OLD dry windows. GS Bank 69/0 PC 99 DigiBell note 48/60/84
+  probes now match SGP2.OLD RMS within `0.988-1.005x` and spectral centroid
+  within `2-4 Hz` (previously +1.5-2% centroid and a consistent ~3% level
+  deficit). CC74 cutoff sweeps (0/32/64/96/127) match the reference centroid
+  within 1-2%.
+- **SGP2 All Notes Off same-block STOP (DONE):** SGP2.OLD drops voices whose
+  Note On and CC123 All Notes Off arrive in the same render block before any
+  samples are rendered. `Voice::rendered` now tracks whether a voice reached a
+  render block; `all_notes_off_part()` clears unrendered voices instead of
+  starting a release tail. DigiBell short-hold STOP probes (`h0/h5/h10` ticks)
+  now render exact silence like SGP2.OLD (previously an ~231 RMS release blip);
+  held-note CC123 tails stay within 1-5% of SGP2.OLD. Added regression
+  `SGP2 All Notes Off before first render drops the pending voice`.
+- **Analog Kit cymbal/hi-hat tail excess vs VST (DONE):** `NativeEngine`
+  defaulted to the original WDM mode-2 fixed-point effect chain, which is not
+  the VST gold reference and produced 1.7-3.7x longer 0.5-1.0 s tails on
+  Analog Kit drum notes. NativeEngine now defaults to the mode-1 x87/float
+  effect chain matching S-YXG50 VST; the mode-2 chain remains selectable via
+  `set_mode2_effects_enabled(true)` for WDM fixed-point parity work. Analog Kit
+  note 38/40/51/55/59 0.5-1.0 s tails moved from `20.7/15.6/37.8/52.2/39.6`
+  RMS to `6.9/6.0/13.9/21.2/16.8` against VST `5.6/4.6/18.9/29.2/23.1`
+  (heavy distortion in Oxygen.mid no longer exposes the long mode-2 reverb
+  tail).
+- **Issue #19 release parameter dispatch (DONE):** `NativeEngine::release_voice()`
+  now uses the actual driver release command paths instead of hand-built
+  envelope fields: release indices below `0x60` call `apply_voice_param()` for
+  parameter 1280 (`release_index | 0x80`) and 1281 (`0xFF`), including
+  `sub_16858`'s stage-dependent target/rate snapshot; indices at/above `0x60`
+  (CC72=0 for DigiBell/piano elements) apply the `sub_16D60` spare-tail field
+  snapshot (`target0/1 = current`, `rate0/1 = silence`) and clear the 128-frame
+  pending-start delay so the tail renders immediately like the driver spare
+  loop. The CC72=0 tiny-note probe pre-render voice state now matches the
+  original driver field-for-field, and the regression checks the exact fields
+  and zero pending delay. CC73 attack extremes remain matched to `sub_3C1E1`
+  (CC73=0/32/64/96/127 probes within a few percent of WDM/VST RMS).

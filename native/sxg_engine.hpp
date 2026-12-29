@@ -158,6 +158,13 @@ public:
     bool lag_free_controllers() const { return lag_free_controllers_; }
     // Original driver/VST effect enables (command 14/0x1A..0x1C). Disabling
     // a stage bypasses it without changing its selected type or parameters.
+    // The VST reference uses the x87/mode-1 effect chain. The fixed-point
+    // mode-2 (MMX/WDM) effect chain remains available for driver-parity tests
+    // but is off by default so reverb/chorus tails match the gold VST.
+    void set_mode2_effects_enabled(bool enabled) {
+        mode2_effects_enabled_ = enabled;
+    }
+    bool mode2_effects_enabled() const { return mode2_effects_enabled_; }
     void set_reverb_enabled(bool enabled);
     bool reverb_enabled() const { return reverb_enabled_; }
     void set_chorus_enabled(bool enabled);
@@ -380,6 +387,7 @@ private:
     int8_t var_control_target_ = 0;
     mode2::Mode2ChainState mode2_chain_;
     bool mode2_ready_ = false;
+    bool mode2_effects_enabled_ = false;
     bool mode2_reset_pending_ = false;
     int mode2_smooth_frames_until_tick_ = 0;
     uint32_t mode2_smooth_schedule_index_ = 0;

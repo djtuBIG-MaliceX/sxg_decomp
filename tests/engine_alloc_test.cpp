@@ -831,6 +831,33 @@ TEST_CASE("NativeEngine CC72=0 keeps a finite release envelope") {
     // CC72=0 is the shortest release setting, not a hard voice kill: the
     // release envelope runs before the voice retires.
     CHECK(active_voice_count() == before_release);
+    // Release index >= 0x60 takes the driver's sub_16D60/spare-tail field
+    // snapshot: target0/1 hold the current level, rate0/1 jump to silence,
+    // and the pending voice-start delay is bypassed.
+    int slot = -1;
+    for (int i = 0; i < 512; ++i) {
+        if ((engine.params().active_mask[static_cast<size_t>(i >> 5)] &
+             (1u << (i & 31))) != 0) {
+            slot = i;
+            break;
+        }
+    }
+    REQUIRE(slot >= 0);
+    const uint8_t* v = engine.params().voices[static_cast<size_t>(slot)]->bytes.data();
+    auto field = [&](int off) {
+        uint32_t value = 0;
+        std::memcpy(&value, v + off, sizeof(value));
+        return value;
+    };
+    const uint32_t current = field(64);
+    CHECK((field(24) & 0x20u) != 0);
+    CHECK(field(276) == current);
+    CHECK(field(280) == current);
+    CHECK(field(264) == current);
+    CHECK(field(288) == 0x07FF0000u);
+    CHECK(field(292) == 0x07FF0000u);
+    CHECK(field(268) == 0x07FF0000u);
+    CHECK(engine.params().pending_frames[static_cast<size_t>(slot)] == 0);
 }
 
 TEST_CASE("NativeEngine XG SysEx program selection is authoritative") {

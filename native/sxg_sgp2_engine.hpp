@@ -217,6 +217,9 @@ private:
     struct Voice {
         bool active = false;
         bool releasing = false;
+        // False until the voice has produced samples in a render block.
+        // SGP2.OLD drops such voices on All Notes Off (same-block STOP).
+        bool rendered = false;
         bool sustained = false;
         bool sostenuto_captured = false;
         bool sostenuto_held = false;

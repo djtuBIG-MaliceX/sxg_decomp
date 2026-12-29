@@ -4570,7 +4570,6 @@ void NativeEngine::release_voice(int index, int channel) {
     // (element72 + 32, clamped to 55) before the envelope runs. Hard
     // deactivating here silently dropped short notes whose Note Off fell
     // before the first render block.
-    const uint32_t scale = envelope_rate_scale(params_.rate_hz);
     const int base = voice_release_base_[static_cast<size_t>(index)];
     const int release_index = voice_drum_[static_cast<size_t>(index)] != 0
         ? 80  // sub_3C52C sets the drum release rate index to 80
@@ -4578,9 +4577,34 @@ void NativeEngine::release_voice(int index, int channel) {
               static_cast<uint8_t>(base),
               voice_sound106_[static_cast<size_t>(index)],
               release);
-    const uint32_t step =
-        scale * kEnvRateTable[static_cast<uint32_t>(release_index) & 127u];
-    apply_release(*voice, step);
+    // Driver sub_3571E queues parameter 1280 (release_index | 0x80) then
+    // parameter 1281 (0xFF). For release_index >= 0x60, sub_16DE4 routes
+    // through sub_16D60/steal_voice into the spare/tail pool; the native
+    // engine renders that tail in place, so apply the same field snapshot
+    // without dropping the voice. Lower indices use the exact command-12
+    // path, including sub_16858's stage-dependent target/rate snapshot.
+    if (release_index >= 0x60) {
+        const uint32_t current = get_u32(*voice, 64);
+        put_u32(*voice, 24, get_u32(*voice, 24) | 0x20u);
+        put_u32(*voice, 280, current);
+        put_u32(*voice, 276, current);
+        put_u32(*voice, 292, 0x07FF0000u);
+        put_u32(*voice, 288, 0x07FF0000u);
+        refresh_voice_control_state(params_, index);
+        // The driver's raw sub_17A14 spare-tail loop invokes the voice
+        // callback immediately and does not apply the active voice's
+        // 128-frame pending delay.
+        params_.pending_frames[static_cast<size_t>(index)] = 0;
+    } else {
+        const int low = index % 32;
+        const int group = index / 32;
+        const uint32_t encoded =
+            1280u + static_cast<uint32_t>(2 * ((group << 11) + low));
+        apply_voice_param(params_, encoded,
+                          static_cast<uint32_t>(release_index) | 0x80u);
+        apply_voice_param(params_, encoded + 1u, 0xFFu);
+    }
+    voice_delayed_decay_pending_[static_cast<size_t>(index)] = 0;
     release_eg(index, channel);
     voice_note_[static_cast<size_t>(index)] = -1;
     // Keep the channel association until the renderer retires the voice so
@@ -7260,7 +7284,8 @@ bool NativeEngine::render_block(int frames, int16_t* pcm, int ratio,
             out_state_, temp_.data(), pcm,
             mix_ratio, output_ratio, ml, mr, &effects_, &effect_state_,
             callback, callback_context,
-            mode2_ready_ ? &mode2_chain_ : nullptr, plugin_bus);
+            (mode2_ready_ && mode2_effects_enabled_) ? &mode2_chain_ : nullptr,
+            plugin_bus);
         post_render_maintenance();
         return silent_chunk;
     };
