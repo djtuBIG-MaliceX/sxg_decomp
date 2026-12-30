@@ -819,30 +819,21 @@ void Sgp2Engine::reset_all_parts() {
 void Sgp2Engine::reset_controllers_part(int part) {
     const int ch = clamp_channel(part);
     Part& p = parts_[static_cast<size_t>(ch)];
-    p.volume = 100;
+    // SGP2.OLD Reset All Controllers resets the performance controllers
+    // (expression, modulation, pedals, pitch bend, aftertouch and
+    // portamento control) but leaves channel volume/pan, effect sends and
+    // the sound controllers CC71-CC78 untouched. In particular a sequencer
+    // STOP that sends CC121=0 must not reset CC71-75 (timbre/resonance,
+    // release/attack/decay times and brightness) or CC76-78.
     p.expression = 127;
-    p.pan = 64;
     p.bend = 8192;
     p.modulation = 0;
-    p.vibrato_rate = 64;
-    // SGP2.OLD reset type 2 initializes vibrato depth/delay to 0 rather
-    // than the GM2 nominal 64.
-    p.vibrato_depth = 0;
-    p.vibrato_delay = 0;
-    p.filter_cutoff = 64;
-    p.filter_resonance = 64;
-    p.reverb_send = 40;
-    p.chorus_send = 0;
     p.channel_pressure = 0;
     p.poly_pressure.fill(0);
     p.sustain = false;
     p.sostenuto = false;
     p.soft_pedal = false;
     p.portamento = false;
-    p.attack_time = 64;
-    p.decay_time = 64;
-    p.release_time = 64;
-    refresh_part_amp_rates(ch);
     // Reset All Controllers clears pedal state; any voices held only by a
     // pedal are released now, while physically held notes keep sounding.
     for (auto& voice : voices_) {

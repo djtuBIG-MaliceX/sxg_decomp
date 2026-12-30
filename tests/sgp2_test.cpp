@@ -1227,6 +1227,41 @@ TEST_CASE("SGP2 CC72/73/75 control amplitude envelope time rates") {
     REQUIRE(render_rms(live_release, 1024, true) > 0.0);
 }
 
+TEST_CASE("SGP2 CC121 preserves CC71-C75 sound controllers") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_filter_metadata());
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 40; ++f) {
+        const int16_t value = static_cast<int16_t>(
+            (static_cast<int>(f) % 2 == 0 ? 1 : -1) * (2000 + 300 * f));
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    auto render = [&](bool reset) {
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave, 44100, 32);
+        // Non-default channel volume/pan and effect sends also survive CC121.
+        engine.control_change(0, 7, 91);
+        engine.control_change(0, 10, 92);
+        engine.control_change(0, 91, 94);
+        engine.control_change(0, 93, 95);
+        // Non-default sound-controller values: filter resonance/cutoff,
+        // attack/decay/release times and vibrato rate/depth/delay.
+        for (int cc = 71; cc <= 78; ++cc) {
+            engine.control_change(0, cc, 0);
+        }
+        if (reset) engine.control_change(0, 121, 0);
+        REQUIRE(engine.note_on(0, 60, 100));
+        std::vector<int16_t> pcm(4096 * 2, 0);
+        REQUIRE(engine.render_block(4096, pcm.data()));
+        return pcm;
+    };
+    const auto preserved = render(false);
+    const auto after_cc121 = render(true);
+    REQUIRE(preserved == after_cc121);
+    CHECK(std::any_of(preserved.begin(), preserved.end(),
+                      [](int16_t sample) { return sample != 0; }));
+}
+
 TEST_CASE("SGP2 CC73 start level and LFO amplitude preserve attack shape") {
     auto base_bytes = make_metadata();
     auto le32_at = [&](size_t off) {

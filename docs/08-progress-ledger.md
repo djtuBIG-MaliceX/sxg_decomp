@@ -12,6 +12,33 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-30 CC121 Reset All Controllers preserves CC71-78 and channel/send state
+
+- **Root cause (DONE):** a MIDI sequencer STOP sent CC121 Reset All
+  Controllers. `Sgp2Engine::reset_controllers_part()` reset channel
+  volume/pan, reverb/chorus sends, and sound controllers CC71-78 (including
+  CC72 release, CC73 attack, CC75 decay, CC71 resonance, CC74 brightness) to
+  defaults. SGP2.OLD CC121 probes keep all of those unchanged and only reset
+  performance controllers (expression, modulation, pedals, portamento
+  control, pitch bend, aftertouch); the old `sxg_sgp2_engine.cpp` reset set
+  was too broad. NativeEngine already preserved CC71-78 and channel/send
+  state on CC121; only regression coverage was missing.
+- **Fix (DONE):** `Sgp2Engine::reset_controllers_part()` now matches
+  SGP2.OLD: resets expression, modulation, pitch bend, channel/poly pressure,
+  sustain/sostenuto/soft pedals and portamento switch (and releases voices
+  held only by pedals), but leaves volume, pan, reverb/chorus sends and
+  CC71-78 untouched. Added CC121 preservation regressions for Sgp2Engine and
+  NativeEngine.
+- **Verification:** SGP2.OLD part-state probe (`SGP2_PROBE=0`) with CC7=91,
+  CC10=92, CC11=93, CC71-78 distinct, CC91=94, CC93=95 before/after CC121
+  shows only expression/modulation and pedal/portamento fields reset; all
+  CC71-78 and channel/send values persist. 32-bit `sxg_native_tool
+  sgp2-render` CC121/keep probes are now bit-identical (`md5
+  7920efb7fbdf30fa09e1e8e3c148060d`), matching the SGP2.OLD CC121/keep
+  identity (`md5 33f5cf42590ffa31ec323b57d504e375`); pre-fix CC121 matched
+  the reset-to-64 probe (`md5 59530b762e`). SGP2 and engine allocation
+  regression suites pass.
+
 ## 2026-12-30 TyRUS FREE placeholder variations and placeholder docs
 
 - **Fixed (DONE):** TyRUS variation rows fill every section-12 program slot;

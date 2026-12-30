@@ -116,7 +116,7 @@ applies in TG300B mode.
 | 100 | 64 | RPN LSB | ○ | ○ | ○ | req | 127 NULL | DONE | DONE | Both nibbles must be populated; selector cancellation with NRPN. |
 | 101 | 65 | RPN MSB | ○ | ○ | ○ | req | 127 NULL | DONE | DONE | Both nibbles must be populated; selector cancellation with NRPN. |
 | 120 | 78 | All Sound Off | — | ○ | ○ | — | — | DONE | DONE | Immediate voice teardown, controller state preserved. |
-| 121 | 79 | Reset All Controllers | — | ○ | ○ | — | — | DONE | DONE | Both retain RPN/NRPN state. Native resets modulation, expression, pedals, pitch bend, pressure, portamento control. SGP2 resets its controller subset including sostenuto/soft-pedal state and releases voices held only by pedals. |
+| 121 | 79 | Reset All Controllers | — | ○ | ○ | — | — | DONE | DONE | Both retain RPN/NRPN state. Reset modulation, expression, pedals, pitch bend, pressure, portamento control, and release voices held only by pedals. Preserve channel volume/pan, effect sends, and the sound controllers CC71-78 (timbre/resonance, release/attack/decay, vibrato rate/depth/delay); this matches SGP2.OLD and original behavior, so a sequencer STOP sending CC121=0 does not reset CC71-75. |
 | 123 | 7B | All Notes Off | — | ○ | ○ | — | — | DONE | DONE | Native defers release under Hold1/Sostenuto and honors drum descriptor byte-9 Note Off rule. SGP2 now defers under Hold1/Sostenuto and marks one-shot drums low-priority. |
 | 124 | 7C | OMNI off | — | ○ | ○ | — | — | IGNORED | IGNORED | Treated as All Notes Off only; neither engine implements Omni receive state (Native parity with original). |
 | 125 | 7D | OMNI on | — | ○ | ○ | — | — | IGNORED | IGNORED | Same as 124. |

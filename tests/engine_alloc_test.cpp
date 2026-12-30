@@ -810,6 +810,46 @@ TEST_CASE("NativeEngine caches pitch-bend cents at Pitch Bend messages") {
     CHECK(engine.part(0).pitch_bend_cents == 0);
 }
 
+TEST_CASE("NativeEngine CC121 preserves CC71-C75 sound controllers") {
+    ConfiguredEngine fixture;
+    auto& engine = fixture.engine;
+    engine.control_change(0, 7, 91);
+    engine.control_change(0, 10, 92);
+    engine.control_change(0, 11, 93);
+    for (int cc = 71; cc <= 78; ++cc) {
+        engine.control_change(0, cc, 20 + cc);
+    }
+    engine.control_change(0, 91, 94);
+    engine.control_change(0, 93, 95);
+    engine.control_change(0, 1, 17);
+    engine.control_change(0, 64, 127);
+    engine.control_change(0, 65, 127);
+    engine.control_change(0, 66, 127);
+    engine.control_change(0, 67, 127);
+
+    engine.control_change(0, 121, 0);
+
+    CHECK(engine.part(0).volume == 91);
+    CHECK(engine.part(0).pan == 92);
+    CHECK(engine.part(0).reverb_send == 94);
+    CHECK(engine.part(0).chorus_send == 95);
+    CHECK(engine.part(0).resonance == 91);
+    CHECK(engine.part(0).release_time == 92);
+    CHECK(engine.part(0).attack_time == 93);
+    CHECK(engine.part(0).brightness == 94);
+    CHECK(engine.part(0).decay_time == 95);
+    CHECK(engine.part(0).vibrato_rate == 96);
+    CHECK(engine.part(0).vibrato_depth == 97);
+    CHECK(engine.part(0).vibrato_delay == 98);
+
+    CHECK(engine.part(0).expression == 127);
+    CHECK(engine.part(0).modulation == 0);
+    CHECK(engine.part(0).sustain == 0);
+    CHECK(engine.part(0).portamento == 0);
+    CHECK(engine.part(0).sostenuto == 0);
+    CHECK(engine.part(0).soft_pedal == 0);
+}
+
 TEST_CASE("NativeEngine XG/GS pitch bend SysEx honor allow_extended_pitch_bend") {
     ConfiguredEngine fixture;
     auto& engine = fixture.engine;
