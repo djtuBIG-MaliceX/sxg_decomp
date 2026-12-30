@@ -798,8 +798,10 @@ scheduler cadence (`sub_10009490`; 5292 frames at 44.1 kHz, not 5120) to
 `velocity_priority(velocity) + amp_EG_gain_level` (the reference
 `0x1000C290`/`0x1000C420` velocity-priority curve plus
 `sub_10031AB0(voice+680) >> 12`), with the parser still accepting GS partial /
-XG element reserve messages (SGP2.OLD's victim selectors do not apply a
-per-part reserve floor). CC73 attack / CC75 decay / CC72 release
+XG element reserve messages (XG spec Table 3-7 lists `08 nn 00` as `00H-20H`
+= 0..32 with default part10=0/other=2, while the observed original parser
+clamps to 0..64; SGP2.OLD's victim selectors do not apply a per-part reserve
+floor). CC73 attack / CC75 decay / CC72 release
 time controllers (including live active-voice updates using the reference
 0x10058D80 and 0x10058E00 limit tables), exact setup level/pan curves, cubic
 sample interpolation, stored-region looping, byte-6 one-shot selection, sustain,

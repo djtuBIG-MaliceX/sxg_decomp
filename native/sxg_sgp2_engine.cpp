@@ -3817,6 +3817,9 @@ void Sgp2Engine::apply_xg_parameter(uint32_t address, const uint8_t* data,
             }
             switch (low) {
                 case 0x00: {
+                    // XG spec Table 3-7 lists 08 nn 00 as 00H-20H (0-32),
+                    // but the observed original driver parser clamps to 0-64
+                    // (33 and 64 stored unchanged, 65+ -> 64). Mirror driver.
                     const int requested = clamp_int(value, 0, 64);
                     int total = requested;
                     for (size_t other = 0; other < parts_.size(); ++other) {

@@ -146,8 +146,13 @@ sub_3234C(channel = (status & 0x0F) + 16 * group,
   part order (drum channel 9 is internal part 0, then channels 0..8 and
   10..15). A part is eligible only when its active count `part+198` exceeds
   its **byte element reserve `part+0`** (defaults from `byte_516F0`: melodic
-  2, drum part 0; XG element-reserve and GS partial-reserve writes replace
-  the value, including 0/1). If an eligible part has active > held
+  2, drum part 0; these match XG spec Table 3-7 `08 nn 00` defaults
+  part10=0, other=2). The XG spec lists `08 nn 00` data range `00H-20H`
+  (0-32), but the observed original driver parser clamps the byte to 0-64:
+  emulator probes store 33 and 64 unchanged and clamp 65+ to 64; NativeEngine
+  and Sgp2Engine mirror that observed clamp. XG element-reserve and GS
+  partial-reserve writes replace the value, including 0/1, with no
+  minimum-2 floor. If an eligible part has active > held
   (`part+198 > part+196`, i.e. released tails exist), `sub_39274` selects
   the lowest-score released voice chain; otherwise the first eligible
   over-reserve part (or the requesting part when every part is at its

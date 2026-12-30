@@ -151,7 +151,11 @@ the same after engine reset:
   premature voice stealing even when command 17/0x30 requested 512.
 - The per-channel XG element reserves are already initialized by command
   17/0x20 (`sub_399BD(3)` -> `sub_398B0(3)`); they do not need a separate
-  initialization step.
+  initialization step. Defaults are drum part 0 and melodic part 2, matching
+  XG spec Table 3-7 `08 nn 00` (default part10=0, other=2; spec data range
+  00H-20H = 0-32). The original driver parser actually clamps the XG data
+  byte to 0-64 (emulator probe: 33 and 64 accepted, 65+ -> 64), and the
+  portable parsers mirror that observed clamp.
 
 ## `sxgapi32.dll` API mapping
 

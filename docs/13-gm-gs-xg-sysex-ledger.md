@@ -330,6 +330,7 @@ where `aa`=part10 and `bb`..`pp`=part1..part16 (16 values); the page's sum=24
 | Function | N | S | Notes |
 |---|---|---|---|
 | Partial Reserve (16 parts) | DONE | DONE | Both accept `40 01 10..1F`, clamp each part 0–64, and apply only when the 16-value sum ≤ 512. Native stores exact `Part::element_reserve` values (defaults from `byte_516F0`: melodic 2, drum part 0) and uses them as the `sub_3940A` over-reserve threshold, with released-voice preference (`sub_39274`) before held voices (`sub_39340`); values 0/1 and custom values are not clamped to a 2-voice floor. SGP2 parses/stores GS Partial Reserve and XG element reserve but SGP2.OLD's element-pool selectors do not apply a reserve floor (selector 8 prefers released payload flags, selector 0 chooses rank/tie); see the SGP2 allocator note in `docs/04-wave-rom.md`. Page notes SC-88 and later ignore partial reserve; S-YXG50 behavior here is an implementation choice. |
+| XG Element Reserve (`08 nn 00`) | DONE | DONE | XG specification Table 3-7 defines data range `00H–20H` (0–32 voices) and default part10=0, other=2. The original S-YXG50 parser clamps the byte to 0–64 rather than the spec's 32 (emulator probe: 33 and 64 stored unchanged, 65+ clamped to 64); NativeEngine and Sgp2Engine mirror the observed parser behavior and enforce the 16-part total ≤ 512. NativeEngine uses the exact value as the `sub_3940A` over-reserve threshold with no minimum-2 clamp; SGP2's element-pool selectors do not apply a reserve floor. |
 
 ### 5.8 Related GS effect status (beyond the excerpt)
 

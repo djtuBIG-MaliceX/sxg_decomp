@@ -46,10 +46,15 @@ Status key:
   `sub_357C5` diagnostics out[64]) after render blocks.
 - **Reserve defaults and configurability:** driver `byte_516F0` defaults are
   melodic channels = 2 and drum channel 9 = 0 (independent of polyphony);
-  XG element reserve (`08 nn 00`) and GS Partial Reserve (`40 01 10..1F`)
-  replace the exact per-part value, including 0/1/5, with no effective
-  minimum-2 clamp. Removed the old `part_reserve_custom_`/priority heuristic
-  paths. Verified with emulator probes: 32-note pool shrink/steal order,
+  these match XG spec Table 3-7 (`08 nn 00`, default part10=0/other=2).
+  The spec lists element-reserve data range `00H-20H` (0-32), but the
+  observed original driver parser clamps to 0-64: emulator probe stored 33
+  and 64 unchanged and clamped 65+ to 64. NativeEngine/Sgp2Engine mirror
+  that observed clamp. XG element reserve (`08 nn 00`) and GS Partial
+  Reserve (`40 01 10..1F`) replace the exact per-part value, including
+  0/1/5, with no effective minimum-2 clamp. Removed the old
+  `part_reserve_custom_`/priority heuristic paths. Verified with emulator
+  probes: 32-note pool shrink/steal order,
   min-note avoidance (second note slot 481 stolen instead of lowest note
   60), released-tail stealing, and repeated polyphony shrink/grow.
 - **Verification:** `ctest --test-dir build-win -C Release` passes all 5
@@ -325,11 +330,12 @@ Status key:
 - **SGP2 CC121/CC123 (DONE):** Reset All Controllers clears sostenuto/soft
   pedal state and releases voices held only by pedals; All Notes Off now
   defers release under Hold 1/Sostenuto and marks one-shot drums low-priority.
-- **SGP2 GS Partial Reserve / XG element reserve (DONE):** the voice
-  allocator is now reserve-aware: low-priority voices are consumed first,
-  over-reserve active voices are preferred for stealing, each part keeps the
-  XG-style minimum reserve of 2, and the oldest voice is the fallback.
-  Covered by `SGP2 partial reserve protects per-part voice floors`.
+- **SGP2 GS Partial Reserve / XG element reserve (DONE):** Sgp2Engine parses
+  and stores GS Partial Reserve (`40 01 10..1F`, clamp 0-64, total ≤512) and
+  XG element reserve (`08 nn 00`, observed parser clamp 0-64, total ≤512).
+  SGP2.OLD's element-pool selectors do not apply a reserve floor; the later
+  2026-12-30 SGP2 element-pool entry above supersedes the earlier
+  reserve-aware/minimum-2 allocator experiment documented in older history.
 - **SGP2 Active Sensing (DONE):** `active_sensing()` now records render time
   and a 300 ms no-data timeout runs All Notes Off, matching NativeEngine.
 - **NativeEngine NRPN 01 0A vibrato delay (verified):** existing
@@ -2543,7 +2549,7 @@ fully wired into normal playback.
 | 16 parts and part state | PARTIAL | All 16 parts exist; most common controllers/sends/levels/pans/banks are applied. Gaps listed under Multi Part. |
 | Normal prevoices and drum kits | PARTIAL | Dynamic prevoice/element/sample and drum-set lookup implemented; not exhaustively validated over all 676 voices/21 kits. |
 | One/two-element voices | DONE | `note_on` selects up to two matching elements and spawns a voice per element. |
-| Element reserve / part priority / stealing | DONE | 512-voice pool with 513-entry FIFO free ring and inactive LIFO stack; 32..512 polyphony clamp; driver `byte_516F0` default reserves melodic 2 / drum channel 0 (configurable to any 0..64 via XG/GS reserve SysEx); batch whole-note chain allocation/stealing; `sub_3940A`/`sub_39274`/`sub_39340` released preference, over-reserve threshold, and min-note avoidance; dynamic `voice+114` priority refresh; `sxg_engine_alloc_tests` covers clamps/reserves/slot order/shrink drain. |
+| Element reserve / part priority / stealing | DONE | 512-voice pool with 513-entry FIFO free ring and inactive LIFO stack; 32..512 polyphony clamp; driver `byte_516F0` default reserves melodic 2 / drum channel 0 (XG spec default part10=0/other=2); XG `08 nn 00` spec range 0..32 with observed driver parser clamp 0..64 (mirrored), GS Partial Reserve `40 01 10..1F` clamp 0..64, both total ≤512; exact reserves (no min-2 floor); batch whole-note chain allocation/stealing; `sub_3940A`/`sub_39274`/`sub_39340` released preference, over-reserve threshold, and min-note avoidance; dynamic `voice+114` priority refresh; `sxg_engine_alloc_tests` covers clamps/reserves/slot order/shrink drain. |
 | Velocity depth/offset | DONE | Applied to incoming note velocity before element range selection/voice gain; verified velocity-sense probes against original (depth 0/64/127 and offset 0/64/127). |
 | Note/velocity limits and element key/velocity ranges | DONE | Enforced in `note_on`. |
 | Pitch keytracking (element 15/16) | DONE | Element byte 15 selects {100,50,20,10,5,0}% key scaling around byte 16 center; verified against original for SFX programs (e.g. PC 122/123, 118/119, 125/126/127). |
