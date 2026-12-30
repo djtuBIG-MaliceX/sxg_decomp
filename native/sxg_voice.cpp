@@ -202,7 +202,10 @@ bool prevoice_is_placeholder(const Metadata& meta,
     if (prevoice == nullptr) {
         return true;
     }
-    if (meta.layout != RomLayout::Vampire || program < 0 || program > 127) {
+    const bool vampire = meta.layout == RomLayout::Vampire;
+    const bool tyrus = meta.layout == RomLayout::TyRus;
+    if ((!vampire && !tyrus) ||
+        (vampire && (program < 0 || program > 127))) {
         return false;
     }
     if (meta.section_offsets.size() <= kSectionPreVoiceBase ||
@@ -222,6 +225,9 @@ bool prevoice_is_placeholder(const Metadata& meta,
         return false;
     }
     const uint8_t* name = prevoice - 16;
+    if (tyrus) {
+        return std::memcmp(name, "      FREE      ", 16) == 0;
+    }
     if (name[0] != static_cast<uint8_t>('0' + program / 100) ||
         name[1] != static_cast<uint8_t>('0' + (program / 10) % 10) ||
         name[2] != static_cast<uint8_t>('0' + program % 10)) {

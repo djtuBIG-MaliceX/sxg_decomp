@@ -12,6 +12,36 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-30 TyRUS FREE placeholder variations and placeholder docs
+
+- **Fixed (DONE):** TyRUS variation rows fill every section-12 program slot;
+  unsupported programs point to placeholder pre-voices whose 16-byte ASCII
+  name immediately before the header is `      FREE      ` (six spaces,
+  `FREE`, six spaces), with header id 0 / flags 1. `NativeEngine` treated
+  them as real voices, so bank 0 LSB 1 programs absent from the row resolved
+  valid but silent. `prevoice_is_placeholder()` now recognizes the exact
+  TyRUS `FREE` name in addition to the VampireXG
+  `NNN = Grand Pno ` / `NNN = Empty     ` names. Bank 0 variation fallback
+  retries LSB 0 with the requested program: for `AB_Obstacle.MID`, channels
+  6, 7, 11, 13, 14 and 16 (bank MSB 0/LSB 1, programs 68/71/48) now play
+  capital Oboe/Clarinet/Strings 1 instead of silence. Real TyRUS entries
+  remain on LSB 1; a real name merely ending in `FREE      ` is not filtered.
+- **Documented (DONE):** expanded `docs/04-wave-rom.md` with a shared
+  placeholder-variation section covering both VampireXG (`NNN = Grand Pno ` /
+  `NNN = Empty     `, 15,178 entries across 125 rows, row 64 example program
+  27 -> capital CleanGt2) and TyRUS (`      FREE      `, 15,458 entries across
+  126 rows, 68 all-FREE rows, row 1 program 48 -> capital Strings 1).
+- **Verification:** Added `TyRUS FREE placeholder variations fall back to
+  capital tone` in `tests/engine_alloc_test.cpp` (capital program 48/68,
+  real variation program 5, and a real name ending in `FREE      `).
+  Synthetic engine test passes; 32-bit `sxg_native_play` renders of
+  `AB_Obstacle.MID` over 95 s with `TyRUS.bin`/`TyRUS.smp` are bit-identical
+  to the same MIDI with CC32 forced from 1 to 0 on channels 6, 7, 11, 13, 14
+  and 16 (`md5 2e8669b6c56ef693605295bc2d020167`, RMS 4480.24). A six-channel
+  bank LSB 1 vs LSB 0 fallback probe is bit-identical (`md5
+  751413ec9910a75915efd73d521395d9`, RMS 164.64). Full engine allocation
+  suite passes 35 cases / 1830 assertions.
+
 ## 2026-12-30 32-bit VST VampireXG load failure fixed (chunked stage-1 banks)
 
 - **Root cause (DONE):** the 32-bit VST/CLAP loader read the variant wave file

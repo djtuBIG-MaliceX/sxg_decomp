@@ -545,15 +545,36 @@ TyRUS/Vampire append byte 78 as the high wave-index byte. True value of the
 TyRUS/Vampire sample bounds parser uses `(elem[75]<<8)|elem[76]`, with
 `0xFFFF` wave index treated as dynamic/no trim.
 
-Vampire variation rows allocate a table slot for every program, including
-unsupported programs. Those missing entries point to placeholder pre-voices
-whose 16-byte ASCII name immediately before the header is
-`NNN = Grand Pno ` or `NNN = Empty     ` (`NNN` is the three-digit program).
-`NativeEngine` treats those exact placeholder names as missing programs, so
-XG capital-tone fallback selects bank 0 LSB 0 with the requested program
-instead of sounding the placeholder piano (for example Vampire bank 0/LSB 64
-program 27 falls back to capital CleanGt2). Real variation entries whose
-names also start with `NNN = `, such as the GM2 row 4 voices, remain valid.
+### Placeholder variation pre-voices
+
+Vampire and TyRUS allocate a section-12 table entry for every program in
+variation rows, including unsupported programs. Missing entries are not null
+offsets; they point to placeholder pre-voices whose 16-byte ASCII name sits
+immediately before the pre-voice header. `NativeEngine` treats these exact
+placeholder names as absent during bank-0 variation resolution: if the
+selected LSB row has no real voice for the requested program,
+`resolve_active_patch()` retries bank 0 LSB 0 with the same program (capital
+tone) instead of committing a silent/placeholder patch. Real variation entries
+remain on their selected LSB.
+
+| Bank | Placeholder name before header (16 bytes) | Shipped-bank occurrences | Detection |
+|---|---|---|---|
+| VampireXG | `NNN = Grand Pno ` or `NNN = Empty     `, where `NNN` is the zero-padded three-digit program | 15,178 entries across 125 of 128 section-12 rows; row 64 (LSB 64) has 88 placeholders / 40 real programs, row 1 has 118 / 10 | Exact 16-byte name and `NNN` must match the requested program; real `NNN = ...` entries such as the GM2 row 4 voices stay valid |
+| TyRUS | `      FREE      ` (six spaces, `FREE`, six spaces) | 15,458 entries across 126 of 128 rows; 68 rows are entirely `FREE` | Exact 16-byte match only; real names that merely end in `FREE      ` stay valid |
+
+Concrete fallback examples:
+
+- **VampireXG bank 0/LSB 64:** `Vampire.bin` row 64 has 88 placeholder
+  programs. Program 27 (1-based PC 28, CleanGt2) points to `027 = Grand Pno `
+  and falls back to bank 0 LSB 0 program 27; real row-64 programs (for example
+  program 4, 1-based PC 5) stay on LSB 64.
+- **TyRUS bank 0/LSB 1:** `TyRUS.bin` row 1 has only 10 real programs
+  (`0..7, 11, 12`) and 118 `FREE` entries. Program 48 (1-based PC 49,
+  Strings 1), program 68 (PC 69, Oboe), and program 71 (PC 72, Clarinet) are
+  `FREE`, so they fall back to the same program in bank 0 LSB 0. This fixes
+  `AB_Obstacle.MID` channels 6, 7, 11, 13, 14 and 16, which select bank
+  MSB 0/LSB 1 with programs 68/71/48. Rows 89 and 94 are entirely `FREE`;
+  rows 2 and 3 have 8 and 10 real programs respectively.
 
 ### Sample records and section 15
 

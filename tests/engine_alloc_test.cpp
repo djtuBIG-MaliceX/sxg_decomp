@@ -236,6 +236,75 @@ std::vector<uint8_t> make_vampire_placeholder_metadata() {
     return data;
 }
 
+std::vector<uint8_t> make_tyrus_placeholder_metadata() {
+    constexpr int stride = 79;
+    constexpr size_t block_bytes = 16 + 2 + 2 * stride;
+    constexpr size_t blocks = 6;
+    std::array<uint32_t, 17> sizes{};
+    sizes[8] = 128;   // XG bank MSB map
+    sizes[9] = 128;   // XG bank LSB map
+    sizes[12] = 2 * 128 * 4;
+    sizes[13] = static_cast<uint32_t>(blocks * block_bytes);
+    sizes[15] = 3 * 4;
+    sizes[16] = 3 * 16;
+    std::vector<uint8_t> data(0x64, 0);
+    std::memcpy(data.data(), "TyRUS v2.000", 12);
+    size_t offset = 0x64;
+    std::array<size_t, 17> offsets{};
+    for (size_t i = 0; i < 17; ++i) {
+        offsets[i] = offset;
+        put_le32(data, 0x20 + i * 4, sizes[i]);
+        offset += sizes[i];
+    }
+    data.resize(offset, 0);
+    std::fill(data.begin() + offsets[8],
+              data.begin() + offsets[8] + sizes[8], 0xFF);
+    data[offsets[8]] = 1;  // XG MSB 0 -> LSB map
+    std::fill(data.begin() + offsets[9],
+              data.begin() + offsets[9] + sizes[9], 0xFF);
+    data[offsets[9]] = 0;      // LSB 0 -> capital row 0
+    data[offsets[9] + 1] = 1;  // LSB 1 -> variation row 1
+    auto set_entry = [&](size_t row, size_t program, size_t block) {
+        put_le32(data, offsets[12] + (row * 128 + program) * 4,
+                 static_cast<uint32_t>(16 + block * block_bytes));
+    };
+    set_entry(0, 48, 0);  // capital Strings 1 (MIDI PC 49)
+    set_entry(1, 48, 1);  // FREE placeholder
+    set_entry(0, 68, 2);  // capital Oboe (MIDI PC 69)
+    set_entry(1, 68, 3);  // FREE placeholder
+    set_entry(1, 5, 4);   // real variation program 5
+    set_entry(1, 88, 5);  // real name ending in "FREE" but not exact
+    auto write_name = [&](size_t block, const char* name) {
+        std::memcpy(data.data() + offsets[13] + block * block_bytes, name, 16);
+    };
+    write_name(0, "Base Strings 1  ");
+    write_name(1, "      FREE      ");
+    write_name(2, "Base Oboe       ");
+    write_name(3, "      FREE      ");
+    write_name(4, "005 = Real Var  ");
+    write_name(5, "\xD2\xE8\xF8\xE8\xED\xE0" "FREE      ");
+    for (size_t block = 0; block < blocks; ++block) {
+        uint8_t* pre = data.data() + offsets[13] + 16 + block * block_bytes;
+        pre[0] = 99;
+        pre[1] = 2;
+        init_test_element(pre + 2, stride, 1, 0, 0);
+        init_test_element(pre + 2 + stride, stride, 2, 0, 0);
+    }
+    put_le32(data, offsets[15] + 4, 16);
+    put_le32(data, offsets[15] + 8, 32);
+    for (size_t i = 0; i < 3; ++i) {
+        uint8_t* rec = data.data() + offsets[16] + i * 16;
+        rec[1] = 60;
+        put_be24(rec + 3, 2);
+        put_be24(rec + 6, 4);
+        put_be32(rec + 9, static_cast<uint32_t>(32 * (i + 1)));
+        rec[13] = 0;
+        rec[14] = 0;
+        rec[15] = 127;
+    }
+    return data;
+}
+
 std::vector<uint8_t> make_map2_metadata(bool default_basic) {
     std::array<uint32_t, 17> sizes{};
     sizes[1] = 128;  // XG drum map (bank 127)
@@ -1063,6 +1132,47 @@ TEST_CASE("Vampire placeholder variations fall back to capital tone") {
     engine.program_change(0, 7);
     CHECK(engine.part(0).active_program == 7);
     CHECK(engine.part(0).active_bank_lsb == 64);
+    CHECK(engine.part(0).active_patch_valid);
+}
+
+TEST_CASE("TyRUS FREE placeholder variations fall back to capital tone") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto meta = sxg::Metadata::parse(make_tyrus_placeholder_metadata());
+    REQUIRE(meta.layout == sxg::RomLayout::TyRus);
+    std::vector<uint8_t> wave(4096, 0);
+    sxg::NativeEngine engine;
+    engine.configure(params, render, wave, &meta);
+
+    auto select = [&](int lsb, int program) {
+        engine.control_change(0, 0, 0);
+        engine.control_change(0, 32, lsb);
+        engine.program_change(0, program);
+    };
+    // TyRUS row 1 slots are "      FREE      " placeholders; bank 0 LSB 1
+    // falls back to the capital row 0 program (Strings 1 for MIDI PC 49).
+    select(1, 48);
+    CHECK(engine.part(0).active_program == 48);
+    CHECK(engine.part(0).active_bank_lsb == 0);
+    CHECK(engine.part(0).active_patch_valid);
+
+    select(1, 68);
+    CHECK(engine.part(0).active_program == 68);
+    CHECK(engine.part(0).active_bank_lsb == 0);
+    CHECK(engine.part(0).active_patch_valid);
+
+    // Real variation entries stay on LSB 1, including a name that merely
+    // ends in "FREE      " (not the exact placeholder string).
+    select(1, 5);
+    CHECK(engine.part(0).active_program == 5);
+    CHECK(engine.part(0).active_bank_lsb == 1);
+    CHECK(engine.part(0).active_patch_valid);
+
+    select(1, 88);
+    CHECK(engine.part(0).active_program == 88);
+    CHECK(engine.part(0).active_bank_lsb == 1);
     CHECK(engine.part(0).active_patch_valid);
 }
 
