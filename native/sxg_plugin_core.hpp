@@ -73,6 +73,7 @@ public:
     PluginBus plugin_bus_;
     bool plugin_pvl_enabled_ = true;
     bool plugin_sg_enabled_ = true;
+    bool plugin_alternate_synth_reset_ = false;
     bool sgp2_mode_ = false;
     bool loaded_ = false;
     double sample_rate_ = 44100.0;

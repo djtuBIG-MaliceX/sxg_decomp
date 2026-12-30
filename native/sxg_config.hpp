@@ -96,6 +96,11 @@ struct NativeConfig {
     bool sg = false;
     bool native_pvl = true;
     bool native_sg = true;
+    // Alternate plugin-synth reset behavior (PVL/SG router). When true,
+    // MIDI system resets dispose/recreate plugin voice engines instead of
+    // retaining initialized VxD arenas with latched VL voice state. Default
+    // false matches the original retained-engine behavior.
+    bool alternate_plugin_synth_reset = false;
     std::optional<std::string> pvl_driver;
     std::optional<std::string> sg_driver;
 

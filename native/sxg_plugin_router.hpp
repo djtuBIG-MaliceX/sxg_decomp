@@ -33,6 +33,10 @@ public:
         int output_rate_hz = 44100;
         int pvl_polyphony = 8;
         bool verbose = false;
+        // When true, reset_pvl_playback() disposes/recreates PVL voice
+        // engines so latched VL physical-model state cannot survive a
+        // system reset/restart. Default false retains initialized engines.
+        bool alternate_plugin_synth_reset = false;
     };
 
     explicit PluginRouter(Options options);

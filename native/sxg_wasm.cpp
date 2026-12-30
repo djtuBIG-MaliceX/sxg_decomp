@@ -47,6 +47,7 @@ enum WasmConfigFlags : int {
     kWasmConfigVariation = 1 << 8,
     kWasmConfigMuBasic = 1 << 9,
     kWasmConfigMu100Native = 1 << 10,
+    kWasmConfigAlternatePluginSynthReset = 1 << 11,
 };
 
 constexpr int kWasmDefaultConfigFlags =
@@ -74,6 +75,7 @@ struct WasmHandle {
     bool channel10_melodic_bank_select =
         sxg::kChannel10MelodicBankSelect;
     bool fix_broken_legato_porta = true;
+    bool alternate_plugin_synth_reset = false;
     bool reverb_enabled = true;
     bool chorus_enabled = true;
     bool variation_enabled = true;
@@ -292,6 +294,8 @@ struct Session {
             options.output_rate_hz = h.rate;
             options.verbose = false;
             options.pvl_polyphony = 8;
+            options.alternate_plugin_synth_reset =
+                h.alternate_plugin_synth_reset;
             plugins = std::make_unique<sxg::PluginRouter>(options);
             plugins->initialize();
             router.plugins = plugins.get();
@@ -343,6 +347,8 @@ void* wasm_create_impl(const uint8_t* meta, int meta_len,
             (config_flags & kWasmConfigChannel10MelodicBankSelect) != 0;
         h->fix_broken_legato_porta =
             (config_flags & kWasmConfigFixBrokenLegatoPorta) != 0;
+        h->alternate_plugin_synth_reset =
+            (config_flags & kWasmConfigAlternatePluginSynthReset) != 0;
         h->reverb_enabled = (config_flags & kWasmConfigReverb) != 0;
         h->chorus_enabled = (config_flags & kWasmConfigChorus) != 0;
         h->variation_enabled = (config_flags & kWasmConfigVariation) != 0;
@@ -429,7 +435,9 @@ int sxg_wasm_plugin_status(void* handle) {
 // 32 = fix broken legato/porta, 64 = reverb, 128 = chorus,
 // 256 = variation (all effect enables default on), 512 = MU Basic
 // voice map, 1024 = MU100 Native voice map (neither keeps the MAP2
-// appendix default; the MU flags apply to SXG-Create-NF big WaveROMs).
+// appendix default; the MU flags apply to SXG-Create-NF big WaveROMs),
+// 2048 = alternate plugin-synth reset (dispose/recreate PVL voice engines
+// on MIDI system reset; default false).
 void* sxg_wasm_create_with_config(const uint8_t* meta, int meta_len,
                                   const uint8_t* wave, int wave_len,
                                   int rate, int polyphony, int config_flags) {

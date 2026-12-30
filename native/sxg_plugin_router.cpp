@@ -779,7 +779,16 @@ void PluginRouter::reset_pvl_playback() {
     clear_pvl_pending();
     for (auto& voice : voices_) {
         if (voice.engine) {
-            if (voice.channel != kUnassignedChannel) {
+            if (options_.alternate_plugin_synth_reset) {
+                // Alternate plugin-synth reset: a system reset must clear
+                // the VL physical-model state, not only silence the current
+                // note. Reusing the initialized VxD arena after a stop and
+                // restart leaves per-voice pitch/EG state latched. Rebuild
+                // the voice engine from a clean arena; setup SysEx recorded
+                // after this reset is replayed by ensure_voice_engine().
+                voice.engine->dispose();
+                voice.engine.reset();
+            } else if (voice.channel != kUnassignedChannel) {
                 const uint8_t native_channel =
                     explicit_assignments_ ? kCanonicalVlChannel
                                           : voice.channel;

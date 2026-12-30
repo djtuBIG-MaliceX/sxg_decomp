@@ -346,7 +346,17 @@ three effect stages, matching the original driver's command 14
 `0x1A`/`0x1B`/`0x1C` enables. Both backends honor reverb and chorus; SGP2 has
 no variation audio chain, so its variation flag gates the external variation
 bus plane.
-`MUBasic` (or `mu_basic_voice_map`) is an optional boolean for
+`alternate_plugin_synth_reset` (default false) selects alternate PVL
+ plugin-synth reset behavior: on a MIDI system reset (`is_reset_sysex`:
+ GM/XG/All Parameter Reset SysEx), `PluginRouter` disposes the existing PVL
+ voice engines and recreates them on the next VL note instead of retaining
+ their initialized VxD arenas, clearing latched VL physical-model and pitch
+ envelope state across a stop/restart. `sxg_native_play` exposes this as
+ `--alt-plugreset` / `--no-alt-plugreset`; the browser UI exposes an
+ `Alternate plugin synth reset` checkbox (wasm config bit 2048). Default
+ false preserves the reference retained-engine behavior.
+
+ `MUBasic` (or `mu_basic_voice_map`) is an optional boolean for
 SXG-Create-NF tables with a `MAP2` appendix: `1` selects the MU Basic drum/bank
 rows, `0` selects MU Native; absent keeps the appendix default byte. It is
 overridden for a single run by `--mu-basic` / `--mu-native` on
@@ -411,6 +421,9 @@ Options:
 - `--reverb` / `--no-reverb`, `--chorus` / `--no-chorus`, and
   `--variation` / `--no-variation` enable or bypass the three effect stages
   (matching `sxg_original_play`'s `--no-*` flags; overrides `config.ini`).
+- `--alt-plugreset` / `--no-alt-plugreset` enable/disable alternate
+  plugin-synth reset (dispose/recreate PVL voice engines on MIDI system
+  reset; overrides `config.ini` `alternate_plugin_synth_reset`).
 - `--pvl` / `--no-pvl` and `--sg` / `--no-sg` enable/disable the portable
   PolyVL and Speech Generation plugin reconstructions (44.1 kHz only).
   `[native] pvl` / `sg` default to `true` both in code and in the checked-in

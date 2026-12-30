@@ -108,6 +108,7 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
     }
     plugin_pvl_enabled_ = config.native_pvl;
     plugin_sg_enabled_ = config.native_sg;
+    plugin_alternate_synth_reset_ = config.alternate_plugin_synth_reset;
 
     try {
         const auto meta_bytes = read_file(meta_path.string());
@@ -219,6 +220,8 @@ void PluginInstance::configure_plugins() {
         options.output_rate_hz = static_cast<int>(sample_rate_ + 0.5);
         options.verbose = true;
         options.pvl_polyphony = 8;
+        options.alternate_plugin_synth_reset =
+            plugin_alternate_synth_reset_;
         plugins_ = std::make_unique<PluginRouter>(options);
         plugins_->initialize();
     }

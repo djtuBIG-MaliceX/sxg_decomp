@@ -66,6 +66,8 @@ struct Options {
     bool chorus_option_set = false;
     bool variation_option = true;
     bool variation_option_set = false;
+    bool alt_plugreset_option = false;
+    bool alt_plugreset_option_set = false;
     bool quiet = false;
     bool list_midi = false;
     bool list_devices = false;
@@ -110,6 +112,10 @@ int usage() {
         << "                     enable/disable the chorus stage (default: on)\n"
         << "  --variation / --no-variation\n"
         << "                     enable/disable the variation stage (default: on)\n"
+        << "  --alt-plugreset / --no-alt-plugreset\n"
+        << "                     alternate plugin-synth reset: dispose/recreate\n"
+        << "                     PVL voice engines on MIDI system reset\n"
+        << "                     (overrides config.ini alternate_plugin_synth_reset)\n"
         << "  --offline          render as fast as possible to WAV (no realtime audio)\n"
         << "  --config PATH      config.ini path (default: search near executable,\n"
         << "                     ancestors, then working directory; SYXG50_CONFIG\n"
@@ -231,6 +237,12 @@ bool parse_args(int argc, char** argv, Options& opt) {
         } else if (arg == "--no-variation") {
             opt.variation_option = false;
             opt.variation_option_set = true;
+        } else if (arg == "--alt-plugreset") {
+            opt.alt_plugreset_option = true;
+            opt.alt_plugreset_option_set = true;
+        } else if (arg == "--no-alt-plugreset") {
+            opt.alt_plugreset_option = false;
+            opt.alt_plugreset_option_set = true;
         } else if (arg == "--offline") {
             opt.offline = true;
         } else if (arg == "--config") {
@@ -417,6 +429,10 @@ bool load_native_playback_config(Options& opt) {
     }
     if (opt.variation_option_set) {
         opt.native_config.variation = opt.variation_option;
+    }
+    if (opt.alt_plugreset_option_set) {
+        opt.native_config.alternate_plugin_synth_reset =
+            opt.alt_plugreset_option;
     }
     if (!opt.pvl_option_set) {
         opt.pvl_option = opt.native_config.native_pvl;
@@ -703,6 +719,8 @@ int run_playback(const Options& opt) {
         plugin_options.output_rate_hz = opt.rate;
         plugin_options.verbose = !opt.quiet;
         plugin_options.pvl_polyphony = 8;
+        plugin_options.alternate_plugin_synth_reset =
+            opt.native_config.alternate_plugin_synth_reset;
         engine.plugins = std::make_unique<sxg::PluginRouter>(plugin_options);
         engine.plugins->initialize();
         plugin_mode = engine.plugins && engine.plugins->any_active();

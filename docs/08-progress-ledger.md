@@ -12,6 +12,26 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-30 Gated alternate plugin-synth reset (`alternate_plugin_synth_reset`)
+
+- **Implemented (DONE):** added `NativeConfig::alternate_plugin_synth_reset`
+  (default false) and `PluginRouter::Options::alternate_plugin_synth_reset`.
+  When enabled, `PluginRouter::reset_pvl_playback()` disposes/recreates PVL
+  voice engines on MIDI system resets instead of sending CC120 to retained
+  engines, clearing latched VL physical-model/pitch-envelope state;
+  `ensure_voice_engine()` replays setup and warms up before the next note.
+  Plumbed through `PluginInstance` (`config.ini` for CLAP/VST2),
+  `sxg_native_play`, and wasm config flag bit 2048 (`Alternate plugin synth
+  reset` checkbox in `web/index.html`); CLI flag is `--alt-plugreset`
+  (counterpart `--no-alt-plugreset`). Default false preserves the original
+  retained-engine reference behavior.
+- **Verification:** `oxygen_badtest.mid` channel-1 render with
+  `--alt-plugreset`: first pass 779 Hz/RMS 1127 and second pass 779 Hz/RMS
+  1133 (previously 2716 Hz/RMS 5822 with the retained default). Config parser
+  regression covers the repository default and override; plugin router
+  regression covers reset/recreation routing. Wasm rebuild and smoke test
+  pass.
+
 ## 2026-12-30 Channel-11 Analog Kit drum setup decay/index fix
 
 - **Root cause (DONE):** XG Drum Setup NRPN attack/decay/decay2 overrides

@@ -54,6 +54,7 @@
     <label class="inline"><input id="lag-free-controllers" type="checkbox" checked> Lag-free controllers</label>
     <label class="inline"><input id="channel10-melodic-bank-select" type="checkbox" checked> Channel 10 melodic bank select</label>
     <label class="inline"><input id="fix-broken-legato-porta" type="checkbox" checked> Fix broken legato/porta</label>
+    <label class="inline"><input id="alternate-plugin-synth-reset" type="checkbox"> Alternate plugin synth reset</label>
   </p>
   <p>
     <label class="inline"><input id="reverb" type="checkbox" checked> Reverb</label>
@@ -152,6 +153,7 @@
   const CONFIG_VARIATION = 256;
   const CONFIG_MU_BASIC = 512;
   const CONFIG_MU100_NATIVE = 1024;
+  const CONFIG_ALTERNATE_PLUGIN_SYNTH_RESET = 2048;
 
   const POLY_MIN = 32;
   const POLY_MAX = 512;
@@ -327,6 +329,9 @@
     }
     if ($("fix-broken-legato-porta").checked) {
       flags |= CONFIG_FIX_BROKEN_LEGATO_PORTA;
+    }
+    if ($("alternate-plugin-synth-reset").checked) {
+      flags |= CONFIG_ALTERNATE_PLUGIN_SYNTH_RESET;
     }
     if ($("reverb").checked) flags |= CONFIG_REVERB;
     if ($("chorus").checked) flags |= CONFIG_CHORUS;

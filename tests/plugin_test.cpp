@@ -362,6 +362,60 @@ TEST_CASE("PluginRouter selects a part-0 VL program from init via XG SysEx",
     }
 }
 
+TEST_CASE("PluginRouter alternate plugin synth reset rebuilds VL engines",
+          "[plugin_router]") {
+    sxg::PluginRouter::Options options;
+    options.pvl_enabled = true;
+    options.pvl_polyphony = 8;
+    options.rate_hz = 44100;
+    options.alternate_plugin_synth_reset = true;
+    sxg::PluginRouter router(options);
+    router.initialize();
+    REQUIRE(router.pvl_active());
+
+    int base_note_ons = 0;
+    auto base_short = [&](uint8_t status, uint8_t, uint8_t) {
+        if ((status & 0xF0u) == 0x90u) ++base_note_ons;
+    };
+    auto base_long = [](const std::vector<uint8_t>&) {};
+    const uint8_t channel = 2;
+    auto select_and_note = [&]() {
+        router.process_short(static_cast<uint8_t>(0xB0 | channel), 0, 81,
+                             base_short);
+        router.process_short(static_cast<uint8_t>(0xB0 | channel), 32, 112,
+                             base_short);
+        router.process_short(static_cast<uint8_t>(0xC0 | channel), 21, 0,
+                             base_short);
+        router.process_long({0xF0, 0x43, 0x10, 0x4C, 0x70, 0x00, 0x00,
+                             channel, 0xF7}, base_long);
+        router.process_short(static_cast<uint8_t>(0x90 | channel), 69, 100,
+                             base_short);
+    };
+    select_and_note();
+    sxg::PluginBus bus;
+    router.render_bus(bus, 512);
+    int64_t first_energy = 0;
+    for (int i = 0; i < 512 * 2; ++i) {
+        first_energy += std::abs(bus.plane[0][static_cast<size_t>(i)]);
+    }
+    CHECK(first_energy > 0);
+
+    // All Parameter Reset disposes the PVL engine in alternate mode. The
+    // following setup must recreate it and still route the VL note away
+    // from the base engine.
+    const int before_reset_note_ons = base_note_ons;
+    router.process_long({0xF0, 0x43, 0x10, 0x4C, 0x00, 0x00, 0x7F, 0x00, 0xF7},
+                        base_long);
+    select_and_note();
+    CHECK(base_note_ons == before_reset_note_ons);
+    router.render_bus(bus, 512);
+    int64_t second_energy = 0;
+    for (int i = 0; i < 512 * 2; ++i) {
+        second_energy += std::abs(bus.plane[0][static_cast<size_t>(i)]);
+    }
+    CHECK(second_energy > 0);
+}
+
 TEST_CASE("PluginRouter honors SysEx resets and receive-switch enables",
           "[plugin_router]") {
     sxg::PluginRouter::Options options;
