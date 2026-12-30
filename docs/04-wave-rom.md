@@ -854,6 +854,13 @@ sample interpolation, stored-region looping, byte-6 one-shot selection, sustain,
 reference: GM/XG resets select channel-10 drum bank MSB 127, while GM2/GS
 resets select bank MSB 120 (bank 120/0 program 0 is the GM2/GS drum bank).
 
+In polyphonic mode a Note Off releases only the oldest unreleased note instance
+for that channel/key; all layers of one Note On share the same instance age so
+they release together, while newer same-key retriggers keep sounding.
+Polyphonic Note On still allocates a fresh element/voice slot per layer
+whenever the pool has free elements; only mono mode reuses the current
+channel's saved mono voice slots.
+
 The newer SGP2 samples are signed 16-bit mono (sample mode 3 uses reader
 `sub_10034ED0`, 2 bytes/frame with runtime XOR 0x5A). Sample record byte0 is
 the root key, bytes1/2 are signed-7-bit coarse/fine pitch offsets, byte4 is

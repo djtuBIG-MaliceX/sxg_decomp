@@ -12,6 +12,33 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-30 SGP2 stacked same-key Note Off pairing (GABBERXG ch2 regression)
+
+- **Root cause (DONE):** `Sgp2Engine::note_off()` released every active voice
+  matching the channel/key instead of only the oldest note instance. On
+  `GABBERXG.mid` channel 2 (program 81 bank 0/LSB 6), eight stacked same-key
+  Note Ons are retriggered at measures 1/5/9/13 with interleaved Note Offs; at
+  measure 5 each Note Off killed the just-started new note, leaving only the
+  final eighth note active. `NativeEngine` already pairs Note Off to the
+  oldest `voice_instance_` and preserved all eight new slots; the failure was
+  isolated to `Sgp2Engine`. The installed `sxg_decomp` config currently
+  selects the S-YXG2006LE/SGP2 path, which reproduces this symptom.
+- **Fix (DONE):** each SGP2 Note On allocates one shared `note_instance`
+  (`age`) for all of its layers; Note Off now finds the oldest active voice
+  for the channel/key with `note_off_received == false`, releases all layers
+  sharing that instance, and marks them so repeated Note Offs advance to the
+  next stacked instance. Polyphonic Note On remains fresh-slot allocation;
+  only mono mode reuses the channel's saved mono voice slots.
+- **Verification:** Added `SGP2 Note Off releases only the oldest stacked
+  same-key instance` in `tests/sgp2_test.cpp` (three stacked notes, three
+  successive Note Offs; active count 3 -> 2 -> 1 -> 0). Isolated
+  GABBERXG channel-2 SGP2 render RMS before fix at measure 5 was
+  `844/649/629` vs SGP2.OLD `1600/1866/1785`; after fix
+  `1587/1879/1783`, matching the reference. Channel-2 `NativeEngine` 4MB
+  probe already allocated eight distinct new slots at measure 5
+  (`active=11`, new slots `8..15` beside release tails). Full SGP2 suite
+  passes after the fix.
+
 ## 2026-12-30 CC121 Reset All Controllers preserves CC71-78 and channel/send state
 
 - **Root cause (DONE):** a MIDI sequencer STOP sent CC121 Reset All

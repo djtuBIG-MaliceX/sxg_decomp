@@ -231,6 +231,7 @@ private:
         bool sustained = false;
         bool sostenuto_captured = false;
         bool sostenuto_held = false;
+        bool note_off_received = false;
         bool ignore_note_off = false;
         bool low_priority = false;
         bool loop = false;
@@ -487,7 +488,8 @@ private:
     bool start_zone_voice(int channel, int note, int velocity,
                           const sgp2::EntryMatch& match, int element_id,
                           int* out_slot = nullptr,
-                          int portamento_source_override = -1);
+                          int portamento_source_override = -1,
+                          uint32_t note_instance = 0);
     void stop_voice_and_release(Voice& voice, bool kill_immediately);
     void finish_voice_and_release(Voice& voice);
     void update_voice_priorities();

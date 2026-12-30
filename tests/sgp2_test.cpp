@@ -461,6 +461,43 @@ TEST_CASE("SGP2 native engine handles sustain pedal and pitch bend") {
                         [](int16_t v) { return v == 0; }));
 }
 
+TEST_CASE("SGP2 Note Off releases only the oldest stacked same-key instance") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_looping_metadata());
+    const auto wave = make_loop_wave();
+    sxg::Sgp2Engine engine;
+    engine.configure(meta, wave, 44100, 32);
+    engine.set_reverb_enabled(false);
+    engine.set_chorus_enabled(false);
+    engine.control_change(0, 91, 0);
+    engine.control_change(0, 93, 0);
+
+    REQUIRE(engine.note_on(0, 60, 100));
+    REQUIRE(engine.note_on(0, 60, 100));
+    REQUIRE(engine.note_on(0, 60, 100));
+    CHECK(engine.active_voice_count(0, 60) == 3);
+
+    std::vector<int16_t> pcm(4096 * 2, 0);
+    engine.note_off(0, 60);
+    for (int block = 0; block < 8; ++block) {
+        engine.render_block(512, pcm.data());
+    }
+    // Only the oldest instance was keyed off; the two newer stacked notes
+    // must remain held and sounding.
+    CHECK(engine.active_voice_count(0, 60) == 2);
+
+    engine.note_off(0, 60);
+    for (int block = 0; block < 8; ++block) {
+        engine.render_block(512, pcm.data());
+    }
+    CHECK(engine.active_voice_count(0, 60) == 1);
+
+    engine.note_off(0, 60);
+    for (int block = 0; block < 8; ++block) {
+        engine.render_block(512, pcm.data());
+    }
+    CHECK(engine.active_voice_count(0, 60) == 0);
+}
+
 TEST_CASE("SGP2 sostenuto captures held notes and releases on pedal-up") {
     const auto meta = sxg::sgp2::Metadata::parse(make_looping_metadata());
     const auto wave = make_loop_wave();

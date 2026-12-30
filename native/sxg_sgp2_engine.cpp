@@ -1805,7 +1805,8 @@ int Sgp2Engine::gain_to_level_byte(double gain) {
 bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
                                   const sgp2::EntryMatch& match,
                                   int element_id, int* out_slot,
-                                  int portamento_source_override) {
+                                  int portamento_source_override,
+                                  uint32_t note_instance) {
     if (match.voice_index >= metadata_.voices.size()) {
         return false;
     }
@@ -1877,7 +1878,7 @@ bool Sgp2Engine::start_zone_voice(int channel, int note, int velocity,
     voice->channel = clamp_channel(channel);
     voice->note = clamp_note(note);
     voice->velocity = velocity < 1 ? 1 : (velocity > 127 ? 127 : velocity);
-    voice->age = next_age_++;
+    voice->age = note_instance != 0 ? note_instance : next_age_++;
     voice->sample_index = param.sample_index;
     voice->key = key;
     voice->start_frame = start_frame;
@@ -2861,6 +2862,7 @@ bool Sgp2Engine::start_mono_note(int channel, int note, int velocity,
     // layer takes its own sample/parameters/velocity and starts a fresh
     // envelope.
     clear_mono_voices(ch);
+    const uint32_t note_instance = next_age_++;
     bool started = false;
     for (size_t i = 0; i < layer_count; ++i) {
         const int preferred = p.mono_voice_slots[i];
@@ -2883,7 +2885,7 @@ bool Sgp2Engine::start_mono_note(int channel, int note, int velocity,
         }
         int used_slot = -1;
         if (start_zone_voice(ch, n, vel, layers[i], element,
-                             &used_slot, portamento_source)) {
+                             &used_slot, portamento_source, note_instance)) {
             if (i < p.mono_voice_slots.size()) {
                 p.mono_voice_slots[i] = used_slot;
             }
@@ -3086,13 +3088,15 @@ bool Sgp2Engine::note_on(int channel, int note, int velocity,
     for (size_t i = 0; i < layer_count; ++i) {
         layer_elements[i] = take_element_from_pool();
     }
+    const uint32_t note_instance = next_age_++;
     bool started = false;
     for (size_t i = 0; i < layer_count; ++i) {
         const int element = layer_elements[i];
         if (element < 0) {
             continue;
         }
-        if (start_zone_voice(ch, n, velocity, *layers[i].match, element)) {
+        if (start_zone_voice(ch, n, velocity, *layers[i].match, element,
+                             nullptr, -1, note_instance)) {
             started = true;
         } else {
             layer_free_queue_.push_back(element);
@@ -3194,10 +3198,32 @@ void Sgp2Engine::note_off(int channel, int note) {
         return;
     }
     const bool sustain = part.sustain;
-    for (auto& voice : voices_) {
-        if (!voice.active || voice.channel != ch || voice.note != n) {
+    // A Note Off releases only the oldest unreleased note instance for this
+    // key; newer same-key retriggers keep sounding. All layers of that note
+    // On share one age/instance value so they release together. This matches
+    // the NativeEngine/SGP2.OLD repeated-note behavior and avoids a CC121-like
+    // polyphonic bug where each Note Off killed every stacked same-key voice.
+    uint32_t oldest_instance = 0;
+    bool have_instance = false;
+    for (const auto& voice : voices_) {
+        if (!voice.active || voice.channel != ch || voice.note != n ||
+            voice.note_off_received) {
             continue;
         }
+        if (!have_instance || voice.age < oldest_instance) {
+            have_instance = true;
+            oldest_instance = voice.age;
+        }
+    }
+    if (!have_instance) {
+        return;
+    }
+    for (auto& voice : voices_) {
+        if (!voice.active || voice.channel != ch || voice.note != n ||
+            voice.note_off_received || voice.age != oldest_instance) {
+            continue;
+        }
+        voice.note_off_received = true;
         if (voice.ignore_note_off) {
             // One-shot percussion keeps ringing, but its slot is reusable
             // before held voices when the pool fills.
