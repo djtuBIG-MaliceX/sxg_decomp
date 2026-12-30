@@ -784,10 +784,11 @@ bank/program lookup, zone selection, PCM sample playback, 32-voice polyphony,
 the SGP2 amplitude EG (element+468..484 built from the parameter-tree sub
 block and the reference attack/decay/release rate tables in
 `native/sxg_sgp2_eg_tables.hpp`), the reference element/layer pool allocator:
-`Sgp2Engine` tracks a FIFO element-slot free queue (default 32 slots, matching
-the reference lock; extended to the configured polyphony up to 64), separate
-64-slot voice objects, and element->voice bindings that rotate through free
-voice slots from cursor 32 on natural finish or victim stealing. Note On
+`Sgp2Engine` tracks a FIFO element-slot free queue capped at the reference
+32 slots (SGP2.OLD keeps 32 element slots even when the host requests higher
+polyphony; 128/256/512 all resolve to the same 32-slot pool), separate 64-slot
+voice objects, and element->voice bindings that rotate through free voice
+slots from cursor 32 on natural finish or victim stealing. Note On
 allocates all layers before starting any voice. When the element pool is full,
 selector 8 first prefers active elements whose payload flags have bit 7 set
 and bit 3 clear (released voices), choosing the highest element rank and
@@ -916,9 +917,12 @@ Capital-tone fallback follows SGP2.OLD VST probes:
   own saved kit rather than the previous bank's program.
 - Bank 0 and 119 variation rows fall back to the bank's last resolved LSB
   when the pending LSB row is unassigned, and then to LSB 0 (capital tone)
-  when the program is missing in that row. Bank 121 (GM2) falls back directly
-  to LSB 0. Bank 64/126/unknown MSB without a matching voice commits a silent
-  patch rather than retaining the previous voice.
+  when the program is missing in that row. Explicit Bank Select LSB 0 always
+  selects the capital bank row even when its metadata row aliases the
+  variation base row (Vampire row 0); it must not stay on the previously
+  selected variation LSB. Bank 121 (GM2) falls back directly to LSB 0. Bank
+  64/126/unknown MSB without a matching voice commits a silent patch rather
+  than retaining the previous voice.
 - Startup/reset defaults have saved program 0 and saved LSB 0.
 
 Reverse-engineered setup state (from `.work` probe dumps and

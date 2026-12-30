@@ -8,9 +8,26 @@ Status key:
 - **MISSING** — no portable implementation or dispatcher yet.
 - **REFERENCE ONLY** — verified with the Python emulator or the 32-bit original-driver player, not the native engine.
 
- This ledger tracks the portable native engine. The 32-bit original-driver
- player and `tools/sxg_render.py` are reference oracles, not completed native
- parity.
+This ledger tracks the portable native engine. The 32-bit original-driver
+player and `tools/sxg_render.py` are reference oracles, not completed native
+parity.
+
+## 2026-12-30 XG v1.26 / v2.00 specification audit
+
+- Added [`14-xg-spec-audit.md`](14-xg-spec-audit.md): one-pager page-complete
+  audit of `xg_spec.pdf` (Format Specifications ver. 1.26, 52 pp.) and
+  `XGspec2-00e.pdf` (XG Specifications v2.00, 237 pp.) against the current
+  NativeEngine/Sgp2Engine/router tree.
+- Findings (docs only, no code changes): XG System On / All Parameter Reset
+  lack the spec `data==00H` guard (classifier dispatches XG reset directly);
+  Program Change part-mode revert-to memory and N drum-setup extra-table
+  reset on PC are missing; Master Tuning reset/memory and Yamaha `27 30`
+  nibble quirk differ from spec §4.1; CC121 retains RPN selectors; same-type
+  effect re-send does not reload type defaults; optional v2 blocks
+  (insertion Effect2, Multi EQ, part/drum EQ+HPF, AD/VL/plugin/display,
+  v2-only effect types, CBC depths, requests, bulk checksum) are OPT/GAP as
+  tabulated. Supported v1.26/page-39 channel, RPN/NRPN, SysEx, Multi Part,
+  Drum Setup, voice/drum-map and Effect1 features are otherwise DONE.
 
 ## 2026-12-30 NativeEngine driver voice pool allocator and configurable reserves
 
@@ -68,12 +85,70 @@ Status key:
   dynamic priority during release tails may differ by a few points until the
   work-item state machine is ported completely.
 
+## 2026-12-30 VampireXG explicit Bank LSB 0 capital-tone fix
+
+- **Fixed (DONE):** `NativeEngine::resolve_active_patch()` treated Bank 0
+  LSB 0 as unassigned because its metadata row aliases the variation base row
+  (Vampire maps bank/MSB 0 LSB 0 to row 0). After selecting a variation LSB,
+  a later explicit CC32=0 + Program Change kept `saved_bank0_lsb` and played
+  the variation voice instead of the capital tone; with Vampire bank LSB 41
+  and program 2/5 this sounded like a piano preset rather than the requested
+  capital program. Explicit LSB 0 is now always considered assigned and
+  selects/commits LSB 0; unassigned nonzero LSBs still revert to the last
+  assigned variation LSB per XG capital-tone rules.
+- **Verification:** Reference Vampire.dll probes on `Vampire.bin`/`.bsm`:
+  after LSB 41 PC 30, explicit LSB 0 PC 30 is bit-identical to clean bank 0
+  PC 30 (corr 1.0), while unassigned LSB 5 and explicit LSB 41 both match the
+  variation voice (corr -0.055 vs base 0). Native now renders the same
+  relationship: after0 corr 1.0 vs base0, after5/after41 corr -0.055. Added
+  `NativeEngine LSB 0 restores capital bank after variation LSB` in
+  `tests/engine_alloc_test.cpp` (synthetic section 9 LSB map and two-row
+  section 12 table); build green (`build-win` Release), `ctest` 5/5 passed,
+  engine allocation suite passes 31 cases / 1537 assertions.
+
+## 2026-12-30 SxgBig external drum voice index LE16 fix (SXGMU1KX SG_EVA)
+
+- **Fixed (DONE):** `find_drum_ext_voice` read only `descriptor[17]` for
+  `RomLayout::SxgBig`, but big-layout drum descriptors store the LE16 external
+  voice index at `+16` (low byte in `descriptor[16]`, high byte in `+17`).
+  SXGMU1KX kit program 6 descriptors (for example note 34 external index 73,
+  note 36 index 156, note 49 index 157) therefore resolved to section-6 voice
+  table entry 0 and played the wrong looping pre-voice; full SG_EVA renders
+  built up to clipped RMS ~20k by 300 s. SxgBig now reads the LE16 field like
+  Vampire; TyRus keeps the single-byte `descriptor[17]` index.
+- **Verification:** Isolated SXGMU1KX kit-6 notes 36/49 now decay like the
+  S-YXG1000 VST reference (note 36 .5-.6 s RMS 4230 vs 4391, 1-2 s 45.6 vs
+  15.7; note 49 .5-.6 s 3535 vs 3526) instead of sustaining indefinitely;
+  full SG_EVA native-vs-reference RMS ratio 0.903 (tail 305-312 s 6109 vs
+  6303). Added `Big-layout ext drum index uses LE16 descriptor field` in
+  `tests/engine_alloc_test.cpp`; engine allocation suite passes 30 cases /
+  1534 assertions, build green (`build-win` Release).
+
+## 2026-12-30 SGP2 element pool capped at reference 32 slots (Icecap regression)
+
+- **Regression fixed (DONE):** `Sgp2Engine` extended the element/layer pool to
+  configured polyphony up to 64 while keeping the reference 64 voice objects,
+  so 64-element saturation exhausted the voice-object field: batch steals and
+  free-queue elements with stale bindings failed `start_zone_voice`, dropping
+  layers/notes on dense MIDI. On `BFVJDC_IcecapGF_XG(malicex-edit).mid` at
+  requested polyphony 64 (128/256/512 clamp), 3113 of 10492 Note Ons returned
+  false (active avg 62.1); at 32 all 10492 succeeded. SGP2.OLD and
+  S-YXG2006LE.dll render identically at `--poly` 32/64/128/512 and keep the
+  pool at 32 slots (VST trace `slots=32`), so `polyphony_`, `set_polyphony`,
+  and `layer_capacity_` are now clamped to the reference 32 element slots.
+- **Verification:** Icecap renders at requested poly 32/64/128/512 are now
+  byte-identical with 0 Note On failures (13840/13840 layers started at 32);
+  full-mix RMS ratio vs SGP2.OLD 0.983, 10 ms envelope correlation 0.890.
+  Added `SGP2 caps element pool at reference 32 slots for high polyphony
+  settings` in `tests/sgp2_test.cpp`; SGP2 suite passes 43 cases / 1919
+  assertions, build green (`build-win` Release).
+
 ## 2026-12-30 SGP2 element pool and voice-object allocator
 
 - **Reference allocator ported (DONE):** `Sgp2Engine` now implements the
   SGP2.OLD element/layer pool instead of the previous reserve/oldest-age
-  heuristic: default 32 element slots in a FIFO free queue (extended to
-  configured polyphony up to 64, never hard-locking 32), 64 persistent voice
+  heuristic: default 32 element slots in a FIFO free queue (extension to
+  configured polyphony above 32 was later reverted; see entry above), 64 persistent voice
   objects, initial element `i -> voice i` bindings, and cursor-32 free voice
   rotation on natural voice finish and victim stealing. Note On allocates all
   layers as a batch before starting voices; stealing kills the victim voice,

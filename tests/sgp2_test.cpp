@@ -517,6 +517,35 @@ TEST_CASE("SGP2 soft pedal shifts the filter velocity curve at note-on") {
     REQUIRE(normal != soft);
 }
 
+TEST_CASE("SGP2 caps element pool at reference 32 slots for high polyphony settings") {
+    const auto meta = sxg::sgp2::Metadata::parse(make_looping_metadata());
+    const auto wave = make_loop_wave();
+    sxg::Sgp2Engine reference;
+    sxg::Sgp2Engine requested;
+    reference.configure(meta, wave, 44100, 32);
+    requested.configure(meta, wave, 44100, 512);
+    REQUIRE(reference.polyphony() == 32);
+    REQUIRE(requested.polyphony() == 32);
+    requested.set_polyphony(128);
+    REQUIRE(requested.polyphony() == 32);
+
+    // SGP2.OLD keeps 32 element slots and 64 voice objects regardless of
+    // host polyphony. Playing beyond 32 notes must allocate by stealing
+    // instead of dropping notes.
+    for (int i = 0; i < 40; ++i) {
+        REQUIRE(reference.note_on(0, 40 + i, 100));
+        REQUIRE(requested.note_on(0, 40 + i, 100));
+    }
+    CHECK(reference.active_voice_count() == 32);
+    CHECK(requested.active_voice_count() == 32);
+
+    std::vector<int16_t> reference_pcm(512 * 2, 0);
+    std::vector<int16_t> requested_pcm(512 * 2, 0);
+    reference.render_block(512, reference_pcm.data());
+    requested.render_block(512, requested_pcm.data());
+    CHECK(reference_pcm == requested_pcm);
+}
+
 TEST_CASE("SGP2 element pool steals by rank and highest slot on tie") {
     const auto meta = sxg::sgp2::Metadata::parse(make_looping_metadata());
     const auto wave = make_loop_wave();

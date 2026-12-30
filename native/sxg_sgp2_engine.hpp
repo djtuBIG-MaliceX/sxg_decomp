@@ -381,6 +381,9 @@ private:
     };
 
     static constexpr int kPartCount = 16;
+    // SGP2.OLD keeps 32 element/layer slots and 64 voice objects regardless
+    // of the host's requested polyphony value.
+    static constexpr int kMaxElementSlots = 32;
     static constexpr int kMaxVoices = 64;
 
     int clamp_channel(int channel) const;
@@ -533,9 +536,10 @@ private:
     std::array<Part, kPartCount> parts_{};
     // Indexed by reference voice-object slot (0..63), not by element slot.
     std::vector<Voice> voices_;
-    // Reference element/layer pool: free-slot FIFO, slot count = polyphony_,
-    // per-element rank/state, and element->voice-object binding. Voice
-    // objects persist across element reuse and rotate through the free pool.
+    // Reference element/layer pool: free-slot FIFO capped at the SGP2.OLD
+    // 32 element slots, per-element rank/state, and element->voice-object
+    // binding. Voice objects persist across element reuse and rotate through
+    // the free pool.
     int layer_capacity_ = 32;
     std::vector<int> layer_free_queue_;
     std::array<int, kMaxVoices> element_voice_slot_{};

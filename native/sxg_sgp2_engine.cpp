@@ -298,7 +298,7 @@ void Sgp2Engine::configure(const sgp2::Metadata& metadata,
     sample_rate_ = sample_rate > 0 ? sample_rate : 44100;
     effect_ = sgp2::Sgp2Effect(sample_rate_);
     apply_effect_enables();
-    polyphony_ = std::clamp(polyphony, 1, kMaxVoices);
+    polyphony_ = std::clamp(polyphony, 1, kMaxElementSlots);
     ready_ = wave_ != nullptr && wave_bytes_ >= 2 &&
              wave_bank_.samples.size() >= metadata_.samples.size();
     reset();
@@ -348,7 +348,7 @@ void Sgp2Engine::set_sample_rate(int rate_hz) {
 }
 
 void Sgp2Engine::set_polyphony(int voices) {
-    const int clamped = std::clamp(voices, 1, kMaxVoices);
+    const int clamped = std::clamp(voices, 1, kMaxElementSlots);
     if (clamped == polyphony_) {
         return;
     }
@@ -1605,7 +1605,7 @@ void Sgp2Engine::reset_voice_allocator() {
     for (auto& voice : voices_) {
         voice = Voice{};
     }
-    layer_capacity_ = std::clamp(polyphony_, 1, kMaxVoices);
+    layer_capacity_ = std::clamp(polyphony_, 1, kMaxElementSlots);
     layer_free_queue_.clear();
     layer_free_queue_.reserve(static_cast<size_t>(layer_capacity_));
     for (int i = 0; i < layer_capacity_; ++i) {

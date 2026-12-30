@@ -210,7 +210,10 @@ const uint8_t* find_drum_ext_voice(const Metadata& meta,
             return nullptr;  // internal sample
         }
         size_t index = 0;
-        if (meta.layout == RomLayout::Vampire) {
+        if (meta.layout == RomLayout::Vampire ||
+            meta.layout == RomLayout::SxgBig) {
+            // Both layouts store the external-voice table index as LE16 at
+            // descriptor +16 (SxgBig internal markers use 0xFFFF).
             index = static_cast<size_t>(descriptor[16]) |
                     (static_cast<size_t>(descriptor[17]) << 8);
         } else {

@@ -164,6 +164,10 @@ driver with image base `0x10000` and entry point `0xf5180` (`DriverEntry`).
   ledger for the odasan DTM General MIDI Level 2, GM/GS/XG controller,
   GS/XG NRPN, GS/XG RPN, and GS System Exclusive tables with
   NativeEngine/SGP2/TG300B status.
+
+- [`14-xg-spec-audit.md`](14-xg-spec-audit.md) — one-pager audit of the
+  Yamaha XG Format Specifications v1.26 and XG Specifications v2.00 across
+  all pages, with NativeEngine/SGP2 implementation status and spec gaps.
  - [`SXG_ORIGINAL_VXD_MAP.md`](../xg9x/SXG_ORIGINAL_VXD_MAP.md) — Windows 9x
    base VxD entrypoints, ring-3 wrappers, PolyVL/Speech Generation entrypoints,
    VEH/service shims, and command-20 PVL/SG bus integration.

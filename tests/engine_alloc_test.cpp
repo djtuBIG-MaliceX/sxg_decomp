@@ -4,6 +4,7 @@
 #include "sxg_engine.hpp"
 #include "sxg_rom.hpp"
 #include "sxg_tables.hpp"
+#include "sxg_voice.hpp"
 #include "sxg_voice_param.hpp"
 #include "sxg_wave_bank.hpp"
 
@@ -270,13 +271,14 @@ std::vector<uint8_t> make_native_drum_metadata(uint8_t receive_note_off = 0,
     return data;
 }
 
-std::vector<uint8_t> make_native_big_ext_drum_metadata(uint8_t level) {
+std::vector<uint8_t> make_native_big_ext_drum_metadata(uint8_t level,
+                                                       uint16_t ext_index = 0) {
     std::array<uint32_t, 17> sizes{};
     sizes[1] = 128;      // XG drum program map (bank 127)
     sizes[4] = 256;      // kit block 0 (note -> descriptor offset)
     sizes[5] = 30;       // big-layout drum descriptor
-    sizes[6] = 4;        // 32-bit ext-voice offset table
-    sizes[13] = 2 + 78;  // pre-voice header + one element
+    sizes[6] = static_cast<uint32_t>((ext_index + 1) * 4);
+    sizes[13] = static_cast<uint32_t>((ext_index + 1) * 80);
     sizes[15] = 4;       // 32-bit wavedata selector 0
     sizes[16] = 16;      // sample record 0
     std::vector<uint8_t> data(0x64, 0);
@@ -302,9 +304,11 @@ std::vector<uint8_t> make_native_big_ext_drum_metadata(uint8_t level) {
     desc[13] = 60;    // attack (not used by ext voices)
     desc[14] = 80;
     desc[15] = 40;
-    desc[16] = 0;     // ext-voice index 0, low byte
-    desc[17] = 0;     // high byte != 0xFF -> external voice
-    put_le32(data, offsets[6], 0);
+    desc[16] = static_cast<uint8_t>(ext_index & 0xFF);
+    desc[17] = static_cast<uint8_t>((ext_index >> 8) & 0xFF);
+    for (uint32_t i = 0; i <= ext_index; ++i) {
+        put_le32(data, offsets[6] + i * 4, i * 80);
+    }
     uint8_t* pre = data.data() + offsets[13];
     pre[0] = 99;  // pre-voice id scales element volume
     pre[1] = 1;   // one element
@@ -357,6 +361,14 @@ std::vector<uint8_t> make_native_big_ext_drum_metadata(uint8_t level) {
     elem[73] = 0x7D;
     elem[74] = 0;
     elem[77] = 0x40;
+    if (ext_index > 0) {
+        std::vector<uint8_t> first(data.begin() + offsets[13],
+                                   data.begin() + offsets[13] + 80);
+        for (uint32_t i = 1; i <= ext_index; ++i) {
+            std::memcpy(data.data() + offsets[13] + i * 80, first.data(), 80);
+            data[offsets[13] + i * 80] = static_cast<uint8_t>(99 + i);
+        }
+    }
     put_le32(data, offsets[15], 0);
     uint8_t* rec = data.data() + offsets[16];
     rec[1] = 60;
@@ -423,10 +435,12 @@ std::vector<uint8_t> make_native_melodic_split_metadata(
 
 std::vector<uint8_t> make_native_melodic_metadata(uint8_t release_byte = 0,
                                                   int pitch_center = 0,
-                                                  uint8_t vibrato_depth = 0) {
+                                                  uint8_t vibrato_depth = 0,
+                                                  bool lsb_rows = false) {
     std::array<uint32_t, 17> sizes{};
     sizes[8] = 128;         // XG bank MSB map
-    sizes[12] = 256;        // XG voice index
+    sizes[9] = lsb_rows ? 128 : 0;  // XG bank LSB map
+    sizes[12] = lsb_rows ? 512 : 256;  // XG voice index (1 or 2 rows)
     sizes[13] = 2 + 78;     // pre-voice: header + one element
     sizes[15] = 2;          // sample selector
     sizes[16] = 16;         // sample record
@@ -444,7 +458,11 @@ std::vector<uint8_t> make_native_melodic_metadata(uint8_t release_byte = 0,
     // XG bank MSB 0 maps to row 0; program 0 selects pre-voice 0.
     std::fill(data.begin() + offsets[8], data.begin() + offsets[8] + 128,
               0xFF);
-    data[offsets[8]] = 0;
+    data[offsets[8]] = lsb_rows ? 1 : 0;
+    if (lsb_rows) {
+        // LSB 41 maps to variation row 1; unassigned LSB 5 shares row 0.
+        data[offsets[9] + 41] = 1;
+    }
     // Pre-voice: one element covering all keys and velocities.
     uint8_t* pre = data.data() + offsets[13];
     pre[0] = 0;
@@ -919,6 +937,34 @@ TEST_CASE("NativeEngine CC72=0 keeps a finite release envelope") {
     CHECK(engine.params().pending_frames[static_cast<size_t>(slot)] == 0);
 }
 
+TEST_CASE("NativeEngine LSB 0 restores capital bank after variation LSB") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto meta = sxg::Metadata::parse(make_native_melodic_metadata(0, 0, 0, true));
+    std::vector<uint8_t> wave(64, 0);
+    sxg::NativeEngine engine;
+    engine.configure(params, render, wave, &meta);
+
+    engine.control_change(0, 0, 0);
+    engine.control_change(0, 32, 41);
+    engine.program_change(0, 5);
+    CHECK(engine.part(0).active_bank_lsb == 41);
+
+    // Explicit LSB 0 selects the capital bank with the same program number.
+    engine.control_change(0, 32, 0);
+    engine.program_change(0, 5);
+    CHECK(engine.part(0).active_bank_lsb == 0);
+
+    // An unassigned variation LSB still reverts to the last assigned LSB.
+    engine.control_change(0, 32, 41);
+    engine.program_change(0, 5);
+    engine.control_change(0, 32, 5);
+    engine.program_change(0, 5);
+    CHECK(engine.part(0).active_bank_lsb == 41);
+}
+
 TEST_CASE("NativeEngine XG SysEx program selection is authoritative") {
     sxg::ParamTables params = sxg::parse_param_tables(
         sxg::embedded::param_tables, sxg::embedded::param_tables_size);
@@ -1236,6 +1282,19 @@ TEST_CASE("NativeEngine one-shot drum voices retire and free active slots") {
         engine.render_block(512, pcm.data());
     }
     CHECK(engine.active_voice_count() == 0);
+}
+
+TEST_CASE("Big-layout ext drum index uses LE16 descriptor field") {
+    auto meta = sxg::Metadata::parse(
+        make_native_big_ext_drum_metadata(127, 5));
+    REQUIRE(meta.layout == sxg::RomLayout::SxgBig);
+    const uint8_t* desc = meta.bytes.data() + meta.section_offsets[5];
+    size_t available = 0;
+    const uint8_t* voice =
+        sxg::find_drum_ext_voice(meta, desc, &available);
+    REQUIRE(voice != nullptr);
+    CHECK(voice == meta.bytes.data() + meta.section_offsets[13] + 5 * 80);
+    CHECK(voice[0] == 104);  // 99 + index, not ext voice 0
 }
 
 TEST_CASE("Big-layout ext drum voices honor descriptor volume byte") {

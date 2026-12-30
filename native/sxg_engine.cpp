@@ -6321,7 +6321,10 @@ void NativeEngine::resolve_active_patch(int channel) {
             xg_bank_row(*metadata_, 0, lsb, &row, mu_basic_voice_map_);
         const bool have_base =
             xg_bank_row(*metadata_, 0, 0, &base_row, mu_basic_voice_map_);
-        const bool assigned = have_row && have_base && row != base_row;
+        // LSB 0 is the capital bank itself (its metadata row equals the base
+        // row), so it must select LSB 0 rather than the last variation LSB.
+        const bool assigned =
+            (lsb == 0) || (have_row && have_base && row != base_row);
         uint8_t active_lsb = assigned ? lsb : p.saved_bank0_lsb;
         PreVoiceInfo info{};
         const uint8_t* pre = find_prevoice(*metadata_, voice_mode_, 0,
