@@ -526,3 +526,56 @@ the Win32 Release build compiles and renders cleanly.
 - Verified in the Emscripten Release build (Node smoke/ABI tests) and headless
   Chromium (offline PVL/SG renders, Web MIDI live stream). Native
   `sxg_plugin_tests` (6 cases, 7005 assertions) still pass.
+
+### 2026-12-30 Known limitation: retained PVL state across stop/restart (documented, not fixed)
+
+- **Reproduction:** `D:/Downloads/oxygen_badtest.mid` captures a first
+  Oxygen playthrough, the sequencer stop (CC121=0 on every channel at tick
+  5072), and a replay of the same stream from tick 5333 (GM Reset/XG On and
+  all setup SysEx re-sent). Channel 1 uses the VL bank 33/LSB 3 voice
+  "Acidity". The first-pass channel-1 notes at ~3.8 s peak around 779 Hz and
+  RMS ~1.1k; the second-pass first note at capture measure 14 (~26.0 s)
+  peaks around 2716 Hz and RMS ~5.8k. The original 32-bit PVL VxD reference
+  through `sxg_original_play --pvl` shows the same latch when its engine is
+  retained.
+- **Root cause:** `PluginRouter::reset_pvl_playback()` keeps initialized
+  `PvlEngine` instances alive across MIDI system resets. It sends CC120
+  (`0x78B0`) and clears allocator/setup history, but CC120 only silences
+  voices; it does not reset the VxD's VL physical-model/pitch-envelope state.
+  Replaying setup SysEx into the reused arena leaves that state latched for
+  the channel-1 timbre.
+- **Potential reset pathways (do not apply until a deliberate policy
+  decision):**
+  1. **Recreate engines on reset (provisional, tested but not kept):**
+     in `PluginRouter::reset_pvl_playback()`, call
+     `voice.engine->dispose()`, clear it, and let `ensure_voice_engine()`
+     allocate a pristine `PvlEngine` (or add a `PvlEngine` reset helper that
+     performs dispose/load/initialize). Setup history recorded after the
+     reset is replayed and warmed up before the first note. On
+     `oxygen_badtest.mid` this changed the second-pass channel-1 note from
+     ~2716 Hz/RMS ~5.8k to ~779 Hz/RMS ~1.1k, matching the clean first pass.
+     Cost: engine arena initialization on the first VL note after reset (and
+     possible first-note latency if not preloaded).
+  2. **In-place VxD reset:** `sub_C01722C0` (`render_state_init`/service 2)
+     is one-shot and returns -1 when `dword_C0095F04` is already set, so a
+     plain command-2 call cannot reset a live engine. A full reset must
+     either call dispose command 3 (`sub_C01724E0`) followed by
+     critical/device init, render-state init, rate command 4, and polyphony
+     command 13, or rebuild the arena from the shared image (the current
+     `PvlEngine::Impl::initialize` path). Verify that dispose/re-init clears
+     all physical-model voice state and does not leave mutated tables.
+  3. **Selective core reset:** clear the reconstructed VxD's per-voice
+     pitch/EG/filter/DSP state and global voice tables in
+     `native/sxg_pvl_core.c` without reallocating the arena. This is the most
+     invasive option and requires IDA evidence for every state field; the
+     one-shot init/dispose functions above are the safer starting point.
+- **Reset trigger scope to decide later:** system-reset SysEx
+  (`is_reset_sysex`: GM/XG/All Parameter Reset) is the natural hook because
+  `oxygen_badtest.mid` re-sends it on replay. If a sequencer stop/start does
+  not re-send reset SysEx, the hook must additionally cover CC121 (and
+  CC120/123) or an explicit host reset entry point; note that CC121 is
+  currently forwarded to PVL as a normal short message and is not treated as
+  a VL voice-state reset.
+- **Current behavior:** retained-engine behavior was left unchanged per
+  decision; this note records the evidence and the invasive reset pathway for
+  a later change.

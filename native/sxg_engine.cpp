@@ -1583,10 +1583,6 @@ bool drum_program_valid(const Metadata& meta, uint8_t voice_mode,
 // Section 4 contains 256-byte kit blocks; each word selects a descriptor in
 // section 5. Descriptor bytes 19..27 hold the sample bounds/flags, while
 // bytes 1/18/29 feed the pitch calculation.
-int drum_release_rate_index(const uint8_t* desc, uint8_t fallback) {
-    return desc != nullptr ? static_cast<int>(desc[14]) : fallback;
-}
-
 int drum_delayed_decay_level(const uint8_t* desc) {
     return desc != nullptr ? (static_cast<int>(desc[15]) >> 1) : 0;
 }
@@ -6845,8 +6841,31 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         bool drum_zero_start = false;
         if (legacy_drum_voice) {
             const uint32_t scale = envelope_rate_scale(params_.rate_hz);
-            const int release_index =
-                drum_release_rate_index(drum_descriptor, drum_release_base);
+            int desc_attack =
+                drum_descriptor != nullptr ? static_cast<int>(drum_descriptor[13]) : 0;
+            int desc_decay = drum_descriptor != nullptr
+                                 ? static_cast<int>(drum_descriptor[14])
+                                 : drum_release_base;
+            int desc_decay2 =
+                drum_descriptor != nullptr ? static_cast<int>(drum_descriptor[15]) : 0;
+            if (drum_override != nullptr) {
+                if ((drum_override->mask & 4u) != 0) {
+                    desc_attack = clamp_val(
+                        desc_attack + static_cast<int>(drum_override->attack) - 64,
+                        0, 127);
+                }
+                if ((drum_override->mask & 8u) != 0) {
+                    desc_decay = clamp_val(
+                        desc_decay + static_cast<int>(drum_override->decay) - 64,
+                        0, 127);
+                }
+                if ((drum_override->mask & (1u << 15)) != 0) {
+                    desc_decay2 = clamp_val(
+                        desc_decay2 + static_cast<int>(drum_override->decay2) - 64,
+                        0, 127);
+                }
+            }
+            const int release_index = desc_decay;
             const uint32_t drum_env_rate =
                 kEnvRateTable[static_cast<uint32_t>(release_index) & 127u] * scale;
             put_u32(*voice, 268, drum_env_rate);
@@ -6879,8 +6898,6 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
             // values add the CC73 reduction before the +33 offset. The
             // result is doubled, clamped to at least 32, and 127 maps to the
             // negative (template/delayed) path.
-            int desc_attack =
-                drum_descriptor != nullptr ? static_cast<int>(drum_descriptor[13]) : 0;
             const int a4 = desc_attack >> 1;
             const int delta = static_cast<int>(part.attack_time) - 64;
             int attack_c7;
@@ -6934,9 +6951,7 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                     put_u32(*voice, 288, special_rate);
                     put_u32(*voice, 276, 0u);
                     const uint32_t decay_index =
-                        drum_descriptor != nullptr
-                            ? static_cast<uint32_t>(drum_descriptor[15]) & 0x7Fu
-                            : 0u;
+                        static_cast<uint32_t>(desc_decay2) & 0x7Fu;
                     put_u32(*voice, 292,
                             scale * params_.tables->table47cc0[decay_index]);
                     put_u32(*voice, 280, 0x07F80000u);
@@ -6950,19 +6965,8 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                 }
             }
             put_u32(*voice, 24, vf);
-            if (drum_override != nullptr && drum_override->mask != 0) {
-                if ((drum_override->mask & 4u) != 0) {
-                    const int offset = static_cast<int>(drum_override->attack) - 64;
-                    const float factor = std::pow(2.0f, -static_cast<float>(offset) / 64.0f);
-                    put_u32(*voice, 268, static_cast<uint32_t>(get_u32(*voice, 268) * factor));
-                    put_u32(*voice, 288, static_cast<uint32_t>(get_u32(*voice, 288) * factor));
-                }
-                if ((drum_override->mask & 8u) != 0) {
-                    const int offset = static_cast<int>(drum_override->decay) - 64;
-                    const float factor = std::pow(2.0f, -static_cast<float>(offset) / 64.0f);
-                    put_u32(*voice, 288, static_cast<uint32_t>(get_u32(*voice, 288) * factor));
-                }
-            }
+        }
+        if (legacy_drum_voice) {
             // XG NRPN 01 64 / part EG Decay Time applies to the drum
             // envelope decay stage (initial level -> target at field 276).
             {

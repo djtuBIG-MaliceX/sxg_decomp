@@ -771,6 +771,48 @@ TEST_CASE("Drum Setup NRPNs keep default channel 10 separate from other channels
     CHECK(engine.drum_setup_shared(49).pitch_coarse == 60);
 }
 
+TEST_CASE("NativeEngine XG drum decay NRPN shifts descriptor rate index") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    std::vector<uint8_t> wave(4096, 0x80);
+    auto meta = sxg::Metadata::parse(make_native_drum_metadata());
+    sxg::NativeEngine engine;
+    engine.configure(params, render, wave, &meta);
+    engine.set_sample_rate(44100);
+
+    auto decay_field = [&]() -> uint32_t {
+        for (int i = 0; i < 512; ++i) {
+            if ((engine.params().active_mask[static_cast<size_t>(i >> 5)] &
+                 (1u << (i & 31))) == 0) {
+                continue;
+            }
+            auto* voice = engine.params().voices[static_cast<size_t>(i)];
+            if (voice == nullptr) continue;
+            uint32_t value = 0;
+            std::memcpy(&value, voice->bytes.data() + 292, sizeof(value));
+            return value;
+        }
+        return 0;
+    };
+
+    REQUIRE(engine.note_on(9, 60, 100, 0x7F, 0, 0));
+    const uint32_t plain = decay_field();
+    // The synthetic descriptor has decay index 100; 44100 Hz rate scale 170.
+    CHECK(plain == 163840u * 170u);
+    engine.all_sound_off(9);
+
+    engine.control_change(9, 99, 0x17);
+    engine.control_change(9, 98, 60);
+    engine.control_change(9, 6, 80);
+    REQUIRE(engine.note_on(9, 60, 100, 0x7F, 0, 0));
+    const uint32_t overridden = decay_field();
+    // XG NRPN 0x17 adds (80 - 64) to the descriptor rate index: 100 -> 116.
+    CHECK(overridden == 753664u * 170u);
+    CHECK(overridden > plain);
+}
+
 TEST_CASE("NativeEngine caches pitch-bend cents at Pitch Bend messages") {
     ConfiguredEngine fixture;
     auto& engine = fixture.engine;

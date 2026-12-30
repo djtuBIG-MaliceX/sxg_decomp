@@ -12,6 +12,51 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-30 Channel-11 Analog Kit drum setup decay/index fix
+
+- **Root cause (DONE):** XG Drum Setup NRPN attack/decay/decay2 overrides
+  were applied in `NativeEngine::note_on_part()` by scaling the already-built
+  envelope rate field with `pow(2, offset/64)` (and only field 288 for legacy
+  drums). The driver uses the centered override value as an offset to the
+  drum descriptor's rate indices (`desc[13]/[14]/[15]`, clamped 0..127)
+  before the `kEnvRateTable` lookup. Analog Kit (bank 127/0 program 25) note
+  46 is a legacy descriptor drum whose zero-start attack enters stage 1
+  immediately, using field 292 (the `desc[14]` decay-index rate); the old
+  scaling did not shorten its decay at all. In `oxygen_badtest.mid` channel
+  11 sends NRPN 0x17 note 46 = 80; native kept the ~0.5 s tail while the
+  original/VST dropped at ~0.3 s, and native channel-11 RMS was ~1.7x the
+  original.
+- **Fix (DONE):** legacy drum setup now derives effective attack/decay/decay2
+  rates from shifted descriptor indices (`desc[13]/[14]/[15] +
+  override - 64`, clamped 0..127) before building the drum envelope. The
+  obsolete numeric override scaling was removed. Added
+  `NativeEngine XG drum decay NRPN shifts descriptor rate index` in
+  `tests/engine_alloc_test.cpp` (descriptor index 100 -> 116 for decay=80,
+  field 292 163840*170 -> 753664*170).
+- **Verification:** isolated note-46 decay sweep 0/32/48/64/80/96/112/127
+  matches original/VST drop timing (decay80 drop at 0.325 s native/orig;
+  decay96+ at 0.3 s; decay<=48 no drop in window). `oxygen_badtest.mid`
+  channel-11 isolated renders: native before fix `1221/669` (5.4-6/6-8 s)
+  vs original `783/365`; after fix `690/378`, matching original level.
+  Full badtest and channel-11 renders still retain expected engine-level
+  effects differences; no changes were made to the documented PVL retained
+  state limitation.
+
+## 2026-12-30 PVL retained state across restart (documented, not fixed)
+
+- **Root cause/evidence:** `D:/Downloads/oxygen_badtest.mid` reproduces the
+  channel-1 PVL latch after stop CC121 and replay at capture measure 14.
+  `PluginRouter::reset_pvl_playback()` retains initialized PVL engines and
+  only sends CC120, which does not clear VL physical-model/pitch-envelope
+  state. The original PVL VxD reference also latches when retained; a
+  provisional engine-dispose/recreate reset made second-pass channel 1 match
+  the clean first pass.
+- **Decision:** do not apply a fix now. The invasive reset pathways
+  (recreate engines on system reset, dispose/re-init the VxD avoiding the
+  one-shot `sub_C01722C0`, or selective core state clear) and trigger-scope
+  tradeoff (system reset SysEx vs CC121/120/123) are documented in
+  `docs/11-pvl-sg-native-reconstruction.md`.
+
 ## 2026-12-30 SGP2 stacked same-key Note Off pairing (GABBERXG ch2 regression)
 
 - **Root cause (DONE):** `Sgp2Engine::note_off()` released every active voice

@@ -254,6 +254,16 @@ until the envelope decay target, and VST's near-silent voice retirement
 threshold cuts their final sub-0.1%-FS tails ~0.1-0.6 s earlier than WDM/native
 while envelopes and spectra agree above that floor.
 
+XG Drum Setup NRPN attack/decay overrides do not scale the already-built
+envelope rate value by a power of two: they add the centered override
+(`value - 64`) to the legacy drum descriptor's rate indices before table
+lookup (`desc[13]` attack, `desc[14]` decay, `desc[15]` decay2, clamped
+0..127). For Analog Kit note 46, `decay=80` therefore shifts the decay index
+from 100 to 116 (`kEnvRateTable` 163840 -> 753664) and shortens the one-shot
+tail to the reference ~0.32 s drop; scaling the field directly was too weak
+and left the tail ~0.5 s. This also fixes channel 11's Analog Kit note 46
+NRPN decay in `oxygen_badtest.mid`.
+
 ## 16-byte sample record layout
 
 Record `i` is at `section16 + i*16`. Parsing from `sub_352F6` and
