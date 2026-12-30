@@ -545,6 +545,16 @@ TyRUS/Vampire append byte 78 as the high wave-index byte. True value of the
 TyRUS/Vampire sample bounds parser uses `(elem[75]<<8)|elem[76]`, with
 `0xFFFF` wave index treated as dynamic/no trim.
 
+Vampire variation rows allocate a table slot for every program, including
+unsupported programs. Those missing entries point to placeholder pre-voices
+whose 16-byte ASCII name immediately before the header is
+`NNN = Grand Pno ` or `NNN = Empty     ` (`NNN` is the three-digit program).
+`NativeEngine` treats those exact placeholder names as missing programs, so
+XG capital-tone fallback selects bank 0 LSB 0 with the requested program
+instead of sounding the placeholder piano (for example Vampire bank 0/LSB 64
+program 27 falls back to capital CleanGt2). Real variation entries whose
+names also start with `NNN = `, such as the GM2 row 4 voices, remain valid.
+
 ### Sample records and section 15
 
 All four layouts use the big-layout 16-byte record geometry: `A`/`B` are
@@ -917,8 +927,10 @@ Capital-tone fallback follows SGP2.OLD VST probes:
   own saved kit rather than the previous bank's program.
 - Bank 0 and 119 variation rows fall back to the bank's last resolved LSB
   when the pending LSB row is unassigned, and then to LSB 0 (capital tone)
-  when the program is missing in that row. Explicit Bank Select LSB 0 always
-  selects the capital bank row even when its metadata row aliases the
+  when the program is missing in that row. Vampire placeholder pre-voices
+  (`NNN = Grand Pno ` / `NNN = Empty     `) count as missing programs and
+  fall back to bank 0 LSB 0 with the same program. Explicit Bank Select LSB 0
+  always selects the capital bank row even when its metadata row aliases the
   variation base row (Vampire row 0); it must not stay on the previously
   selected variation LSB. Bank 121 (GM2) falls back directly to LSB 0. Bank
   64/126/unknown MSB without a matching voice commits a silent patch rather

@@ -170,6 +170,71 @@ std::vector<uint8_t> make_variant_layout_metadata(sxg::RomLayout layout) {
     return data;
 }
 
+std::vector<uint8_t> make_vampire_placeholder_metadata() {
+    constexpr int stride = 79;
+    constexpr size_t block_bytes = 16 + 2 + 2 * stride;
+    constexpr size_t blocks = 5;
+    std::array<uint32_t, 17> sizes{};
+    sizes[8] = 128;   // XG bank MSB map
+    sizes[9] = 128;   // XG bank LSB map
+    sizes[12] = 2 * 128 * 4;
+    sizes[13] = static_cast<uint32_t>(blocks * block_bytes);
+    sizes[15] = 3 * 4;
+    sizes[16] = 3 * 16;
+    std::vector<uint8_t> data(0x64, 0);
+    std::memcpy(data.data(), "Vampire Synth", 13);
+    size_t offset = 0x64;
+    std::array<size_t, 17> offsets{};
+    for (size_t i = 0; i < 17; ++i) {
+        offsets[i] = offset;
+        put_le32(data, 0x20 + i * 4, sizes[i]);
+        offset += sizes[i];
+    }
+    data.resize(offset, 0);
+    std::fill(data.begin() + offsets[8],
+              data.begin() + offsets[8] + sizes[8], 0xFF);
+    data[offsets[8]] = 1;  // XG MSB 0 -> LSB map
+    data[offsets[9]] = 0;  // LSB 0 -> capital row 0
+    data[offsets[9] + 64] = 1;  // LSB 64 -> variation row 1
+    auto set_entry = [&](size_t row, size_t program, size_t block) {
+        put_le32(data, offsets[12] + (row * 128 + program) * 4,
+                 static_cast<uint32_t>(16 + block * block_bytes));
+    };
+    set_entry(0, 5, 0);   // capital program 5
+    set_entry(1, 5, 1);   // "005 = Grand Pno " placeholder
+    set_entry(0, 8, 2);   // capital program 8
+    set_entry(1, 8, 3);   // "008 = Empty     " placeholder
+    set_entry(1, 7, 4);   // real variation program 7
+    auto write_name = [&](size_t block, const char* name) {
+        std::memcpy(data.data() + offsets[13] + block * block_bytes, name, 16);
+    };
+    write_name(0, "Base Clean Patch");
+    write_name(1, "005 = Grand Pno ");
+    write_name(2, "Base Synth Patch");
+    write_name(3, "008 = Empty     ");
+    write_name(4, "007 = Real Patch");
+    for (size_t block = 0; block < blocks; ++block) {
+        uint8_t* pre = data.data() + offsets[13] + 16 + block * block_bytes;
+        pre[0] = 99;
+        pre[1] = 2;
+        init_test_element(pre + 2, stride, 1, 0, 0);
+        init_test_element(pre + 2 + stride, stride, 2, 0, 0);
+    }
+    put_le32(data, offsets[15] + 4, 16);
+    put_le32(data, offsets[15] + 8, 32);
+    for (size_t i = 0; i < 3; ++i) {
+        uint8_t* rec = data.data() + offsets[16] + i * 16;
+        rec[1] = 60;
+        put_be24(rec + 3, 2);
+        put_be24(rec + 6, 4);
+        put_be32(rec + 9, static_cast<uint32_t>(32 * (i + 1)));
+        rec[13] = 0;
+        rec[14] = 0;
+        rec[15] = 127;
+    }
+    return data;
+}
+
 std::vector<uint8_t> make_map2_metadata(bool default_basic) {
     std::array<uint32_t, 17> sizes{};
     sizes[1] = 128;  // XG drum map (bank 127)
@@ -965,6 +1030,41 @@ TEST_CASE("NativeEngine LSB 0 restores capital bank after variation LSB") {
     CHECK(engine.part(0).active_bank_lsb == 41);
 }
 
+TEST_CASE("Vampire placeholder variations fall back to capital tone") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto meta = sxg::Metadata::parse(make_vampire_placeholder_metadata());
+    REQUIRE(meta.layout == sxg::RomLayout::Vampire);
+    std::vector<uint8_t> wave(4096, 0);
+    sxg::NativeEngine engine;
+    engine.configure(params, render, wave, &meta);
+
+    // Missing "Grand Pno" placeholder in variation row 64 falls back to
+    // bank 0 LSB 0 program 5.
+    engine.control_change(0, 0, 0);
+    engine.control_change(0, 32, 64);
+    engine.program_change(0, 5);
+    CHECK(engine.part(0).active_program == 5);
+    CHECK(engine.part(0).active_bank_lsb == 0);
+    CHECK(engine.part(0).active_patch_valid);
+
+    // Missing "Empty" placeholder also falls back to the same program.
+    engine.control_change(0, 32, 64);
+    engine.program_change(0, 8);
+    CHECK(engine.part(0).active_program == 8);
+    CHECK(engine.part(0).active_bank_lsb == 0);
+    CHECK(engine.part(0).active_patch_valid);
+
+    // A real variation patch stays on row 64.
+    engine.control_change(0, 32, 64);
+    engine.program_change(0, 7);
+    CHECK(engine.part(0).active_program == 7);
+    CHECK(engine.part(0).active_bank_lsb == 64);
+    CHECK(engine.part(0).active_patch_valid);
+}
+
 TEST_CASE("NativeEngine XG SysEx program selection is authoritative") {
     sxg::ParamTables params = sxg::parse_param_tables(
         sxg::embedded::param_tables, sxg::embedded::param_tables_size);
@@ -1295,6 +1395,47 @@ TEST_CASE("Big-layout ext drum index uses LE16 descriptor field") {
     REQUIRE(voice != nullptr);
     CHECK(voice == meta.bytes.data() + meta.section_offsets[13] + 5 * 80);
     CHECK(voice[0] == 104);  // 99 + index, not ext voice 0
+}
+
+TEST_CASE("NativeEngine alt group chokes external drum voices") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto raw = make_native_big_ext_drum_metadata(127);
+    std::array<size_t, 17> offsets{};
+    size_t offset = 0x64;
+    for (size_t i = 0; i < 17; ++i) {
+        offsets[i] = offset;
+        offset += static_cast<size_t>(raw[0x20 + i * 4]) |
+                  (static_cast<size_t>(raw[0x21 + i * 4]) << 8) |
+                  (static_cast<size_t>(raw[0x22 + i * 4]) << 16) |
+                  (static_cast<size_t>(raw[0x23 + i * 4]) << 24);
+    }
+    // Map note 62 to the same external descriptor and put both on alt group 1.
+    raw[offsets[4] + 62 * 2] = 0;
+    raw[offsets[4] + 62 * 2 + 1] = 0;
+    raw[offsets[5] + 3] = 1;
+    auto meta = sxg::Metadata::parse(raw);
+    REQUIRE(meta.layout == sxg::RomLayout::SxgBig);
+    std::vector<uint8_t> wave(4096, 0);
+    for (size_t i = 0; i < wave.size(); i += 2) {
+        wave[i] = 0xDC;
+        wave[i + 1] = ((i / 2) & 1) ? 0x2C : 0xCC;
+    }
+    sxg::NativeEngine engine;
+    engine.configure(params, render, wave, &meta);
+    engine.set_sample_rate(44100);
+    REQUIRE(engine.note_on(9, 60, 100, 0x7F, 0, 0));
+    CHECK(engine.active_voice_count() == 1);
+    std::vector<int16_t> pcm(512 * 2, 0);
+    engine.render_block(512, pcm.data());
+    REQUIRE(engine.note_on(9, 62, 100, 0x7F, 0, 0));
+    // The previous external drum voice was on alt group 1 and is hard-stopped;
+    // only the new note remains active.
+    CHECK(engine.active_voice_count() == 1);
+    engine.render_block(512, pcm.data());
+    CHECK(engine.active_voice_count() == 1);
 }
 
 TEST_CASE("Big-layout ext drum voices honor descriptor volume byte") {

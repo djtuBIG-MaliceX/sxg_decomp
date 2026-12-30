@@ -85,6 +85,43 @@ parity.
   dynamic priority during release tails may differ by a few points until the
   work-item state machine is ported completely.
 
+## 2026-12-30 VampireXG placeholder fallback and external hi-hat choke fix
+
+- **Vampire placeholder variations fixed (DONE):** Vampire variation rows
+  fill every table slot; unsupported programs point to placeholder voices
+  whose 16-byte name immediately before the pre-voice header is
+  `NNN = Grand Pno ` or `NNN = Empty     `. `NativeEngine` treated those as
+  real voices, so on `BFVJDC_IcecapGF_XG(malicex-edit).mid` channel 8
+  (0-based channel 7) Bank LSB 64 / program 27 (1-based PC 28 CleanGt2)
+  resolved to the row-64 `"027 = Grand Pno "` placeholder instead of the
+  capital bank 0/0 PC 27 CleanGt2. Added `prevoice_is_placeholder()` and
+  treated placeholder rows as missing in the Bank 0 variation fallback
+  (bank 0 LSB 0, same requested program); real `NNN = ...` names such as the
+  GM2 row 4 voices remain valid. The Vampire DLL itself plays the placeholder
+  piano; native now follows the XG capital-tone rule and the VampireXG `.ins`
+  patch list, where PC 27 is absent from `[VMP 64 Other Wave]`.
+- **External drum Alt Group choke fixed (DONE):** the alt-group choke scan
+  accepted only `voice_drum_` (legacy descriptor drums), so VampireXG external
+  drum voices never choked. In bank 127/0 program 25 (Analog Kit) the section-5
+  descriptors for notes 42/44/46 all carry alt group 1, but open hi-hat note 46
+  kept sounding after a closed/pedal note. The scan now checks
+  `voice_is_drum_` and uses the reference hard stop (`deactivate_index`) for
+  the exclusive group; normal melodic release on external drums was too slow.
+- **Verification:** Native channel-8 render of the Icecap MIDI is now
+  bit-identical to the same MIDI with CC32 forced from 64 to 0
+  (`md5 d46e4093c34ee825d7afd002b7bcb958`); targeted probe spectral similarity
+  to reference bank0 CleanGt is `0.987` (was matching piano placeholder at
+  `0.745`). Held hi-hat probes: note 46 then note 42 after 144 ticks gives
+  native 0.17-0.35 s RMS `35.2` vs reference `11.2` (previously `2442.6`);
+  note 46 then note 44 gives `134.6` vs reference `149.0`. Actual Icecap
+  channel 13 30 s native/reference RMS ratio `1.049`, 10 ms envelope
+  correlation `0.898`. Classic S-YXG50 kit 127/0 note 46->42 probe likewise
+  matches reference choke (`198` vs `298` in 0.17-0.35 s, tail `1.2` vs `2.1`).
+- **Tests:** Added `Vampire placeholder variations fall back to capital tone`
+  and `NativeEngine alt group chokes external drum voices` in
+  `tests/engine_alloc_test.cpp`; engine allocation suite passes 33 cases /
+  1553 assertions, build green (`build-win` Release), `ctest` 5/5 passed.
+
 ## 2026-12-30 VampireXG explicit Bank LSB 0 capital-tone fix
 
 - **Fixed (DONE):** `NativeEngine::resolve_active_patch()` treated Bank 0

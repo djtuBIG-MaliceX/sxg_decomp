@@ -38,6 +38,13 @@ const uint8_t* find_prevoice(const Metadata& meta, uint8_t mode,
                              uint8_t program, PreVoiceInfo* info = nullptr,
                              bool basic_voice_map = false);
 
+// VampireXG variation rows fill unsupported programs with explicit placeholder
+// voices named "NNN = Grand Pno " or "NNN = Empty     " (16-byte voice name
+// immediately before the pre-voice header). Treat them as missing so capital
+// tone fallback resolves bank 0 LSB 0 with the requested program number.
+bool prevoice_is_placeholder(const Metadata& meta,
+                             const uint8_t* prevoice, int program);
+
 // Resolve an ext drum voice from a section-5 drum descriptor. Classic/RU/YmF
 // tables use 16-bit bank-A offsets; SXG-Create-NF/TyRUS/Vampire use 32-bit
 // offsets and may address the section-13+14 voice area; internal drum samples

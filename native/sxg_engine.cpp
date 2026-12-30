@@ -6326,14 +6326,23 @@ void NativeEngine::resolve_active_patch(int channel) {
         const bool assigned =
             (lsb == 0) || (have_row && have_base && row != base_row);
         uint8_t active_lsb = assigned ? lsb : p.saved_bank0_lsb;
+        auto find_valid = [&](uint8_t target_lsb,
+                              PreVoiceInfo* info_out) -> const uint8_t* {
+            const uint8_t* candidate =
+                find_prevoice(*metadata_, voice_mode_, 0, target_lsb,
+                              pending_program, info_out, mu_basic_voice_map_);
+            if (candidate == nullptr ||
+                prevoice_is_placeholder(*metadata_, candidate,
+                                        pending_program)) {
+                return nullptr;
+            }
+            return candidate;
+        };
         PreVoiceInfo info{};
-        const uint8_t* pre = find_prevoice(*metadata_, voice_mode_, 0,
-                                           active_lsb, pending_program, &info,
-                                           mu_basic_voice_map_);
+        const uint8_t* pre = find_valid(active_lsb, &info);
         if (pre == nullptr) {
             active_lsb = 0;
-            pre = find_prevoice(*metadata_, voice_mode_, 0, 0,
-                                pending_program, &info, mu_basic_voice_map_);
+            pre = find_valid(0, &info);
         }
         if (assigned) {
             p.saved_bank0_lsb = lsb;
@@ -7223,10 +7232,13 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
                     if (i == voice_index) continue;
                     if ((params_.active_mask[static_cast<size_t>(i >> 5)] &
                          (1u << (i & 31))) == 0) continue;
-                    if (voice_drum_[static_cast<size_t>(i)] != 0 &&
+                    if (voice_is_drum_[static_cast<size_t>(i)] != 0 &&
                         voice_channel_[static_cast<size_t>(i)] == channel &&
                         voice_alt_group_[static_cast<size_t>(i)] == alt_group) {
-                        release_voice(i, channel);
+                        // Alt Group is an exclusive hard stop (hi-hat open/
+                        // closed/pedal choke), including external drum voices
+                        // such as the VampireXG analog kit.
+                        deactivate_index(i);
                     }
                 }
             }

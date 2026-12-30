@@ -1,5 +1,7 @@
 #include "sxg_voice.hpp"
 
+#include <cstring>
+
 namespace sxg {
 
 namespace {
@@ -193,6 +195,40 @@ const uint8_t* find_prevoice(const Metadata& meta, uint8_t mode,
         init_prevoice_info(meta, base, available, info);
     }
     return base;
+}
+
+bool prevoice_is_placeholder(const Metadata& meta,
+                             const uint8_t* prevoice, int program) {
+    if (prevoice == nullptr) {
+        return true;
+    }
+    if (meta.layout != RomLayout::Vampire || program < 0 || program > 127) {
+        return false;
+    }
+    if (meta.section_offsets.size() <= kSectionPreVoiceBase ||
+        meta.section_sizes.size() <= kSectionPreVoiceExt) {
+        return false;
+    }
+    const size_t voices_base = meta.section_offsets[kSectionPreVoiceBase];
+    const size_t voices_size = meta.section_sizes[kSectionPreVoiceBase] +
+                               meta.section_sizes[kSectionPreVoiceExt];
+    if (voices_base > meta.bytes.size() ||
+        voices_size > meta.bytes.size() - voices_base) {
+        return false;
+    }
+    const uint8_t* begin = meta.bytes.data() + voices_base;
+    const uint8_t* end = begin + voices_size;
+    if (prevoice < begin + 16 || prevoice >= end) {
+        return false;
+    }
+    const uint8_t* name = prevoice - 16;
+    if (name[0] != static_cast<uint8_t>('0' + program / 100) ||
+        name[1] != static_cast<uint8_t>('0' + (program / 10) % 10) ||
+        name[2] != static_cast<uint8_t>('0' + program % 10)) {
+        return false;
+    }
+    return std::memcmp(name + 3, " = Grand Pno ", 13) == 0 ||
+           std::memcmp(name + 3, " = Empty     ", 13) == 0;
 }
 
 const uint8_t* find_drum_ext_voice(const Metadata& meta,
