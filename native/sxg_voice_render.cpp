@@ -62,7 +62,7 @@ inline void stf(uint8_t* p, float value) { std::memcpy(p, &value, 4); }
 
 }  // namespace
 
-template <bool Is16>
+template <bool Is16, bool Chunked>
 int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
     TruncateGuard fp_guard;
     const u32* t41 = env.tables->phase_table;
@@ -351,7 +351,7 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
         constexpr i32 sample_bytes = Is16 ? 2 : 1;
         // Declare before the goto so Clang accepts LABEL_105 without
         // bypassing initialized declarations; assign after the one-shot check.
-        const uint8_t* wave_ptr;
+        const uint8_t* wave_ptr = nullptr;
         u32 pitch_increment;
         u32 loop_increment;
         i32 sample_end;
@@ -363,20 +363,38 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
         // The interior wave loops write through uint8_t* voice ring storage,
         // so the compiler cannot assume voice fields or env.wave stay
         // invariant across samples. Cache them before entering the loop.
-        wave_ptr = env.wave;
+        if constexpr (!Chunked) {
+            wave_ptr = env.wave;
+        }
         pitch_increment = static_cast<u32>(I(a1, 56));
         loop_increment = static_cast<u32>(I(a1, 52));
         sample_end = I(a1, 44);
         loop_start = I(a1, 48);
         while (1) {
             if constexpr (!Is16) {
-                i32 s0 = wave_ptr[static_cast<size_t>(v78)];
-                i32 s1 = wave_ptr[static_cast<size_t>(v84)];
+                i32 s0;
+                i32 s1;
+                if constexpr (Chunked) {
+                    s0 = wave_chunk_byte(env, static_cast<size_t>(v78));
+                    s1 = wave_chunk_byte(env, static_cast<size_t>(v84));
+                } else {
+                    s0 = wave_ptr[static_cast<size_t>(v78)];
+                    s1 = wave_ptr[static_cast<size_t>(v84)];
+                }
                 v85 = (s0 ^ 0x5C) << 8;
                 v86 = (s1 ^ 0x5C) << 8;
             } else {
-                v85 = static_cast<i32>(ldu16(wave_ptr, v78) ^ 0x5CDC);
-                v86 = static_cast<i32>(ldu16(wave_ptr, v84) ^ 0x5CDC);
+                if constexpr (Chunked) {
+                    v85 = static_cast<i32>(
+                               wave_chunk_word(env, static_cast<size_t>(v78)) ^
+                               0x5CDC);
+                    v86 = static_cast<i32>(
+                               wave_chunk_word(env, static_cast<size_t>(v84)) ^
+                               0x5CDC);
+                } else {
+                    v85 = static_cast<i32>(ldu16(wave_ptr, v78) ^ 0x5CDC);
+                    v86 = static_cast<i32>(ldu16(wave_ptr, v84) ^ 0x5CDC);
+                }
             }
             v87 = ((v80 * (v86 - v85)) >> 15) + v85 - 0x8000;
             v88 = static_cast<u32>(pitch_increment + v80);
@@ -596,11 +614,17 @@ int render_voice_impl(uint8_t* a1, const VoiceRenderEnv& env) {
 }
 
 int render_voice_8bit(uint8_t* voice_state, const VoiceRenderEnv& env) {
-    return render_voice_impl<false>(voice_state, env);
+    if (env.wave_chunks != nullptr) {
+        return render_voice_impl<false, true>(voice_state, env);
+    }
+    return render_voice_impl<false, false>(voice_state, env);
 }
 
 int render_voice_16bit(uint8_t* voice_state, const VoiceRenderEnv& env) {
-    return render_voice_impl<true>(voice_state, env);
+    if (env.wave_chunks != nullptr) {
+        return render_voice_impl<true, true>(voice_state, env);
+    }
+    return render_voice_impl<true, false>(voice_state, env);
 }
 
 }  // namespace sxg

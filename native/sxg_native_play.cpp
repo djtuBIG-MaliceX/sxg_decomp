@@ -663,10 +663,8 @@ int run_playback(const Options& opt) {
     } else {
         native_meta = std::make_unique<sxg::Metadata>(
             sxg::Metadata::parse(meta_bytes));
-        auto wave_bytes = sxg::read_file(wave_path);
         native_bank = std::make_unique<sxg::bank::WaveBank>(
-            sxg::bank::WaveBank::from_sygx50(*native_meta,
-                                             std::move(wave_bytes)));
+            sxg::bank::WaveBank::from_sygx50_file(*native_meta, wave_path));
         param_tables = std::make_unique<sxg::ParamTables>(
             sxg::parse_param_tables(sxg::embedded::param_tables,
                                     sxg::embedded::param_tables_size));

@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <string>
 
 namespace sxg {
@@ -95,6 +96,14 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
     const auto meta_path = find_asset_file(meta_name, config, plugin_dir);
     const auto wave_path = find_asset_file(wave_name, config, plugin_dir);
     if (meta_path.empty() || wave_path.empty()) {
+        std::fprintf(stderr,
+                     "%s: bank not found (meta=%s -> %s, wave=%s -> %s, plugin_dir=%s)\n",
+                     log_prefix != nullptr ? log_prefix : "sxg_plugin",
+                     meta_name.c_str(),
+                     meta_path.empty() ? "<missing>" : meta_path.string().c_str(),
+                     wave_name.c_str(),
+                     wave_path.empty() ? "<missing>" : wave_path.string().c_str(),
+                     plugin_dir.string().c_str());
         return false;
     }
     plugin_pvl_enabled_ = config.native_pvl;
@@ -102,8 +111,8 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
 
     try {
         const auto meta_bytes = read_file(meta_path.string());
-        auto wave_bytes = read_file(wave_path.string());
         if (sgp2::is_metadata(meta_bytes)) {
+            const auto wave_bytes = read_file(wave_path.string());
             const auto sgp2_meta = sgp2::Metadata::parse(meta_bytes);
             sgp2_engine_.configure(
                 sgp2_meta, bank::WaveBank::from_sgp2(sgp2_meta, wave_bytes),
@@ -125,8 +134,8 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
         }
         sgp2_mode_ = false;
         metadata_ = Metadata::parse(meta_bytes);
-        wave_bank_ = bank::WaveBank::from_sygx50(metadata_,
-                                                 std::move(wave_bytes));
+        wave_bank_ =
+            bank::WaveBank::from_sygx50_file(metadata_, wave_path.string());
         param_tables_ = parse_param_tables(embedded::param_tables,
                                            embedded::param_tables_size);
         static_tables_ = parse_static_tables(embedded::static_tables,
@@ -157,7 +166,20 @@ bool PluginInstance::load(const std::filesystem::path& plugin_dir,
         loaded_ = true;
         reset();
         return true;
+    } catch (const std::bad_alloc&) {
+        std::fprintf(stderr, "%s: out of memory loading banks\n",
+                     log_prefix != nullptr ? log_prefix : "sxg_plugin");
+        loaded_ = false;
+        return false;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "%s: bank load failed: %s\n",
+                     log_prefix != nullptr ? log_prefix : "sxg_plugin",
+                     e.what());
+        loaded_ = false;
+        return false;
     } catch (...) {
+        std::fprintf(stderr, "%s: bank load failed with unknown exception\n",
+                     log_prefix != nullptr ? log_prefix : "sxg_plugin");
         loaded_ = false;
         return false;
     }

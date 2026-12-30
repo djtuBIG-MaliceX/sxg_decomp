@@ -375,12 +375,18 @@ Options:
   `config.ini` `meta_bank`/`wave_bank` use the same loader. `sxg_native_tool
   rom-info` reports the detected layout (`classic`, `sxg-big`,
   `s-yxg2018ru`, `tyrus`, `vampire`, `ymf-724`) and MAP2 default.
-  Large variant banks load through a single wave-sized buffer: the rvalue
-  `WaveBank::from_sygx50` path converts the PCM in place to the engine's
-  stage-1 view and does not keep a duplicate plain-PCM copy. This lets the
-  32-bit `sxg_native_play` load the ~1.44 GB VampireXG `Vampire.bsm` within a
-  2 GB address space. `sxg_original_play` still maps the classic WDM driver
-  and cannot load variant banks.
+  Large variant banks stream into chunked stage-1 storage: when
+  `WaveBank::from_sygx50_file` detects one of the hacked VST variant layouts
+  (`S-YXG2018RU`, TyRUS, Vampire, YmF-724m) it reads the wave file in
+  fixed-size chunks (4 MiB default) and converts each chunk in place to the
+  engine's stage-1 view, avoiding a single wave-sized contiguous allocation.
+  This lets the 32-bit `sxg_native_play`, `sxg_native_tool native-render`,
+  CLAP, and VST2 load the ~1.44 GB VampireXG `Vampire.bsm` in fragmented
+  2 GB host address spaces where a flat 1.44 GB allocation would throw
+  `bad_alloc`. The engine reads chunked banks through the chunk table while
+  classic, SGP2, and wasm-adopted banks keep the direct-pointer path.
+  `sxg_original_play` still maps the classic WDM driver and cannot load
+  variant banks.
 - `--mu-basic` / `--mu-native` select the MU100-Native or MU Basic voice map
   for SXG-Create-NF `MAP2` appendix tables (overrides `config.ini`
   `MUBasic`).

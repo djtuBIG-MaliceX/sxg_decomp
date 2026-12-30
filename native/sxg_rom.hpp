@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace sxg {
@@ -151,6 +152,12 @@ void decode_plain_wave_to_stage1_in_place(const Metadata& meta, uint8_t* data,
                                           size_t size);
 void decode_variant_wave_to_stage1_in_place(const Metadata& meta,
                                             uint8_t* data, size_t size);
+// Sorted, merged byte ranges [start, end) of sample regions. bit_depth 0
+// selects every sample region (used for the stage-1 XOR), 8/16 filter by
+// record depth.
+std::vector<std::pair<size_t, size_t>> sample_ranges(const Metadata& meta,
+                                                     int bit_depth,
+                                                     size_t wave_size);
 std::vector<uint8_t> decode_encrypted_wave(const Metadata& meta,
                                            const std::vector<uint8_t>& encrypted);
 // Accepted wave inputs: original encrypted S-YXG50 ROM, stage-1 buffer,

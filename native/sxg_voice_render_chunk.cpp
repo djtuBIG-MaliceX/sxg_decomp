@@ -70,7 +70,7 @@ inline i32 control_rate(const VoiceRenderEnv& env, i32 value) {
     return (value * env.control_num) / env.control_den;
 }
 
-template <bool Is16>
+template <bool Is16, bool Chunked>
 void render_voice_sample_chunk_impl(uint8_t* a1, const VoiceRenderEnv& env,
                                     i32 chunk, float* scratch) {
     i32 v78 = 0, v79 = 0, v80 = 0, v81 = 0, v82 = 0;
@@ -89,20 +89,36 @@ void render_voice_sample_chunk_impl(uint8_t* a1, const VoiceRenderEnv& env,
     }
     v84 = I(a1, 36);
     {
-        const uint8_t* wave_ptr = env.wave;
+        const uint8_t* wave_ptr = Chunked ? nullptr : env.wave;
         const u32 pitch_increment = static_cast<u32>(I(a1, 56));
         const u32 loop_increment = static_cast<u32>(I(a1, 52));
         const i32 sample_end = I(a1, 44);
         const i32 loop_start = I(a1, 48);
         while (1) {
             if constexpr (!Is16) {
-                i32 s0 = wave_ptr[static_cast<size_t>(v78)];
-                i32 s1 = wave_ptr[static_cast<size_t>(v84)];
+                i32 s0;
+                i32 s1;
+                if constexpr (Chunked) {
+                    s0 = wave_chunk_byte(env, static_cast<size_t>(v78));
+                    s1 = wave_chunk_byte(env, static_cast<size_t>(v84));
+                } else {
+                    s0 = wave_ptr[static_cast<size_t>(v78)];
+                    s1 = wave_ptr[static_cast<size_t>(v84)];
+                }
                 v85 = (s0 ^ 0x5C) << 8;
                 v86 = (s1 ^ 0x5C) << 8;
             } else {
-                v85 = static_cast<i32>(ldu16(wave_ptr, v78) ^ 0x5CDC);
-                v86 = static_cast<i32>(ldu16(wave_ptr, v84) ^ 0x5CDC);
+                if constexpr (Chunked) {
+                    v85 = static_cast<i32>(
+                               wave_chunk_word(env, static_cast<size_t>(v78)) ^
+                               0x5CDC);
+                    v86 = static_cast<i32>(
+                               wave_chunk_word(env, static_cast<size_t>(v84)) ^
+                               0x5CDC);
+                } else {
+                    v85 = static_cast<i32>(ldu16(wave_ptr, v78) ^ 0x5CDC);
+                    v86 = static_cast<i32>(ldu16(wave_ptr, v84) ^ 0x5CDC);
+                }
             }
             v87 = ((v80 * (v86 - v85)) >> 15) + v85 - 0x8000;
             v88 = static_cast<u32>(pitch_increment + v80);
@@ -388,12 +404,20 @@ inline void render_voice_control_chunk(uint8_t* a1, const VoiceRenderEnv& env) {
 
 inline void render_voice_sample_chunk_8(uint8_t* a1, const VoiceRenderEnv& env,
                                         int32_t chunk, float* scratch) {
-    render_voice_sample_chunk_impl<false>(a1, env, chunk, scratch);
+    if (env.wave_chunks != nullptr) {
+        render_voice_sample_chunk_impl<false, true>(a1, env, chunk, scratch);
+    } else {
+        render_voice_sample_chunk_impl<false, false>(a1, env, chunk, scratch);
+    }
 }
 
 inline void render_voice_sample_chunk_16(uint8_t* a1, const VoiceRenderEnv& env,
                                          int32_t chunk, float* scratch) {
-    render_voice_sample_chunk_impl<true>(a1, env, chunk, scratch);
+    if (env.wave_chunks != nullptr) {
+        render_voice_sample_chunk_impl<true, true>(a1, env, chunk, scratch);
+    } else {
+        render_voice_sample_chunk_impl<true, false>(a1, env, chunk, scratch);
+    }
 }
 
 inline void render_voice_filter_chunk(uint8_t* a1, int32_t chunk, float* scratch) {

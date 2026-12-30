@@ -178,9 +178,8 @@ std::vector<std::pair<size_t, size_t>> variant_sample_ranges(
     return union_ranges(std::move(ranges));
 }
 
-std::vector<std::pair<size_t, size_t>> sample_ranges(const Metadata& meta,
-                                                      int bit_depth,
-                                                      size_t wave_size) {
+std::vector<std::pair<size_t, size_t>> compute_sample_ranges(
+    const Metadata& meta, int bit_depth, size_t wave_size) {
     if (is_variant_layout(meta.layout)) {
         return variant_sample_ranges(meta, bit_depth, wave_size);
     }
@@ -266,12 +265,12 @@ std::vector<uint8_t> xor_ranges(std::vector<uint8_t> data,
 std::vector<uint8_t> unsigned_from_plain_pcm(const Metadata& meta,
                                              const std::vector<uint8_t>& data) {
     std::vector<uint8_t> out = data;
-    for (const auto& [start, end] : sample_ranges(meta, 8, out.size())) {
+    for (const auto& [start, end] : compute_sample_ranges(meta, 8, out.size())) {
         for (size_t i = start; i < end; ++i) {
             out[i] ^= 0x80u;
         }
     }
-    for (const auto& [start, end] : sample_ranges(meta, 16, out.size())) {
+    for (const auto& [start, end] : compute_sample_ranges(meta, 16, out.size())) {
         for (size_t i = start; i + 1 < end; i += 2) {
             out[i + 1] ^= 0x80u;
         }
@@ -291,7 +290,7 @@ bool is_big_layout_magic(const std::string& magic) {
 double pcm_smoothness(const std::vector<uint8_t>& data, const Metadata& meta) {
     double best = 1e9;
     for (int depth : {8, 16}) {
-        auto ranges = sample_ranges(meta, depth, data.size());
+        auto ranges = compute_sample_ranges(meta, depth, data.size());
         std::vector<int> values;
         for (const auto& [start, end] : ranges) {
             size_t take = std::min<size_t>(end - start, 4096);
@@ -326,6 +325,12 @@ double pcm_smoothness(const std::vector<uint8_t>& data, const Metadata& meta) {
 }
 
 }  // namespace
+
+std::vector<std::pair<size_t, size_t>> sample_ranges(const Metadata& meta,
+                                                     int bit_depth,
+                                                     size_t wave_size) {
+    return compute_sample_ranges(meta, bit_depth, wave_size);
+}
 
 Metadata Metadata::parse(const std::vector<uint8_t>& data) {
     if (data.size() >= 8 && std::memcmp(data.data(), "UTG VPRM", 8) == 0) {

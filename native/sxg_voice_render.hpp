@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <cstring>
 
 namespace sxg {
 
@@ -21,6 +22,14 @@ struct VoiceRenderEnv {
     // driver uses absolute pointers).
     const uint8_t* wave = nullptr;
     size_t wave_size = 0;
+    // Chunked stage-1 wave storage used when `wave` is null (large variant
+    // banks on 32-bit hosts). Offsets are resolved through wave_chunks with
+    // wave_chunk_shift/mask; each chunk has one trailing pad byte holding the
+    // next chunk's first byte so 16-bit reads can cross boundaries.
+    const uint8_t* const* wave_chunks = nullptr;
+    size_t wave_chunk_count = 0;
+    size_t wave_chunk_shift = 0;
+    size_t wave_chunk_mask = 0;
     // Interleaved stereo float output base (the original voice+8 pointer).
     float* output = nullptr;
     const VoiceRenderTables* tables = nullptr;
@@ -39,6 +48,22 @@ struct VoiceRenderEnv {
     int32_t* segment_remaining = nullptr;
     bool fast_midi = false;
 };
+
+inline uint8_t wave_chunk_byte(const VoiceRenderEnv& env, size_t offset) {
+    const size_t index = offset >> env.wave_chunk_shift;
+    if (index >= env.wave_chunk_count) return 0;
+    return env.wave_chunks[index][offset & env.wave_chunk_mask];
+}
+
+inline uint16_t wave_chunk_word(const VoiceRenderEnv& env, size_t offset) {
+    const size_t index = offset >> env.wave_chunk_shift;
+    if (index >= env.wave_chunk_count) return 0;
+    const uint8_t* p =
+        env.wave_chunks[index] + (offset & env.wave_chunk_mask);
+    uint16_t value;
+    std::memcpy(&value, p, sizeof(value));
+    return value;
+}
 
 // Returns the voice+24 status word after processing voice+16 frames (the
 // original decreases voice+16 by 128 per outer iteration), or 0 when the

@@ -12,6 +12,37 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-30 32-bit VST VampireXG load failure fixed (chunked stage-1 banks)
+
+- **Root cause (DONE):** the 32-bit VST/CLAP loader read the variant wave file
+  into one `std::vector<uint8_t>`. In a real 32-bit host only a 1.31 GB
+  contiguous region was free, so allocating the 1.44 GB `Vampire.bsm` threw
+  `std::bad_alloc` before any MIDI could sound. `PluginInstance::load()`
+  caught the exception and returned false without a message, so the plugin
+  appeared to load instantly and stayed silent. `sxg_native_play` succeeded
+  only because its fresh 32-bit layout left a single 1.44 GB hole (TyRUS.smp
+  at 1.11 GB succeeded in the same plugin process).
+- **Fix (DONE):** variant wave files (`S-YXG2018RU`, TyRUS, Vampire, YmF-724m)
+  stream through `WaveBank::from_sygx50_file` /
+  `WaveBank::from_sygx50_variant_file` into fixed-size stage-1 chunks
+  (4 MiB default) and apply the same XOR transform per chunk. `VoiceRenderEnv`
+  carries the chunk table and both mode-1 voice renderers read through it
+  (with a one-byte per-chunk overlap pad for 16-bit reads), while classic,
+  SGP2, and wasm-adopted banks keep the direct-pointer fast path. The plugin
+  core, `sxg_native_play`, and `sxg_native_tool native-render` share the file
+  loader. Plugin load failures now report the missing path or caught
+  exception on stderr instead of failing silently.
+- **Verification:** 32-bit `sxg_vst2_probe --audio` passes with
+  `Vampire.bin`/`Vampire.bsm` (2.3 s), TyRUS, YmF-724m, and the classic bank;
+  pre-fix it failed in 0.06 s with no audio. A 32-bit `sxg_native_play` render
+  of `05Wah.mid` on Vampire is bit-identical to the pre-change contiguous
+  loader (`md5 b2a5128f7328536d12438ebdcb988750` for the 2 s config render;
+  `5db8bbda19a11dba7e6d83ad69199eec` for the 1 s explicit-bank render). Added
+  `Chunked variant WaveBank load and render match contiguous` in
+  `tests/engine_alloc_test.cpp` (multi-chunk byte parity and identical audible
+  NativeEngine PCM across all four variant layouts); `sxg_engine_alloc_tests`
+  passes 34 cases / 1817 assertions.
+
 ## 2026-12-30 XG v1.26 / v2.00 specification audit
 
 - Added [`14-xg-spec-audit.md`](14-xg-spec-audit.md): one-pager page-complete

@@ -4160,6 +4160,10 @@ void NativeEngine::configure(const ParamTables& param_tables,
     render_tables_.table308 = kTable480F0;
     env_.wave = wave_size == 0 ? nullptr : wave;
     env_.wave_size = wave_size;
+    env_.wave_chunks = nullptr;
+    env_.wave_chunk_count = 0;
+    env_.wave_chunk_shift = 0;
+    env_.wave_chunk_mask = 0;
     env_.tables = &render_tables_;
     env_.output = nullptr;
 
@@ -4244,6 +4248,25 @@ void NativeEngine::configure(const ParamTables& param_tables,
                              const StaticTables& render_tables,
                              const bank::WaveBank& wave_bank,
                              const Metadata* metadata) {
+    if (wave_bank.has_chunked_stage1()) {
+        configure(param_tables, render_tables, nullptr,
+                  wave_bank.stage1_size(), metadata);
+        wave_chunks_.clear();
+        wave_chunks_.reserve(wave_bank.stage1_chunks.size());
+        for (const auto& chunk : wave_bank.stage1_chunks) {
+            wave_chunks_.push_back(chunk.data());
+        }
+        env_.wave_chunks = wave_chunks_.data();
+        env_.wave_chunk_count = wave_chunks_.size();
+        const size_t chunk_size = wave_bank.stage1_chunk_size;
+        size_t shift = 0;
+        while ((size_t{1} << shift) < chunk_size) {
+            ++shift;
+        }
+        env_.wave_chunk_shift = shift;
+        env_.wave_chunk_mask = chunk_size - 1;
+        return;
+    }
     configure(param_tables, render_tables, wave_bank.stage1_data(),
               wave_bank.stage1_size(), metadata);
 }

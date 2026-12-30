@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <fstream>
+#include <limits>
 #include <stdexcept>
 
 namespace sxg::bank {
@@ -39,6 +41,22 @@ int8_t WaveBank::read_s8(size_t frame) const {
 }
 
 namespace {
+
+void apply_chunk_xor(uint8_t* chunk, size_t base, size_t chunk_size,
+                     const std::vector<std::pair<size_t, size_t>>& ranges,
+                     size_t& cursor, uint8_t mask) {
+    const size_t limit = base + chunk_size;
+    while (cursor < ranges.size() && ranges[cursor].second <= base) {
+        ++cursor;
+    }
+    for (size_t i = cursor; i < ranges.size() && ranges[i].first < limit; ++i) {
+        const size_t start = std::max(ranges[i].first, base);
+        const size_t end = std::min(ranges[i].second, limit);
+        for (size_t j = start - base; j < end - base; ++j) {
+            chunk[j] ^= mask;
+        }
+    }
+}
 
 void populate_sygx50_samples(WaveBank& result, const Metadata& meta) {
     result.samples.reserve(meta.records.size());
@@ -93,6 +111,96 @@ WaveBank WaveBank::from_sygx50(const Metadata& meta,
     decode_plain_wave_to_stage1_in_place(
         meta, result.stage1.data(), result.stage1.size());
     result.source_format = decoded.effective_format;
+    populate_sygx50_samples(result, meta);
+    return result;
+}
+
+WaveBank WaveBank::from_sygx50_file(const Metadata& meta,
+                                    const std::string& wave_path,
+                                    std::string* effective_format) {
+    if (has_variant_pcm(meta.layout)) {
+        return from_sygx50_variant_file(meta, wave_path, effective_format);
+    }
+    return from_sygx50(meta, read_file(wave_path), effective_format);
+}
+
+WaveBank WaveBank::from_sygx50_variant_file(
+    const Metadata& meta, const std::string& wave_path,
+    std::string* effective_format, size_t chunk_size) {
+    if (!has_variant_pcm(meta.layout)) {
+        throw std::runtime_error(
+            "chunked wave loading requires a hacked variant layout");
+    }
+    if (chunk_size == 0 || (chunk_size & (chunk_size - 1)) != 0) {
+        throw std::runtime_error(
+            "chunked wave loading requires a power-of-two chunk size");
+    }
+    std::ifstream in(wave_path, std::ios::binary);
+    if (!in) {
+        throw std::runtime_error("cannot open input file: " + wave_path);
+    }
+    in.seekg(0, std::ios::end);
+    const auto end_pos = in.tellg();
+    if (end_pos < 0) {
+        throw std::runtime_error("cannot determine file size: " + wave_path);
+    }
+    const uint64_t total64 = static_cast<uint64_t>(end_pos);
+    if (total64 > std::numeric_limits<size_t>::max()) {
+        throw std::runtime_error("wave file too large for this build: " +
+                                 wave_path);
+    }
+    const size_t total = static_cast<size_t>(total64);
+    in.seekg(0, std::ios::beg);
+
+    // Precompute the same interval sets decode_variant_wave_to_stage1_in_place
+    // uses, then apply them to each streamed chunk.
+    const auto ranges_all = sample_ranges(meta, 0, total);
+    const auto ranges_8 = sample_ranges(meta, 8, total);
+    const auto ranges_16 =
+        meta.layout == RomLayout::TyRus ? sample_ranges(meta, 16, total)
+                                        : std::vector<std::pair<size_t, size_t>>{};
+
+    WaveBank result;
+    const size_t chunk_count = (total + chunk_size - 1) / chunk_size;
+    result.stage1_chunks.resize(chunk_count);
+    result.stage1_chunk_size = chunk_size;
+    result.stage1_chunked_size = total;
+
+    size_t cursor_all = 0;
+    size_t cursor_8 = 0;
+    size_t cursor_16 = 0;
+    for (size_t index = 0; index < chunk_count; ++index) {
+        const size_t base = index * chunk_size;
+        const size_t len = std::min(chunk_size, total - base);
+        auto& chunk = result.stage1_chunks[index];
+        chunk.resize(chunk_size + 1, 0);  // extra pad byte for 16-bit reads
+        if (len != 0) {
+            in.read(reinterpret_cast<char*>(chunk.data()),
+                    static_cast<std::streamsize>(len));
+            if (!in) {
+                throw std::runtime_error("failed to read file: " + wave_path);
+            }
+        }
+        // Variant order: 8-bit unsigned shift, TyRUS 16-bit polarity, then
+        // the shared stage-1 XOR over every sample region.
+        apply_chunk_xor(chunk.data(), base, chunk_size, ranges_8, cursor_8,
+                        0x80u);
+        if (!ranges_16.empty()) {
+            apply_chunk_xor(chunk.data(), base, chunk_size, ranges_16,
+                            cursor_16, 0xFFu);
+        }
+        apply_chunk_xor(chunk.data(), base, chunk_size, ranges_all,
+                        cursor_all, 0xDCu);
+    }
+    for (size_t index = 0; index < chunk_count; ++index) {
+        auto& chunk = result.stage1_chunks[index];
+        chunk[chunk_size] =
+            index + 1 < chunk_count ? result.stage1_chunks[index + 1][0] : 0;
+    }
+    result.source_format = "variant-pcm";
+    if (effective_format != nullptr) {
+        *effective_format = result.source_format;
+    }
     populate_sygx50_samples(result, meta);
     return result;
 }

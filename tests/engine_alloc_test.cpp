@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <numeric>
 #include <vector>
@@ -2074,6 +2075,91 @@ TEST_CASE("Variant WaveBank move and in-place load match stage-1 decode") {
     const auto probe = sxg::Metadata::parse(raw);
     raw[probe.section_offsets[16] + 16 + 13] |= 0x80;
     check_bank(sxg::Metadata::parse(raw));
+}
+
+TEST_CASE("Chunked variant WaveBank load and render match contiguous") {
+    using sxg::RomLayout;
+    std::vector<uint8_t> wave(512);
+    for (size_t i = 0; i < wave.size(); ++i) {
+        wave[i] = static_cast<uint8_t>((i * 7 + 3) & 0xFF);
+    }
+    const auto path = std::filesystem::temp_directory_path() /
+                      "sxg_variant_chunked_wave_test.bin";
+    sxg::write_file(path.string(), wave);
+    struct TempFile {
+        std::filesystem::path path;
+        ~TempFile() {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    } cleanup{path};
+
+    auto make_meta = [&](RomLayout layout, bool vampire_8bit) {
+        auto raw = make_variant_layout_metadata(layout);
+        if (vampire_8bit) {
+            const auto probe = sxg::Metadata::parse(raw);
+            raw[probe.section_offsets[16] + 16 + 13] |= 0x80;
+        }
+        return sxg::Metadata::parse(raw);
+    };
+    for (RomLayout layout : {RomLayout::Sxg2018Ru, RomLayout::TyRus,
+                             RomLayout::Vampire, RomLayout::Ymf724}) {
+        for (bool vampire_8bit : {false, true}) {
+            if (vampire_8bit && layout != RomLayout::Vampire) continue;
+            const auto meta = make_meta(layout, vampire_8bit);
+            const auto decoded = sxg::decode_wave(meta, wave, "auto");
+            const auto expected =
+                sxg::decode_plain_from_stage1(meta, decoded.bytes);
+            auto contiguous = sxg::bank::WaveBank::from_sygx50(meta, wave);
+            REQUIRE(contiguous.stage1_size() == expected.size());
+            for (size_t chunk_size : {size_t{16}, size_t{64}, size_t{256}}) {
+                auto bank = sxg::bank::WaveBank::from_sygx50_variant_file(
+                    meta, path.string(), nullptr, chunk_size);
+                REQUIRE(bank.has_chunked_stage1());
+                CHECK(bank.stage1_data() == nullptr);
+                REQUIRE(bank.stage1_size() == expected.size());
+                std::vector<uint8_t> got;
+                got.reserve(expected.size());
+                for (const auto& chunk : bank.stage1_chunks) {
+                    const size_t take = std::min(
+                        chunk_size, expected.size() - got.size());
+                    got.insert(got.end(), chunk.begin(), chunk.begin() + take);
+                }
+                CHECK(got == expected);
+                for (size_t i = 0; i + 1 < bank.stage1_chunks.size(); ++i) {
+                    CHECK(bank.stage1_chunks[i][chunk_size] ==
+                          bank.stage1_chunks[i + 1][0]);
+                }
+            }
+        }
+    }
+
+    const auto meta = make_meta(RomLayout::Vampire, false);
+    auto contiguous = sxg::bank::WaveBank::from_sygx50(meta, wave);
+    auto chunked = sxg::bank::WaveBank::from_sygx50_variant_file(
+        meta, path.string(), nullptr, 16);
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    auto render_with = [&](const sxg::bank::WaveBank& bank) {
+        sxg::NativeEngine engine;
+        engine.configure(params, render, bank, &meta);
+        engine.set_sample_rate(44100);
+        engine.control_change(0, 91, 0);
+        engine.control_change(0, 93, 0);
+        REQUIRE(engine.note_on(0, 60, 100, 0, 0, 0));
+        std::vector<int16_t> pcm(4096 * 2);
+        for (int block = 0; block < 8; ++block) {
+            engine.render_block(512, pcm.data() + block * 512 * 2);
+        }
+        return pcm;
+    };
+    const auto contiguous_pcm = render_with(contiguous);
+    const auto chunked_pcm = render_with(chunked);
+    CHECK(contiguous_pcm == chunked_pcm);
+    CHECK(std::any_of(contiguous_pcm.begin(), contiguous_pcm.end(),
+                      [](int16_t sample) { return sample != 0; }));
 }
 
 TEST_CASE("Variant drum descriptors decode layout-specific fields") {

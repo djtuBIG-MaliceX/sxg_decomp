@@ -673,8 +673,8 @@ int cmd_native_render(const std::string& meta_path, const std::string& wave_path
         return cmd_sgp2_render(meta_path, wave_path, midi_path, out_path, rate, 32);
     }
     auto meta = sxg::Metadata::parse(meta_probe);
-    auto wave_bank = sxg::bank::WaveBank::from_sygx50(
-        meta, sxg::read_file(wave_path));
+    auto wave_bank =
+        sxg::bank::WaveBank::from_sygx50_file(meta, wave_path);
     auto param_tables = sxg::load_param_tables("native/sxg_param_tables.bin");
     auto static_tables = sxg::load_static_tables("native/sxg_tables.bin");
     sxg::NativeConfig config;

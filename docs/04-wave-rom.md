@@ -608,7 +608,12 @@ samples (centered at `0x80`) where a record's format bit 7 is set. Native
 For playback, `WaveBank::from_sygx50` converts variant PCM directly to the
 engine's stage-1 view in place and stores only `stage1` (the plain `pcm` copy
 is SGP2-only), avoiding multi-gigabyte duplication for the ~1.44 GB VampireXG
-`.bsm`. `WaveBank::from_sygx50_variant_in_place` exposes a non-owning view for
+`.bsm`. The file-backed frontends (`sxg_native_play`, `sxg_native_tool
+native-render`, CLAP/VST2) use `WaveBank::from_sygx50_file`, which streams
+variant PCM into fixed-size stage-1 chunks (4 MiB default) and applies the
+same XOR transform per chunk so 32-bit hosts do not need one contiguous
+wave-sized allocation. The engine reads chunked banks through the chunk
+table; `WaveBank::from_sygx50_variant_in_place` exposes a non-owning view for
 frontends that own the buffer, which the WebAssembly ABI uses to adopt the
 caller's wasm-heap wave allocation without copying it.
 

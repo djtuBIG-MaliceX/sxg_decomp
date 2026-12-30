@@ -111,7 +111,8 @@ public:
                    const Metadata* metadata = nullptr);
     // Canonical wave-bank load path shared with Sgp2Engine. NativeEngine uses
     // WaveBank::stage1 (the S-YXG50 renderer view) and keeps a pointer to the
-    // caller-owned bank's stage1 storage.
+    // caller-owned bank's stage1 storage (or its chunk table for large
+    // variant banks).
     void configure(const ParamTables& param_tables,
                    const StaticTables& render_tables,
                    const bank::WaveBank& wave_bank,
@@ -247,6 +248,7 @@ private:
     std::array<VoiceParamState, 512> spare_{};
     VoiceRenderTables render_tables_{};
     VoiceRenderEnv env_{};
+    std::vector<const uint8_t*> wave_chunks_;
     ReverbState reverb_{};
     std::vector<float> reverb_buffer_;
     std::vector<uint8_t> qs300_bulk_;
