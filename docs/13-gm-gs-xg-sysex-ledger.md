@@ -103,8 +103,8 @@ applies in TG300B mode.
 | 74 | 4A | Brightness | — | △ | ○ | rec | 40H / 64 | DONE | DONE | SGP2 updates filter cutoff (CC74). |
 | 75 | 4B | Decay time | — | — | — | rec | 40H (GM2) | DONE | DONE | Controller table leaves 75 unmarked; GM2 lists it recommended (initial 64). Both engines handle CC75 decay. |
 | 76 | 4C | Vibrato rate | — | — | — | rec | 40H (GM2) | DONE | DONE | Controller table leaves 76 unmarked; GM2 lists it recommended. |
-| 77 | 4D | Vibrato depth | — | — | — | rec | 40H (GM2) | DONE | DONE | SGP2 applies depth for values >64 (default 0 is equivalent no-vibrato); reset sets 0 rather than 64. |
-| 78 | 4E | Vibrato delay | — | — | — | rec | 40H (GM2) | DONE | DONE | SGP2 consumes delay at voice start (not live on sounding voices); reset sets 0 rather than 64. |
+| 77 | 4D | Vibrato depth | — | — | — | rec | 40H (GM2) | DONE | DONE | XG Table 3-7 default 40H (64) now applied by both NativeEngine and Sgp2Engine resets. SGP2 applies depth for values >64; reset restores 64. |
+| 78 | 4E | Vibrato delay | — | — | — | rec | 40H (GM2) | DONE | DONE | XG Table 3-7 default 40H (64) now applied by both engines; SGP2's default 64 preserves element leaf LFO delay (CC78<64 clamps it), and delay is consumed at voice start. |
 | 84 | 54 | Portamento control | — | ○ | ○ | — | — | DONE | PARTIAL | Native stores the CC84 source key and glides from it. SGP2 CC84 only resets the portamento source note (next note jumps); the CC84 value is not used as a source key. |
 | 91 | 5B | Reverb send level | — | ○ | ○ | req | reverb 28H / 40 | DONE | DONE | Active voices refreshed. |
 | 93 | 5D | Chorus send level | — | ○ | ○ | req | chorus 00H / 0 | DONE | DONE | Active voices refreshed. |

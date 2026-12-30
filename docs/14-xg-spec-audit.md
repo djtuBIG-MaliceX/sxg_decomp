@@ -95,6 +95,10 @@ Audio-residual caveats for features marked DONE are tracked in
 
 ## 5. Multi Part parameter detail (`08 nn`; v1 Table 3-7 pp.32–34; v2 §3.2.1.7 pp.33–49, Chart 5 pp.99–101)
 
+Both engines reset all 16 parts to the Table 3-7 defaults (including part 10
+element reserve 0 / Bank MSB 7F / part mode 2, CC76/77/78 = 40H, and velocity
+limit low 00H) and mirror the values in the raw XG multipart state.
+
 | Addresses | Feature | N | S |
 |---|---|---|---|
 | `00` | Element reserve (spec 0–32; driver observed clamp 0–64, sum ≤512) | DONE | DONE |

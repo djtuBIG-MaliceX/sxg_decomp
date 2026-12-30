@@ -160,7 +160,7 @@ private:
         std::array<int, 12> scale_tuning{};
         int velocity_sense_depth = 64;
         int velocity_sense_offset = 64;
-        int velocity_limit_low = 1;
+        int velocity_limit_low = 0;  // XG spec Table 3-7 default 00
         int velocity_limit_high = 127;
         int note_limit_low = 0;
         int note_limit_high = 127;
@@ -187,8 +187,8 @@ private:
         int data_entry_lsb = 0;      // CC38 latch for active RPN/NRPN
         int modulation = 0;
         int vibrato_rate = 64;      // CC76, default 64
-        int vibrato_depth = 0;      // CC77
-        int vibrato_delay = 0;      // CC78
+        int vibrato_depth = 64;     // CC77, default 64 (XG center)
+        int vibrato_delay = 64;     // CC78, default 64 (XG center)
         int filter_cutoff = 64;     // CC74, center 64
         int filter_resonance = 64;  // CC71, center 64
         int reverb_send = 40;

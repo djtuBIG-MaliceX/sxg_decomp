@@ -1223,22 +1223,91 @@ int lfo_pitch_controller_depth_index(const PartState& p, int note,
     return pitch_table[static_cast<size_t>(v) & 0x7Fu];
 }
 
-int lfo_pitch_base_depth_index(const PartState& p, const uint8_t* elem,
-                               bool xg_mode) {
-    if (elem == nullptr) return 0;
+// Driver sub_32A77 target depth branch and fade step for the base pitch LFO.
+// 0.022 s per work-item tick matches the measured original/VST onset for
+// part and element vibrato delays.
+constexpr float kLfoBaseTickSeconds = 0.022f;
+
+struct LfoBaseSetup {
+    uint16_t delay_units = 0;
+    uint8_t target_depth = 0;
+    uint8_t fade_step = 0;
+    bool immediate = true;
+};
+
+LfoBaseSetup lfo_base_setup(const PartState& p, const uint8_t* elem,
+                            bool xg_mode) {
+    LfoBaseSetup out;
+    if (elem == nullptr) return out;
+    // sub_32A77: descriptor byte 8 delay in ~10 ms units (n*3/4 + 3),
+    // combined with the part vibrato delay table (byte_4DF90).
+    int elem_delay = 0;
+    if (elem[8] != 0) {
+        elem_delay = ((3 * static_cast<int>(elem[8])) >> 2) + 3;
+    }
+    const int part_delay =
+        static_cast<int>(p.vibrato_delay) & 0x7F;
+    const int part_table =
+        static_cast<int>(kLfoDelayTable[static_cast<size_t>(part_delay)]);
+    int delay = elem_delay;
+    if (part_delay < 64) {
+        delay = std::min(elem_delay, part_table);
+    } else if (part_delay > 64) {
+        delay = std::max(elem_delay, part_table);
+    }
+    out.delay_units = static_cast<uint16_t>(std::max(0, delay));
+
     const uint8_t* vib_table =
         xg_mode ? kLfoVibratoDepthXG : kLfoVibratoDepthGS;
     const int v8 = vib_table[static_cast<size_t>(p.vibrato_depth) & 0x7Fu];
     const int v9 = static_cast<int>(elem[10]);
-    int depth98;
-    if (v8 >= v9 || (elem[5] & 7u) >= 2u) {
-        depth98 = (2 * v8) & 0xFF;
-    } else {
+    const bool doubled = v8 >= v9 || (elem[5] & 7u) >= 2u;
+    int target;
+    if (doubled) {
+        target = (2 * v8) & 0xFF;
+    } else if (xg_mode) {
         int tmp = v9 + v8;
         if (tmp < 0) tmp = 0;
-        depth98 = tmp & 0xFF;
+        target = tmp & 0xFF;
+    } else {
+        // GS mode keeps the descriptor depth directly (sub_32A77).
+        target = v9 & 0xFF;
     }
-    return kLfoMinPitchDepth[static_cast<size_t>(depth98)];
+    int step = target / (static_cast<int>(elem[9]) + 1);
+    if (step == 0) step = 1;
+    const int max_step = doubled ? 5 : 20;
+    if (step > max_step) step = max_step;
+    out.target_depth = static_cast<uint8_t>(target);
+    out.fade_step = static_cast<uint8_t>(step);
+    out.immediate = (delay == 0 && elem[9] == 0);
+    return out;
+}
+
+// Current work-item +100 base pitch depth after delay countdown and fade
+// increments (sub_3245E). State 0 counts the delay down and transitions to
+// the fade on the tick where it reaches zero; each tick after that adds the
+// fade step up to the target.
+uint8_t lfo_base_depth_at(const LfoBaseSetup& setup, float elapsed_seconds) {
+    if (setup.immediate || setup.target_depth == 0) {
+        return setup.target_depth;
+    }
+    if (!(elapsed_seconds > 0.0f)) return 0;
+    const float adjusted = elapsed_seconds + 1e-4f;
+    const int ticks =
+        static_cast<int>(adjusted / kLfoBaseTickSeconds);
+    if (ticks <= 0) return 0;
+    int increments;
+    if (setup.delay_units > 0) {
+        if (ticks < static_cast<int>(setup.delay_units)) return 0;
+        increments = ticks - static_cast<int>(setup.delay_units) + 1;
+    } else {
+        increments = ticks;
+    }
+    const int value = increments * static_cast<int>(setup.fade_step);
+    if (value >= static_cast<int>(setup.target_depth)) {
+        return setup.target_depth;
+    }
+    return static_cast<uint8_t>(value);
 }
 
 int lfo_speed_index(const PartState& p, const uint8_t* elem) {
@@ -1260,23 +1329,11 @@ int lfo_speed_index(const PartState& p, const uint8_t* elem) {
     return kLfoSpeedMap[static_cast<size_t>(v) & 0x3Fu];
 }
 
-bool lfo_base_depth_enabled(const PartState& p, float elapsed_seconds) {
-    if (p.vibrato_delay <= 64) return true;
-    // sub_32A77 uses byte_4DF90[part+23] as the vibrato delay index.
-    // 0.022 s per table step matches original/VST onset for 65..127.
-    const float delay =
-        0.022f * static_cast<float>(
-            kLfoDelayTable[static_cast<size_t>(p.vibrato_delay) & 0x7Fu]);
-    return elapsed_seconds >= delay;
-}
-
-int lfo_pitch_depth_index(const PartState& p, const uint8_t* elem, int note,
-                          bool xg_mode, bool is_drum,
-                          bool base_enabled = true) {
+int lfo_pitch_depth_index(const PartState& p, int note, bool xg_mode,
+                          bool is_drum, uint8_t base_depth) {
     const int mapped = lfo_pitch_controller_depth_index(p, note, xg_mode);
-    const int base = (!is_drum && base_enabled)
-                         ? lfo_pitch_base_depth_index(p, elem, xg_mode)
-                         : 0;
+    const int base =
+        is_drum ? 0 : static_cast<int>(kLfoMinPitchDepth[base_depth]);
     return mapped > base ? mapped : base;
 }
 
@@ -1385,7 +1442,7 @@ uint32_t envelope_rate_scale(int rate_hz);
 void init_note_template(VoiceParamState& v, uint32_t rate_scale,
                         const uint8_t* elem, int note, const PartState& part,
                         int velocity, const ParamTables& tables,
-                        bool xg_mode, bool is_drum) {
+                        bool xg_mode, bool is_drum, uint8_t lfo_base_depth) {
     v.bytes.fill(0);
     const struct { int off; uint32_t value; } fields[] = {
         {24, 0x000800C2u}, {60, 0x000073B0u}, {64, 0x03FF0000u},
@@ -1473,8 +1530,7 @@ void init_note_template(VoiceParamState& v, uint32_t rate_scale,
         const int amp_depth = lfo_amp_depth_index(part, elem, note);
         const int filter_depth = lfo_filter_depth_index(part, elem, note);
         const int pitch_depth = lfo_pitch_depth_index(
-            part, elem, note, xg_mode, is_drum,
-            lfo_base_depth_enabled(part, 0.0f));
+            part, note, xg_mode, is_drum, lfo_base_depth);
         put_u32(v, 344, static_cast<uint32_t>(pitch_depth));
         put_u32(v, 348, static_cast<uint32_t>(32 * amp_depth));
         put_u32(v, 352, static_cast<uint32_t>(4 * filter_depth));
@@ -4138,7 +4194,10 @@ void NativeEngine::configure(const ParamTables& param_tables,
     voice_porta_accum_.fill(0);
     voice_porta_active_.fill(0);
     voice_lfo_phase_.fill(0.0f);
-    voice_lfo_delay_.fill(0.0f);
+    voice_lfo_base_delay_.fill(0);
+    voice_lfo_base_target_.fill(0);
+    voice_lfo_base_step_.fill(0);
+    voice_lfo_base_immediate_.fill(0);
     for (auto& st : filter_eg_) st = FilterEgState{};
     for (auto& st : pitch_eg_) st = PitchEgState{};
     eg_tick_index_ = 0;
@@ -4232,7 +4291,10 @@ void NativeEngine::reset_voices() {
     voice_porta_accum_.fill(0);
     voice_porta_active_.fill(0);
     voice_lfo_phase_.fill(0.0f);
-    voice_lfo_delay_.fill(0.0f);
+    voice_lfo_base_delay_.fill(0);
+    voice_lfo_base_target_.fill(0);
+    voice_lfo_base_step_.fill(0);
+    voice_lfo_base_immediate_.fill(0);
     for (auto& st : filter_eg_) st = FilterEgState{};
     for (auto& st : pitch_eg_) st = PitchEgState{};
     eg_tick_index_ = 0;
@@ -4282,14 +4344,6 @@ void NativeEngine::set_sample_rate(int rate_hz) {
             update_effect_config();
         }
     }
-}
-
-int NativeEngine::default_part_reserve(int channel) const {
-    // Driver sub_398B0 byte_516F0 defaults: the XG drum part (logical MIDI
-    // channel 9, internal part 0) reserves 0 voices; every melodic part
-    // reserves 2. Explicit XG element-reserve / GS partial-reserve writes
-    // replace this value per part.
-    return channel == 9 ? 0 : 2;
 }
 
 void NativeEngine::set_polyphony(int voices) {
@@ -5214,18 +5268,10 @@ void NativeEngine::flush_mode_change_notes(int channel) {
 void NativeEngine::reset_all_parts() {
     for (size_t ch = 0; ch < parts_.size(); ++ch) {
         PartState& p = parts_[ch];
-        p.reset_xg();
+        // XG Table 3-7 defaults; part 10 (channel 9) is the drum part with
+        // element reserve 0 and Bank Select MSB 0x7F.
+        p.reset_xg_channel(static_cast<uint8_t>(ch));
         p.allow_extended_pitch_bend = allow_extended_pitch_bend_;
-        p.rcv_channel = static_cast<uint8_t>(ch & 0x0F);
-        p.element_reserve = static_cast<uint8_t>(default_part_reserve(static_cast<int>(ch)));
-    }
-    // XG default for part 10 (channel 9): drum part, drum kit bank, and the
-    // byte_516F0 default element reserve of 0.
-    if (parts_.size() > 9) {
-        parts_[9].part_mode = 2;
-        parts_[9].bank_msb = 0x7F;
-        parts_[9].element_reserve =
-            static_cast<uint8_t>(default_part_reserve(9));
     }
     for (int ch = 0; ch < 16; ++ch) {
         resolve_active_patch(ch);
@@ -5593,10 +5639,15 @@ void NativeEngine::apply_voice_lfo_update(int index, int channel,
             static_cast<uint32_t>(32 * lfo_amp_depth_index(rp, elem, note_i)));
     put_u32(*voice, 352,
             static_cast<uint32_t>(4 * lfo_filter_depth_index(rp, elem, note_i)));
+    const LfoBaseSetup lfo_base{
+        voice_lfo_base_delay_[static_cast<size_t>(index)],
+        voice_lfo_base_target_[static_cast<size_t>(index)],
+        voice_lfo_base_step_[static_cast<size_t>(index)],
+        voice_lfo_base_immediate_[static_cast<size_t>(index)] != 0};
     put_u32(*voice, 344,
             static_cast<uint32_t>(lfo_pitch_depth_index(
-                rp, elem, note_i, voice_mode_ != 0, legacy_drum,
-                lfo_base_depth_enabled(rp, elapsed))));
+                rp, note_i, voice_mode_ != 0, legacy_drum,
+                lfo_base_depth_at(lfo_base, elapsed))));
     if (params_.tables != nullptr) {
         put_u32(*voice, 300,
                 envelope_rate_scale(params_.rate_hz) *
@@ -6825,10 +6876,21 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         if (voice == nullptr) {
             return false;
         }
+        const bool legacy_drum_voice = is_drum && !ext_drum_voice;
+        const LfoBaseSetup lfo_base =
+            lfo_base_setup(part, elem, voice_mode_ != 0);
+        voice_lfo_base_delay_[static_cast<size_t>(voice_index)] =
+            lfo_base.delay_units;
+        voice_lfo_base_target_[static_cast<size_t>(voice_index)] =
+            lfo_base.target_depth;
+        voice_lfo_base_step_[static_cast<size_t>(voice_index)] =
+            lfo_base.fade_step;
+        voice_lfo_base_immediate_[static_cast<size_t>(voice_index)] =
+            lfo_base.immediate ? 1 : 0;
         init_note_template(*voice, envelope_rate_scale(params_.rate_hz), elem,
                            note, part, velocity, *params_.tables,
-                           voice_mode_ != 0, is_drum && !ext_drum_voice);
-        const bool legacy_drum_voice = is_drum && !ext_drum_voice;
+                           voice_mode_ != 0, legacy_drum_voice,
+                           lfo_base_depth_at(lfo_base, 0.0f));
         if ((!is_drum || ext_drum_voice) && elem != nullptr) {
             filter_eg_[static_cast<size_t>(voice_index)] =
                 make_filter_eg(elem, part, note, velocity);
@@ -7344,10 +7406,6 @@ bool NativeEngine::note_on_part(int channel, int note, int velocity,
         voice_instance_[static_cast<size_t>(voice_index)] = note_instance;
         voice_velocity_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(velocity & 0x7F);
         voice_lfo_phase_[static_cast<size_t>(voice_index)] = 0.0f;
-        voice_lfo_delay_[static_cast<size_t>(voice_index)] =
-            (part.vibrato_delay == 64)
-                ? 0.0f
-                : (static_cast<float>(part.vibrato_delay) / 127.0f) * 2.0f;
         voice_sound117_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(sound117);
         voice_sound118_[static_cast<size_t>(voice_index)] = static_cast<uint8_t>(sound118);
         voice_priority_byte_[static_cast<size_t>(voice_index)] =

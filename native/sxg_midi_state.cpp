@@ -35,11 +35,33 @@ void PartState::reset_midi() {
     velocity_sense_offset = 64;
     note_limit_low = 0;
     note_limit_high = 127;
-    velocity_limit_low = 1;
+    velocity_limit_low = 0;
     velocity_limit_high = 127;
     dry_level = 127;
     scale_tuning.fill(0);
     xg_raw.fill(0);
+    // XG Multi Part defaults (XG spec Table 3-7, v1 pp.32-34).
+    xg_raw[0x00] = 2;      // Element Reserve (part 10 = 0)
+    xg_raw[0x01] = 0;      // Bank Select MSB (part 10 = 0x7F)
+    xg_raw[0x02] = 0;      // Bank Select LSB
+    xg_raw[0x03] = 0;      // Program Number
+    xg_raw[0x04] = 0;      // Rcv Channel (part number; overridden per part)
+    xg_raw[0x05] = 1;      // Mono/Poly Mode: Poly
+    xg_raw[0x06] = 1;      // Same Note Number Key On Assign: Multi
+    xg_raw[0x07] = 0;      // Part Mode: Normal (part 10 = 2)
+    xg_raw[0x08] = 0x40;   // Note Shift center
+    xg_raw[0x09] = 0x08;   // Detune nibble pack high (0x80 center)
+    xg_raw[0x0A] = 0x00;   // Detune nibble pack low
+    xg_raw[0x0B] = 0x64;   // Volume 100
+    xg_raw[0x0C] = 0x40;   // Velocity Sense Depth
+    xg_raw[0x0D] = 0x40;   // Velocity Sense Offset
+    xg_raw[0x0E] = 0x40;   // Pan center
+    xg_raw[0x0F] = 0x00;   // Note Limit Low
+    xg_raw[0x10] = 0x7F;   // Note Limit High
+    xg_raw[0x11] = 0x7F;   // Dry Level
+    xg_raw[0x12] = 0x00;   // Chorus Send
+    xg_raw[0x13] = 0x28;   // Reverb Send 40
+    xg_raw[0x14] = 0x00;   // Variation Send
     // XG Multi Part defaults used by receive switches and controller matrices.
     for (int i = 0x15; i <= 0x1C; ++i) xg_raw[static_cast<size_t>(i)] = 64;
     xg_raw[0x1D] = 64; xg_raw[0x1E] = 64; xg_raw[0x1F] = 64;
@@ -58,7 +80,7 @@ void PartState::reset_midi() {
     xg_raw[0x63] = 64; xg_raw[0x64] = 0; xg_raw[0x65] = 0; xg_raw[0x66] = 0;
     xg_raw[0x67] = 0; xg_raw[0x68] = 0;
     xg_raw[0x69] = 64; xg_raw[0x6A] = 64; xg_raw[0x6B] = 64; xg_raw[0x6C] = 64;
-    xg_raw[0x6D] = 1; xg_raw[0x6E] = 127;
+    xg_raw[0x6D] = 0; xg_raw[0x6E] = 127;
     volume = kDefaultVolume;
     expression = 127;
     pan = 64;
@@ -105,6 +127,29 @@ void PartState::reset_gm() {
 
 void PartState::reset_gs() {
     reset_midi();
+}
+
+void PartState::reset_xg_channel(uint8_t channel) {
+    reset_xg();
+    const uint8_t part = static_cast<uint8_t>(channel & 0x0F);
+    const bool drum_part = part == 9;
+    if (drum_part) {
+        bank_msb = 0x7F;
+        part_mode = 2;
+    }
+    rcv_channel = part;
+    element_reserve = drum_part ? 0 : 2;
+    xg_raw[0x00] = element_reserve;
+    xg_raw[0x01] = bank_msb;
+    xg_raw[0x02] = bank_lsb;
+    xg_raw[0x03] = program;
+    xg_raw[0x04] = rcv_channel;
+    xg_raw[0x05] = mono_poly;
+    xg_raw[0x06] = key_assign;
+    xg_raw[0x07] = part_mode;
+    active_bank_msb = bank_msb;
+    active_bank_lsb = bank_lsb;
+    active_program = program;
 }
 
 void PartState::apply_cc(uint8_t cc, uint8_t value) {
@@ -307,20 +352,20 @@ MidiState::MidiState() {
 }
 
 void MidiState::reset_xg() {
-    for (auto& part : parts) {
-        part.reset_xg();
+    for (size_t ch = 0; ch < parts.size(); ++ch) {
+        parts[ch].reset_xg_channel(static_cast<uint8_t>(ch));
     }
 }
 
 void MidiState::reset_gm() {
-    for (auto& part : parts) {
-        part.reset_gm();
+    for (size_t ch = 0; ch < parts.size(); ++ch) {
+        parts[ch].reset_xg_channel(static_cast<uint8_t>(ch));
     }
 }
 
 void MidiState::reset_gs() {
-    for (auto& part : parts) {
-        part.reset_gs();
+    for (size_t ch = 0; ch < parts.size(); ++ch) {
+        parts[ch].reset_xg_channel(static_cast<uint8_t>(ch));
     }
 }
 

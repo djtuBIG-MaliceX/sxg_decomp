@@ -12,6 +12,36 @@ This ledger tracks the portable native engine. The 32-bit original-driver
 player and `tools/sxg_render.py` are reference oracles, not completed native
 parity.
 
+## 2026-12-30 XG element vibrato delay/fade and Multi Part defaults
+
+- **Root cause (DONE):** `original_9_forRANDOMINSTRUMENTALTOPIC.mid`
+  channel 4 sends NRPN `01 09` (vibrato depth) = 127 before the first note.
+  Program 73 (Flute) element byte 8 = 32 encodes a 27-tick vibrato delay
+  (`sub_32A77`), so the original WDM driver stays flat for ~0.59 s before the
+  base pitch LFO fades in with step 5. `NativeEngine` only gated the part
+  delay table (`lfo_base_depth_enabled`) and ignored element bytes 8/9
+  (delay/fade); `Sgp2Engine` defaulted CC78/CC77 to 0 instead of the XG
+  Table 3-7 center 0x40, so the default CC78=0 clamped the leaf LFO delay
+  down to 1 unit and applied the NRPN depth immediately.
+- **Fix (DONE):** `NativeEngine` now ports `sub_32A77`/`sub_3245E`'s element
+  delay and fade state per voice (`elem[8]` delay, `elem[9]` fade step,
+  part vibrato-delay table combination, 0.022 s per tick) and latches the
+  NRPN/CC77 base depth target at note-on. `Sgp2Engine` defaults
+  `vibrato_rate/depth/delay` to 0x40 (64) and initializes all XG Multi Part
+  Table 3-7 XG-reset defaults (including part 10 element reserve 0/Bank MSB
+  127/part mode 2 and velocity limit low 0x00) in `make_default_part`;
+  `NativeEngine`/`PartState` applies the same Table 3-7 defaults per channel,
+  including `xg_raw` mirrors (part 10 reserve 0, Bank MSB 0x7F, mode 2,
+  receive channel = part index) and velocity limit low 0x00.
+- **Verification:** Added `NativeEngine element vibrato delay/fade gates
+  NRPN depth`, `NativeEngine XG Multi Part reset applies Table 3-7 defaults`,
+  and `SGP2 default vibrato delay honors element LFO delay` regressions
+  (`sxg_engine_alloc_tests` 39 cases passed; `sxg_sgp2_tests` 46 cases passed).
+  Isolated channel-4 program-73 probe: Native and original both remain flat
+  through 0.45 s and ramp in at the same ~0.59 s element delay with matching
+  frequency trajectories; SGP2 default output is bit-identical to explicit
+  CC78=0x40 and differs from CC78=0, matching the SGP2.OLD probe.
+
 ## 2026-12-30 Gated alternate plugin-synth reset (`alternate_plugin_synth_reset`)
 
 - **Implemented (DONE):** added `NativeConfig::alternate_plugin_synth_reset`

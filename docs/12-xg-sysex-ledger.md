@@ -112,7 +112,7 @@ data is `0Y 0Z`).
 | `6A` | Pitch EG Attack Time | 0–127 / 64 | DONE | DONE | |
 | `6B` | Pitch EG Release Level | 0–127 / 64 | DONE | DONE | |
 | `6C` | Pitch EG Release Time | 0–127 / 64 | DONE | DONE | |
-| `6D` | Velocity Limit Low | 1–127 / 1 | DONE | DONE | |
+| `6D` | Velocity Limit Low | 1–127 / 0 (Table 3-7 hex 00; writes clamp 1–127) | DONE | DONE | |
 | `6E` | Velocity Limit High | 1–127 / 127 | DONE | DONE | |
 | `72` | Part EQ Bass Gain (optional) | 0–127 / 64 | OPT | OPT | Stored raw; VST/original ignore audio effect. |
 | `73` | Part EQ Treble Gain (optional) | 0–127 / 64 | OPT | OPT | Stored raw; ignored. |

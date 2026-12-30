@@ -1385,6 +1385,71 @@ TEST_CASE("SGP2 CC73 start level and LFO amplitude preserve attack shape") {
     REQUIRE(rms(lfo_pcm) > rms(plain_pcm) * 0.15);
 }
 
+TEST_CASE("SGP2 default vibrato delay honors element LFO delay") {
+    auto bytes = make_looping_metadata();
+    auto base_meta = sxg::sgp2::Metadata::parse(bytes);
+    const size_t leaf_off = base_meta.param_leaf_block(0);
+    REQUIRE(leaf_off != 0);
+    REQUIRE(leaf_off + 16 <= bytes.size());
+    bytes[leaf_off + 0] = 0x06;  // triangle LFO
+    bytes[leaf_off + 1] = 75;    // period index
+    bytes[leaf_off + 2] = 0;
+    bytes[leaf_off + 3] = 0;     // amp depth
+    bytes[leaf_off + 4] = 5;     // pitch depth
+    bytes[leaf_off + 5] = 0;
+    bytes[leaf_off + 6] = 0;
+    bytes[leaf_off + 7] = 0;
+    bytes[leaf_off + 8] = 32;    // 32 * 10 ms leaf delay
+    bytes[leaf_off + 9] = 0x80;  // fade enable for pitch depth
+    bytes[leaf_off + 10] = 0;
+    bytes[leaf_off + 11] = 0;    // immediate fade after delay
+    for (size_t i = 12; i < 16; ++i) bytes[leaf_off + i] = 0;
+    const auto meta = sxg::sgp2::Metadata::parse(bytes);
+    std::vector<uint8_t> wave(128, 0);
+    for (size_t f = 2; f < 36; ++f) {
+        const double phase = 2.0 * 3.14159265358979323846 *
+                             static_cast<double>((f - 2) % 32) / 32.0;
+        const int16_t value =
+            static_cast<int16_t>(12000.0 * std::sin(phase));
+        wave[f * 2] = static_cast<uint8_t>(value & 0xFF);
+        wave[f * 2 + 1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+    }
+    auto render = [&](int cc78) {
+        sxg::Sgp2Engine engine;
+        engine.configure(meta, wave, 44100, 32);
+        engine.control_change(0, 91, 0);
+        engine.control_change(0, 93, 0);
+        if (cc78 >= 0) engine.control_change(0, 78, cc78);
+        engine.control_change(0, 99, 1);
+        engine.control_change(0, 98, 9);
+        engine.control_change(0, 6, 127);
+        REQUIRE(engine.note_on(0, 60, 100));
+        std::vector<int16_t> pcm(16384 * 2, 0);
+        REQUIRE(engine.render_block(16384, pcm.data()));
+        return pcm;
+    };
+    const auto default_pcm = render(-1);
+    const auto cc78_64 = render(64);
+    const auto cc78_0 = render(0);
+    bool nonzero = false;
+    for (int16_t v : default_pcm) {
+        if (v != 0) nonzero = true;
+    }
+    REQUIRE(nonzero);
+    // XG default CC78 = 64 leaves the leaf delay intact; CC78 = 0 clamps it
+    // down to the 1-unit minimum so modulation starts within 10 ms.
+    REQUIRE(default_pcm == cc78_64);
+    REQUIRE(default_pcm != cc78_0);
+    bool early_diff = false;
+    for (size_t i = 0; i < 8192 * 2; ++i) {
+        if (default_pcm[i] != cc78_0[i]) {
+            early_diff = true;
+            break;
+        }
+    }
+    REQUIRE(early_diff);
+}
+
 TEST_CASE("SGP2 mono mode reuses voice slots and restores the previous key") {
     auto bytes = make_metadata();
     auto le32_at = [&](size_t off) {

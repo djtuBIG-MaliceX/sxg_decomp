@@ -41,7 +41,7 @@ struct PartState {
     uint8_t velocity_sense_offset = 64;
     uint8_t note_limit_low = 0;
     uint8_t note_limit_high = 127;
-    uint8_t velocity_limit_low = 1;
+    uint8_t velocity_limit_low = 0;
     uint8_t velocity_limit_high = 127;
     uint8_t dry_level = 127;
     std::array<int8_t, 12> scale_tuning{};
@@ -93,6 +93,9 @@ struct PartState {
     void reset_xg();
     void reset_gm();
     void reset_gs();
+    // XG Table 3-7 per-part defaults (channel-specific reserve, bank,
+    // receive channel, and part 10 drum-mode state).
+    void reset_xg_channel(uint8_t channel);
     void apply_cc(uint8_t cc, uint8_t value);
     void apply_registered_parameter();
     void apply_program(uint8_t value);

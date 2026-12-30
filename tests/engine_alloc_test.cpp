@@ -571,7 +571,9 @@ std::vector<uint8_t> make_native_melodic_split_metadata(
 std::vector<uint8_t> make_native_melodic_metadata(uint8_t release_byte = 0,
                                                   int pitch_center = 0,
                                                   uint8_t vibrato_depth = 0,
-                                                  bool lsb_rows = false) {
+                                                  bool lsb_rows = false,
+                                                  uint8_t element_delay = 0,
+                                                  uint8_t element_fade = 0) {
     std::array<uint32_t, 17> sizes{};
     sizes[8] = 128;         // XG bank MSB map
     sizes[9] = lsb_rows ? 128 : 0;  // XG bank LSB map
@@ -608,6 +610,8 @@ std::vector<uint8_t> make_native_melodic_metadata(uint8_t release_byte = 0,
     elem[2] = 127;  // key high
     elem[3] = 0;    // velocity low
     elem[4] = 127;  // velocity high
+    elem[8] = element_delay;
+    elem[9] = element_fade;
     elem[10] = vibrato_depth;
     elem[66] = static_cast<uint8_t>(pitch_center);
     elem[72] = release_byte;
@@ -1025,6 +1029,160 @@ TEST_CASE("NativeEngine NRPN 01 0A vibrato delay gates base pitch LFO") {
     const uint32_t delayed = render_depth(127);
     CHECK(immediate > 0);
     CHECK(delayed < immediate);
+}
+
+TEST_CASE("NativeEngine element vibrato delay/fade gates NRPN depth") {
+    sxg::ParamTables params = sxg::parse_param_tables(
+        sxg::embedded::param_tables, sxg::embedded::param_tables_size);
+    sxg::StaticTables render = sxg::parse_static_tables(
+        sxg::embedded::static_tables, sxg::embedded::static_tables_size);
+    std::vector<uint8_t> wave(64, 0);
+    auto find_voice = [](sxg::NativeEngine& engine) {
+        for (int i = 0; i < 512; ++i) {
+            if ((engine.params().active_mask[static_cast<size_t>(i >> 5)] &
+                 (1u << (i & 31))) != 0 &&
+                engine.params().voices[static_cast<size_t>(i)] != nullptr) {
+                return i;
+            }
+        }
+        return -1;
+    };
+    auto raw_depth = [](const sxg::VoiceParamState* voice) {
+        uint32_t depth = 0;
+        std::memcpy(&depth, voice->bytes.data() + 344, sizeof(depth));
+        return depth;
+    };
+
+    // Program 73 (Flute) element byte 8 = 32 gives a 27-tick delay
+    // (0.594 s) before the NRPN 01 09 base depth begins fading in.
+    auto delay_meta = sxg::Metadata::parse(
+        make_native_melodic_metadata(0, 0, 1, false, 32, 0));
+    auto delayed = std::make_unique<sxg::NativeEngine>();
+    delayed->configure(params, render, wave, &delay_meta);
+    delayed->set_sample_rate(44100);
+    delayed->set_lag_free_controllers(true);
+    delayed->control_change(0, 99, 1);
+    delayed->control_change(0, 98, 0x09);
+    delayed->control_change(0, 6, 127);
+    REQUIRE(delayed->note_on(0, 60, 100, 0, 0, 0));
+    const int delayed_voice = find_voice(*delayed);
+    REQUIRE(delayed_voice >= 0);
+    const auto* delayed_state =
+        delayed->params().voices[static_cast<size_t>(delayed_voice)];
+    CHECK(raw_depth(delayed_state) == 0);
+    std::vector<int16_t> pcm(512 * 2, 0);
+    for (int i = 0; i < 40; ++i) delayed->render_block(512, pcm.data());
+    CHECK(raw_depth(delayed_state) == 0);  // 0.464 s < 0.594 s
+    for (int i = 0; i < 20; ++i) delayed->render_block(512, pcm.data());
+    CHECK(raw_depth(delayed_state) > 0);   // 0.696 s, fade has started
+
+    // Element byte 8 = 8 -> 9-tick delay, byte 9 = 4 -> step 5 to target
+    // 30; the base depth steps through intermediate values to the target.
+    auto fade_meta = sxg::Metadata::parse(
+        make_native_melodic_metadata(0, 0, 3, false, 8, 4));
+    auto fading = std::make_unique<sxg::NativeEngine>();
+    fading->configure(params, render, wave, &fade_meta);
+    fading->set_sample_rate(44100);
+    fading->set_lag_free_controllers(true);
+    fading->control_change(0, 99, 1);
+    fading->control_change(0, 98, 0x09);
+    fading->control_change(0, 6, 70);
+    REQUIRE(fading->note_on(0, 60, 100, 0, 0, 0));
+    const int fade_voice = find_voice(*fading);
+    REQUIRE(fade_voice >= 0);
+    const auto* fade_state = fading->params().voices[static_cast<size_t>(fade_voice)];
+    CHECK(raw_depth(fade_state) == 0);
+    for (int i = 0; i < 17; ++i) fading->render_block(512, pcm.data());
+    CHECK(raw_depth(fade_state) == 0);  // 0.197 s < 9 * 0.022 s
+    fading->render_block(512, pcm.data());
+    const uint32_t first_step = raw_depth(fade_state);
+    CHECK(first_step > 0);
+    for (int i = 0; i < 12; ++i) fading->render_block(512, pcm.data());
+    CHECK(raw_depth(fade_state) > first_step);
+}
+
+TEST_CASE("NativeEngine XG Multi Part reset applies Table 3-7 defaults") {
+    ConfiguredEngine fixture;
+    auto& engine = fixture.engine;
+    auto check_part = [](const sxg::PartState& p, uint8_t ch) {
+        const bool drum = ch == 9;
+        CHECK(p.element_reserve == (drum ? 0 : 2));
+        CHECK(p.bank_msb == (drum ? 0x7F : 0));
+        CHECK(p.bank_lsb == 0);
+        CHECK(p.program == 0);
+        CHECK(p.rcv_channel == ch);
+        CHECK(p.mono_poly == 1);
+        CHECK(p.key_assign == 1);
+        CHECK(p.part_mode == (drum ? 2 : 0));
+        CHECK(p.note_shift == 0);
+        CHECK(p.detune == 0);
+        CHECK(p.velocity_sense_depth == 64);
+        CHECK(p.velocity_sense_offset == 64);
+        CHECK(p.volume == 100);
+        CHECK(p.pan == 64);
+        CHECK(p.note_limit_low == 0);
+        CHECK(p.note_limit_high == 127);
+        CHECK(p.velocity_limit_low == 0);
+        CHECK(p.velocity_limit_high == 127);
+        CHECK(p.dry_level == 127);
+        CHECK(p.chorus_send == 0);
+        CHECK(p.reverb_send == 40);
+        CHECK(p.variation_send == 0);
+        CHECK(p.vibrato_rate == 64);
+        CHECK(p.vibrato_depth == 64);
+        CHECK(p.vibrato_delay == 64);
+        CHECK(p.brightness == 64);
+        CHECK(p.resonance == 64);
+        CHECK(p.attack_time == 64);
+        CHECK(p.decay_time == 64);
+        CHECK(p.release_time == 64);
+        CHECK(p.pitch_bend_range == 2);
+        std::array<int8_t, 12> scale{};
+        CHECK(p.scale_tuning == scale);
+
+        std::array<uint8_t, 0x70> expected{};
+        expected[0x00] = static_cast<uint8_t>(drum ? 0 : 2);
+        expected[0x01] = static_cast<uint8_t>(drum ? 0x7F : 0);
+        expected[0x04] = ch;
+        expected[0x05] = 1;
+        expected[0x06] = 1;
+        expected[0x07] = static_cast<uint8_t>(drum ? 2 : 0);
+        expected[0x08] = 0x40;
+        expected[0x09] = 0x08;
+        expected[0x0B] = 0x64;
+        expected[0x0C] = 0x40;
+        expected[0x0D] = 0x40;
+        expected[0x0E] = 0x40;
+        expected[0x10] = 0x7F;
+        expected[0x11] = 0x7F;
+        expected[0x13] = 0x28;
+        for (int i = 0x15; i <= 0x1C; ++i) expected[i] = 64;
+        expected[0x1D] = expected[0x1E] = expected[0x1F] = 64;
+        expected[0x20] = 0x0A;
+        expected[0x23] = 0x42;
+        expected[0x24] = expected[0x25] = 64;
+        for (int i = 0x30; i <= 0x40; ++i) expected[i] = 1;
+        for (int i = 0x41; i <= 0x4C; ++i) expected[i] = 64;
+        expected[0x4D] = expected[0x4E] = expected[0x4F] = 64;
+        expected[0x53] = expected[0x54] = expected[0x55] = 64;
+        expected[0x59] = 0x10;
+        expected[0x5A] = expected[0x5B] = expected[0x5C] = 64;
+        expected[0x60] = 0x11;
+        expected[0x61] = expected[0x62] = expected[0x63] = 64;
+        expected[0x69] = expected[0x6A] = expected[0x6B] = expected[0x6C] = 64;
+        expected[0x6E] = 0x7F;
+        CHECK(p.xg_raw == expected);
+    };
+    for (uint8_t ch = 0; ch < 16; ++ch) {
+        check_part(engine.part(ch), ch);
+    }
+    // XG System On restores the same defaults after parameter edits.
+    engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x08, 0x00, 0x0B, 0x10, 0xF7});
+    CHECK(engine.part(0).volume == 0x10);
+    engine.sysex({0xF0, 0x43, 0x10, 0x4C, 0x00, 0x00, 0x7E, 0x00, 0xF7});
+    for (uint8_t ch = 0; ch < 16; ++ch) {
+        check_part(engine.part(ch), ch);
+    }
 }
 
 TEST_CASE("NativeEngine XG RPN/NRPN missing handlers") {

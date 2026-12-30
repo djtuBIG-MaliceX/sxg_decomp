@@ -623,12 +623,35 @@ Sgp2Engine::Part Sgp2Engine::make_default_part(int channel) const {
     p.rcv_channel = static_cast<uint8_t>(p.channel);
     // GM/XG default channel-10 drum bank; other parts default to bank 0.
     const bool drum_channel = p.channel == 9;
+    p.element_reserve = drum_channel ? 0 : 2;
     p.bank_msb = p.active_bank_msb = drum_channel ? 0x7F : 0;
     p.bank_lsb = p.active_bank_lsb = 0;
     p.program = 0;
-    p.gs_part_mode = (gs_mode_ && drum_channel) ? 2 : 0;
-    // XG Multi Part defaults (same layout as NativeEngine PartState).
+    // XG spec Table 3-7 default Part Mode: normal, part 10 = drum (2).
+    p.gs_part_mode = drum_channel ? 2 : 0;
+    // XG Multi Part defaults (XG spec Table 3-7, v1 pp.32-34).
     p.xg_raw.fill(0);
+    p.xg_raw[0x00] = static_cast<uint8_t>(p.element_reserve);
+    p.xg_raw[0x01] = static_cast<uint8_t>(p.bank_msb);
+    p.xg_raw[0x02] = static_cast<uint8_t>(p.bank_lsb);
+    p.xg_raw[0x03] = static_cast<uint8_t>(p.program);
+    p.xg_raw[0x04] = p.rcv_channel;
+    p.xg_raw[0x05] = 1;  // Mono/Poly Mode: Poly
+    p.xg_raw[0x06] = 1;  // Same Note Number Key On Assign: Multi
+    p.xg_raw[0x07] = static_cast<uint8_t>(p.gs_part_mode);
+    p.xg_raw[0x08] = 0x40;  // Note Shift center
+    p.xg_raw[0x09] = 0x08;  // Detune nibble pack high (0x80 center)
+    p.xg_raw[0x0A] = 0x00;  // Detune nibble pack low
+    p.xg_raw[0x0B] = 0x64;  // Volume 100
+    p.xg_raw[0x0C] = 0x40;  // Velocity Sense Depth
+    p.xg_raw[0x0D] = 0x40;  // Velocity Sense Offset
+    p.xg_raw[0x0E] = 0x40;  // Pan center
+    p.xg_raw[0x0F] = 0x00;  // Note Limit Low
+    p.xg_raw[0x10] = 0x7F;  // Note Limit High
+    p.xg_raw[0x11] = 0x7F;  // Dry Level
+    p.xg_raw[0x12] = 0x00;  // Chorus Send
+    p.xg_raw[0x13] = 0x28;  // Reverb Send 40
+    p.xg_raw[0x14] = 0x00;  // Variation Send
     for (int i = 0x15; i <= 0x1C; ++i) p.xg_raw[static_cast<size_t>(i)] = 64;
     p.xg_raw[0x1D] = 64; p.xg_raw[0x1E] = 64; p.xg_raw[0x1F] = 64;
     p.xg_raw[0x20] = 0x0A; p.xg_raw[0x21] = 0; p.xg_raw[0x22] = 0;
@@ -648,7 +671,7 @@ Sgp2Engine::Part Sgp2Engine::make_default_part(int channel) const {
     p.xg_raw[0x66] = 0;
     p.xg_raw[0x67] = 0; p.xg_raw[0x68] = 0;
     p.xg_raw[0x69] = 64; p.xg_raw[0x6A] = 64; p.xg_raw[0x6B] = 64;
-    p.xg_raw[0x6C] = 64; p.xg_raw[0x6D] = 1; p.xg_raw[0x6E] = 127;
+    p.xg_raw[0x6C] = 64; p.xg_raw[0x6D] = 0; p.xg_raw[0x6E] = 127;
     return p;
 }
 

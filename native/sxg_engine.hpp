@@ -345,7 +345,13 @@ private:
     std::array<int16_t, 512> voice_porta_accum_{};
     std::array<uint8_t, 512> voice_porta_active_{};
     std::array<float, 512> voice_lfo_phase_{};
-    std::array<float, 512> voice_lfo_delay_{};
+    // Driver work-item vibrato delay/fade state (sub_32A77 fields +12,
+    // +97..+100). The current base pitch depth is derived from these and the
+    // elapsed voice time so updates stay block-size independent.
+    std::array<uint16_t, 512> voice_lfo_base_delay_{};
+    std::array<uint8_t, 512> voice_lfo_base_target_{};
+    std::array<uint8_t, 512> voice_lfo_base_step_{};
+    std::array<uint8_t, 512> voice_lfo_base_immediate_{};
     std::array<FilterEgState, 512> filter_eg_{};
     std::array<PitchEgState, 512> pitch_eg_{};
     // Driver sub_35AB7/sub_35D9D per-voice cutoff smoothing state
@@ -500,7 +506,6 @@ private:
     void apply_voice_lfo_update(int index, int channel, float elapsed);
     void run_controller_rotation_tick();
     void advance_controller_scheduler_frames(int frames);
-    int default_part_reserve(int channel) const;
     void reset_xg_effects();
     void reset_effect_dsp();
     void apply_xg_parameter(uint32_t address, const uint8_t* data, size_t len);
