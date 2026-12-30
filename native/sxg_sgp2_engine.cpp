@@ -31,9 +31,11 @@ constexpr uint8_t kSgp2ControllerScale[128] = {
     22, 23, 24, 24, 25, 26, 27, 27, 28, 28, 29, 30, 30, 31, 31, 32,
     33, 33, 34, 35, 37, 38, 38, 39, 40, 41, 41, 43, 44, 46, 47, 48,
     49, 51, 54, 55, 56, 59, 62, 63, 63, 63, 63, 63, 63, 63, 63, 63};
-// Global scaling for the reference level-to-gain lookup, calibrated against
-// the SGP2 reference renderer.
-constexpr double kSgp2SetupGainScale = 4.85;
+// Global scaling for the reference level-to-gain lookup. SGP2.OLD's
+// fixed-point voice/output scaling is equivalent to 4.0 on normalized 16-bit
+// samples (verified with dry probes: its output path has no EQ or limiter,
+// only this static gain).
+constexpr double kSgp2SetupGainScale = 4.0;
 // Reference controller time mapping tables (SGP2.OLD 0x10058D80 /
 // 0x10058E00) applied by helper sub_1000B660 / sub_1000B940.
 constexpr uint16_t kSgp2Cc73AttackLimit[64] = {
@@ -5356,18 +5358,6 @@ bool Sgp2Engine::render_block(int frames, int16_t* stereo_pcm, int ratio,
         chunk_dry_l[f] = left;
         chunk_dry_r[f] = right;
         tick_phase_ = (tick_phase_ + 1) & 63;
-        }
-        // SGP2's dry/effect output is noticeably hotter than the portable
-        // XG engine for the same MIDI material. Attenuate only the SGP2
-        // voices/effect sends here so external PVL/SG buses retain their
-        // calibrated level relative to NativeEngine.
-        constexpr double kSgp2BaseOutputGain = 0.824;
-        for (int f = 0; f < chunk_len; ++f) {
-            chunk_dry_l[f] *= kSgp2BaseOutputGain;
-            chunk_dry_r[f] *= kSgp2BaseOutputGain;
-            reverb_in[f] *= kSgp2BaseOutputGain;
-            chorus_in_l[f] *= kSgp2BaseOutputGain;
-            chorus_in_r[f] *= kSgp2BaseOutputGain;
         }
         if (plugin_bus != nullptr &&
             rendered + chunk_len <= plugin_bus->frames) {

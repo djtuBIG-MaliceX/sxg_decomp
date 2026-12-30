@@ -4092,10 +4092,42 @@ Stages 2-6 of the plan are implemented for `S-YXG2018RU`, `TyRUS`,
   envelope fields: release indices below `0x60` call `apply_voice_param()` for
   parameter 1280 (`release_index | 0x80`) and 1281 (`0xFF`), including
   `sub_16858`'s stage-dependent target/rate snapshot; indices at/above `0x60`
-  (CC72=0 for DigiBell/piano elements) apply the `sub_16D60` spare-tail field
+  (CC72=0 for DigiBell/piano elements) apply the   `sub_16D60` spare-tail field
   snapshot (`target0/1 = current`, `rate0/1 = silence`) and clear the 128-frame
   pending-start delay so the tail renders immediately like the driver spare
   loop. The CC72=0 tiny-note probe pre-render voice state now matches the
   original driver field-for-field, and the regression checks the exact fields
   and zero pending delay. CC73 attack extremes remain matched to `sub_3C1E1`
   (CC73=0/32/64/96/127 probes within a few percent of WDM/VST RMS).
+
+## 2026-12-31 issue #12 SGP2 loudness audit (DONE)
+
+- **No EQ or limiter in SGP2.OLD's VST output path.** The reference chain
+  render (`sub_1002EEB0`/`sub_1002EF60`) zeroes the 3584-byte seven-slice mix
+  buffer, runs the voice mixer (`sub_10036B00` -> linear bus sum
+  `sub_10037B40`) and Effect1 (`sub_1003E200`), then hands the buffer to the
+  output converter (`sub_1004B8D0`/`sub_1004B920`). The converter applies a
+  fixed gain ramp (`sub_1004B7E0`, initialized to 1.0; its setter is not
+  called in the VST path) and writes unclipped floats (`sub_1004BB40` /
+  `sub_1004BDE0`/`sub_1004BE50`); hard ±32768 clipping exists only in the
+  int16 helper paths (`sub_1004B970`/`sub_1004BA40`), which
+  `processReplacing` does not use. The voice mixer is a linear sum; there is
+  no dynamics stage or output EQ. Reference-vs-native probe checks agree:
+  octave-band ratios stay within ±0.1 dB for piano/bass/drum notes 24-84 and
+  for 4-32 voice chords, and RMS ratios stay at 1.000 across velocities
+  16-127, chord sizes 4-32, and XG/GS master volumes 16-127. The S-YXG2006LE
+  "bass" character is in its ROM/voice setup, not an output EQ.
+- **Real cause was a static gain calibration.** The reference voice/output
+  pipeline's fixed-point levels normalize to an effective voice gain of 4.0
+  (its float output converter runs at chip gain 1.0 with a fixed `/8192`
+  scale, and the path has no dynamics or EQ). `Sgp2Engine` carried
+  `kSgp2SetupGainScale = 4.85` plus an empirical
+  `kSgp2BaseOutputGain = 0.824` (effective 3.9964, 0.09% low, producing the
+  residual reference/native ~1.0008 RMS ratio). Folded the calibration into
+  `kSgp2SetupGainScale = 4.0` and removed the post-mix multiplier, so base
+  voices/sends are scaled exactly like SGP2.OLD while external PVL/SG bus
+  planes keep their NativeEngine calibration.
+- **Verification after the final edit:** `sxg_sgp2_tests` (1944 assertions/46
+  cases) and `sxg_plugin_tests` (11111 assertions/8 cases) pass; SGP2 dry
+  probe RMS ratios reference/native are 0.99990-0.99999 on program 0 notes
+  24-84 and program 33 basses (was 1.00044-1.00079).

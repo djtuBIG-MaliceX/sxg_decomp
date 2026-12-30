@@ -59,7 +59,7 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
 | Portable PVL engine | DONE | `native/sxg_pvl_core.c`, `sxg_pvl_engine.*`, `sxg_pvl_simd.h`, `sxg_pvl_data.inc`; reference note sequence bit-exact |
 | Portable SG engine | DONE | `native/sxg_sg_core.c`, `sxg_sg_engine.*`, `sxg_sg_data.inc`; previously verified bit-exact |
 | NativeEngine bus injection | DONE | `PluginBus` injected before effects (internal 3/4 rate at a 44.1 kHz engine clock, one-for-one at other output rates); scale calibrated to command-20 output |
-| Sgp2Engine bus injection | DONE | plane 0 dry, planes 1/2 into the Effect1 reverb/chorus inputs, plane 3 folded into dry at `kPluginVariationToDryGain` because SGP2 has no variation chain; SGP2 base voices scaled 0.8 to match SGP2.OLD |
+| Sgp2Engine bus injection | DONE | plane 0 dry, planes 1/2 into the Effect1 reverb/chorus inputs, plane 3 folded into dry at `kPluginVariationToDryGain` because SGP2 has no variation chain; SGP2 base voices use the reference 4.0 level-to-gain scale to match SGP2.OLD |
 | Composite routing in `sxg_native_play` | DONE | `sxg_plugin_router.*`: eight one-voice PVL engines, allocator, SysEx voice assignment, setup replay/warm-up, reset, SG lazy setup/route mask, hold/sustain forwarding |
 | `config.ini` native PVL/SG switches | DONE | `[native] pvl/sg` default `true` in code and checked-in `config.ini`; `sxg_native_play` `--pvl`/`--no-pvl`, `--sg`/`--no-sg`; CLAP/VST2 load the same keys through `PluginInstance`; cores clock at 44.1 kHz and are resampled to the host rate |
 | Equivalence tests vs `sxg_original_play` | DONE | Catch2 tests plus reference note-sequence hash, simple/chord/multi-channel PVL and SG player comparisons below |
@@ -175,9 +175,10 @@ The 32-bit VxD wrapper offsets in `original/sxg_pvl_engine.cpp` and
 - SGP2 composition smoke-tested with `sxg_native_play --pvl` using the
   S-YXG2006LE metadata/wave pair; PVL dry/reverb/chorus planes enter the
   SGP2 Effect1 chain and plane 3 (variation) is folded into the dry path
-  because SGP2 has no variation effect. SGP2 base voices/effect sends are
-  scaled by 0.8 before external bus injection, matching the original
-  `SGP2.OLD` output level (6 s RMS ratios 0.947/0.971/1.017/1.075 on
+  because SGP2 has no variation effect. SGP2 base voices/effect sends use the
+  reference 4.0 level-to-gain scale (folded into the setup voice gain; earlier
+  calibrated as 0.8 before bus injection), matching the original `SGP2.OLD`
+  output level (6 s RMS ratios 0.947/0.971/1.017/1.075 on
   SG_koi/SG_mura/AlienAtk/ExprWay) while preserving PVL/SG bus level.
 - Catch2 coverage: `tests/plugin_test.cpp` checks the exact PVL reference
   note hash and `PluginRouter` VL voice assignment/base-note suppression/reset;
@@ -293,8 +294,8 @@ Two defects made PVL/SG unusable in the plugin builds; both are fixed.
   both chorus inputs, and keeps only planes 0 and 3 in dry. Wet/dry tail ratio
   after a burst is `0.0091` for the SGP2 plugin bus vs `0.0089` for
   `NativeEngine`, and exactly `0.0` with Effect1 off, so the tail is the
-  effect return. Base-instrument CC91/CC93 send math and `kSgp2BaseOutputGain`
-  are untouched; only the external bus block changed.
+  effect return. Base-instrument CC91/CC93 send math and the setup voice gain
+  scale are untouched; only the external bus block changed.
 - Bus scale: `kPluginToNormalized = 4.0 / 32768.0` (S16 bus against S16/4 voice
   samples, mirroring `kPluginBusToRingScale`) replaces the old unity/3.5 mix,
   which is what restored loudness parity once the fold was removed (`E_Kleine`
